@@ -24,6 +24,7 @@ Rectangle {
     onShownTabChanged: {
         if (shownTab === "shared") filesPane.focusSearch()
         else if (shownTab === "people") peoplePane.focusSearch()
+        else if (shownTab === "threads") threadsPane.focusSearch()
         else composer.focusText()
     }
     signal infoWanted()
@@ -40,6 +41,7 @@ Rectangle {
     function openSearch() {
         if (shownTab === "shared") filesPane.focusSearch()
         else if (shownTab === "people") peoplePane.focusSearch()
+        else if (shownTab === "threads") threadsPane.focusSearch()
         else { searchBar.visible = true; searchField.forceActiveFocus() }
     }
 
@@ -233,7 +235,7 @@ Rectangle {
                 Repeater {
                     model: [{ id: "chat", icon: "chat", text: app.t.tab_chat },
                             { id: "threads", icon: "reply", text: app.t.tab_threads + ((pane.extras.threads || []).length ? " · " + pane.extras.threads.length : ""),
-                              hidden: !(pane.extras.threads || []).length },
+                              hidden: !(pane.extras.threads || []).length && pane.tab !== "threads" },
                             { id: "shared", icon: "folder", text: app.t.tab_files },
                             { id: "people", icon: "people", text: app.t.rs_tab_people + " · " + meet.participants.length }]
                     AbstractButton {
@@ -246,8 +248,7 @@ Rectangle {
                         hoverEnabled: true
                         Accessible.name: modelData.text
                         onClicked: {
-                            if (modelData.id === "threads") threadsMenu.popupAt(tab, true)
-                            else pane.tab = modelData.id
+                            pane.tab = modelData.id
                         }
                         background: Item {
                             Rectangle {
@@ -971,6 +972,12 @@ Rectangle {
         width: pane.width; height: pane.height - y
         onShownInChat: id => { pane.tab = "chat"; meet.jumpTo(id) }
     }
+    ThreadsPane {
+        id: threadsPane
+        visible: pane.shownTab === "threads"
+        x: 0; y: tabsBar.y + tabsBar.height
+        width: pane.width; height: pane.height - y
+    }
     PeoplePane {
         id: peoplePane
         visible: pane.shownTab === "people"
@@ -983,7 +990,7 @@ Rectangle {
         OMenuItem { text: app.t.plan_this_meeting; iconName: "calendar"; visible: pane.room.type !== 6; onTriggered: pane.planWanted() }
         OMenuItem { text: app.t.send_later; iconName: "clock"; visible: pane.room.canPost !== false; onTriggered: pane.laterWanted("") }
         OMenuItem { text: app.t.breakout_rooms; iconName: "grid"; visible: !!pane.room.moderator && pane.room.type !== 1 && pane.room.type !== 6 || (pane.room.breakoutMode || 0) > 0 || !!pane.room.breakout; onTriggered: pane.breakoutWanted() }
-        OMenuItem { text: app.t.threads; iconName: "chat"; visible: (pane.extras.threads || []).length > 0; onTriggered: threadsMenu.popupAt(moreButton, true) }
+        OMenuItem { text: app.t.threads; iconName: "chat"; visible: (pane.extras.threads || []).length > 0; onTriggered: { if (pane.channel && !pane.compact) pane.tab = "threads"; else threadsMenu.popupAt(moreButton, true) } }
         OMenuItem { text: app.t.mark_unread; iconName: "inbox"; onTriggered: meet.markUnread() }
         OMenuItem { text: app.t.copy_link; iconName: "link"; onTriggered: { app.copy(pane.room.link); app.toast(app.t.link_copied) } }
         OMenuItem { text: app.t.settings_conversation; iconName: "settings"; onTriggered: pane.roomSettingsWanted() }

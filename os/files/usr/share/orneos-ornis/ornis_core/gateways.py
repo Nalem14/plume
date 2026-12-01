@@ -112,6 +112,7 @@ class MeetGateways(QObject):
                 if client and (since > LIST_EVERY or (not ornis_gateway.local() and since > POLL_IDLE)):
                     self._listed = time.time()
                     client.list()
+                    self._sync_faces(client)
                     self.changed.emit()
                 if client and ornis_gateway.local():
                     wait = POLL
@@ -224,6 +225,7 @@ class MeetGateways(QObject):
                 "owner": owner, "files": body.get("files") or [], "files_failed": body.get("files_failed") or [],
                 "reply_to": body.get("replyTo") or {}}
         item = {"id": f"meet-{row['id']}", "from": "meet", "gateway": gid, "room_name": gw.get("roomName") or "",
+                "thread": int(body.get("thread") or 0), "thread_title": str(body.get("threadTitle") or ""),
                 "message": part["message"], "parts": [part], "at": time.time()}
         merged = ornis_bots.queue_meet(bid, item)
         profile = ornis_bots.get(bid) or {}
@@ -370,7 +372,8 @@ class MeetGateways(QObject):
         threading.Thread(target=run, daemon=True, name="ornis-meet-people").start()
 
     @Slot(str, str, str, str, "QVariantList")
-    def add(self, bot_id, room, allow, wake="all", people=None):
+    @Slot(str, str, str, str, "QVariantList", str)
+    def add(self, bot_id, room, allow, wake="all", people=None, reply="inline"):
         """room: a conversation's token, or "" for a new conversation of the bot's own."""
         client = self.client()
         profile = ornis_bots.get(bot_id)
@@ -384,7 +387,8 @@ class MeetGateways(QObject):
 
         def run():
             token = room or client.new_room(title, color, description)
-            client.create(bot_id, title, token, allow or "owner", wake or "all", list(people or []))
+            client.create(bot_id, title, token, allow or "owner", wake or "all", list(people or []), profile.get("face"),
+                          reply or "inline")
         self._busy = "add"
         self.changed.emit()
         self._run("add", run)
@@ -404,6 +408,14 @@ class MeetGateways(QObject):
             self._busy = "update"
             self.changed.emit()
             self._run("update", lambda: client.update(gateway_id, wake=wake))
+
+    @Slot(int, str)
+    def setReply(self, gateway_id, reply):
+        client = self.client()
+        if client:
+            self._busy = "update"
+            self.changed.emit()
+            self._run("update", lambda: client.update(gateway_id, reply=reply))
 
     @Slot(int, "QVariantList")
     def setPeople(self, gateway_id, people):
@@ -445,6 +457,14 @@ class MeetGateways(QObject):
             return
         threading.Thread(target=lambda: [_quiet(client.delete, int(g["id"])) for g in rows], daemon=True,
                          name="ornis-meet-drop").start()
+
+    def _sync_faces(self, client):
+        """The bots' faces in the cloud (Meet draws them): set for gateways made before, changed with the bot's."""
+        for gw in ornis_gateway.local():
+            profile = ornis_bots.get(str(gw.get("bot") or ""))
+            face = ornis_gateway.face_of((profile or {}).get("face"))
+            if face and face != (gw.get("face") or {}):
+                _quiet(client.update, int(gw["id"]), face=face)
 
     def renamed_bot(self, bot_id: str, title: str):
         client = self.client()

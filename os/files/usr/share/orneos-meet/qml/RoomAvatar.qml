@@ -21,7 +21,7 @@ Item {
         Text {
             anchors.centerIn: parent
             text: {
-                const parts = String(avatar.name).replace(/[._]/g, " ").split(/\s+/).filter(p => p)
+                const parts = String(avatar.name).replace(/\s*\([^)]*\)\s*$/, "").replace(/[._()]/g, " ").split(/\s+/).filter(p => p)
                 if (!parts.length) return "?"
                 return (parts.length === 1 ? parts[0].slice(0, 2) : parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
             }

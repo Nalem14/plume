@@ -308,7 +308,8 @@ Rectangle {
                 visible: files.more
                 anchors.centerIn: parent
                 kind: "secondary"; iconName: "history"
-                text: app.t.files_more
+                enabled: !files.data_.loadingMore
+                text: files.data_.loadingMore ? app.t.files_loading : app.t.files_more
                 onClicked: meet.loadMoreFiles(files.kind)
             }
         }
@@ -410,4 +411,7 @@ Rectangle {
         onAccepted: meet.saveFile(file, String(selectedFile))
     }
     ImageViewer { id: viewer }
+    // loading from the cloud: a thin bar on top (the skeleton below on the first load, the list stays on a refresh)
+    LoadingBar { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; running: !!files.data_.loading || !!files.data_.loadingMore }
+
 }

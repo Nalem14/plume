@@ -297,6 +297,11 @@ class Talk:
     def participants(self, token):
         return self._req("GET", f"{BASE}/v4/room/{token}/participants", query={"includeStatus": "true"})
 
+    def room_bots(self, token):
+        """The Ornis bots of a conversation (app orneos, BotGateway): Talk lists them neither among the participants
+        nor in « @ ». An older cloud answers 404: none."""
+        return self._req("GET", f"/ocs/v2.php/apps/orneos/api/v1/ornis/gateways/room/{urllib.parse.quote(token)}")
+
     def add_participant(self, token, new, source="users"):
         """source: users | groups | circles (teams) | emails | federated_users"""
         return self._req("POST", f"{BASE}/v4/room/{token}/participants", {"newParticipant": new, "source": source})

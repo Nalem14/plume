@@ -139,11 +139,19 @@ Item {
                 visible: !row.onRight
                 Layout.alignment: Qt.AlignTop
                 implicitWidth: row.channel ? 36 : 32; implicitHeight: row.m.grouped && row.channel ? 18 : implicitWidth
+                // one of the conversation's Ornis bots: its face, as in Plume (meet.participants: read again when it loads)
+                readonly property var botFace: row.m.actorType === "bots" && (meet.participants || []).length >= 0
+                                               ? meet.botFace(row.m.actorId || "") : null
                 RoomAvatar {
-                    visible: !row.m.grouped
+                    visible: !row.m.grouped && !parent.botFace
                     size: parent.implicitWidth
                     source: row.m.avatar
                     name: row.m.name
+                }
+                BotFace {
+                    visible: !row.m.grouped && !!parent.botFace
+                    size: parent.implicitWidth
+                    face: parent.botFace || ({})
                 }
                 // a group: the time of a message that follows another, in the margin on hover (Slack)
                 Text {

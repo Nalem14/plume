@@ -913,7 +913,7 @@ def queue_meet(bot_id: str, item: dict) -> bool:
         data = {"items": []}
     items = list(data.get("items") or [])
     waiting = next((r for r in reversed(items) if r.get("from") == "meet" and r.get("gateway") == item.get("gateway")
-                    and not r.get("taken")), None)
+                    and int(r.get("thread") or 0) == int(item.get("thread") or 0) and not r.get("taken")), None)
     if waiting is not None and len(waiting.get("parts") or []) < 20:
         waiting["parts"] = list(waiting.get("parts") or []) + list(item.get("parts") or [])
         waiting.update(message=item.get("message"), at=item.get("at"), room_name=item.get("room_name") or waiting.get("room_name"))

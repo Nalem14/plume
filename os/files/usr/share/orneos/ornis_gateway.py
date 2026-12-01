@@ -167,13 +167,13 @@ class Client:
         return rows
 
     def create(self, bot_id: str, bot_name: str, room: str, allow: str = "owner", wake: str = "all",
-               people: list | None = None) -> dict:
+               people: list | None = None, face: dict | None = None, reply: str = "inline") -> dict:
         """allow: owner (only the person), people (the person and those chosen), members (every account there);
         wake: all (every message from them) or mention (only « @Bot », « Bot, … » or an answer to the bot)."""
         dev = device()
         row = self._call(API, "POST", {"device": dev["id"], "deviceName": dev["name"], "bot": bot_id,
                                        "botName": bot_name, "room": room, "allow": allow, "wake": wake,
-                                       "people": list(people or [])})
+                                       "people": list(people or []), "face": face_of(face), "reply": reply})
         try:
             self.list()
         except Error:
@@ -274,6 +274,13 @@ class Client:
 
 
 # ---- what the bot receives -------------------------------------------------------------------------------------
+def face_of(face) -> dict:
+    """The bot's face as the cloud keeps it (shape, « #RRGGBB »): Meet draws the same avatar as Plume."""
+    face = face if isinstance(face, dict) else {}
+    shape, color = str(face.get("shape") or ""), str(face.get("color") or "")
+    return {"shape": shape, "color": color[:7].upper()} if shape and len(color) >= 7 else {}
+
+
 def files_dir(bot_id: str) -> Path:
     """Where the files shared in Meet are copied for the bot (inside its profile: its agent reads them there)."""
     path = ornis_bots.bot_dir(bot_id) / "tmp" / "meet"
@@ -317,7 +324,9 @@ def prompt(row: dict) -> str:
     parts = list(row.get("parts") or [])
     several = len({p.get("author") for p in parts}) > 1
     others = sorted({p.get("author_name") or p.get("author") for p in parts if not p.get("owner", True)})
-    out = [f"[Meet · {room}]", ""]
+    # a thread: one subject of the conversation (each one its own, « each subject its own thread »)
+    thread = str(row.get("thread_title") or "").strip()
+    out = [f"[Meet · {room}" + (f" · fil « {thread} »" if thread else "") + "]", ""]
     for part in parts:
         quoted = part.get("reply_to") or {}
         if quoted.get("text"):

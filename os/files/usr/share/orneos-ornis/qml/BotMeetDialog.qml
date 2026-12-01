@@ -17,6 +17,7 @@ ODialog {
     property string target: "new"           // "new" or a conversation's token
     property string newAllow: "owner"
     property string newWake: "all"
+    property string newReply: "inline"
     property var newPeople: []
     readonly property var meet: bots.meet
     title: app.t.bots_meet_title.replace("%1", bot.title || bot.id || "")
@@ -25,7 +26,7 @@ ODialog {
     function openFor(b) {
         bot = b
         target = "new"
-        newAllow = "owner"; newWake = "all"; newPeople = []
+        newAllow = "owner"; newWake = "all"; newReply = "inline"; newPeople = []
         reload()
         adding = gateways.length === 0
         rooms = []
@@ -57,12 +58,14 @@ ODialog {
         property string token: ""
         property string allow: "owner"
         property string wake: "all"
+        property string reply: "inline"
         property var people: []
         property bool canChoose: true        // a new conversation of its own has nobody else yet
         property var candidates: []
         property bool loading: false
         signal allowPicked(string value)
         signal wakePicked(string value)
+        signal replyPicked(string value)
         signal peoplePicked(var list)
         Layout.fillWidth: true
         spacing: 6
@@ -155,6 +158,31 @@ ODialog {
             text: app.t.bots_meet_wake_hint.split("%1").join(dlg.bot.title || dlg.bot.id || "")
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted
         }
+        // where it answers: in the conversation, or each subject in a thread of its own
+        Text {
+            Layout.topMargin: 4
+            text: app.t.bots_meet_reply
+            font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.c.muted
+        }
+        OComboBox {
+            id: replyBox
+            Layout.fillWidth: true
+            enabled: dlg.meet.busy === ""
+            model: [
+                { text: app.t.bots_meet_reply_inline, value: "inline" },
+                { text: app.t.bots_meet_reply_thread, value: "thread" }
+            ]
+            Component.onCompleted: select(perms.reply)
+            onActivated: perms.replyPicked(currentValue)
+            Connections { target: perms; function onReplyChanged() { replyBox.select(perms.reply) } }
+        }
+        Text {
+            visible: perms.reply === "thread"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: app.t.bots_meet_reply_hint.split("%1").join(dlg.bot.title || dlg.bot.id || "")
+            font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted
+        }
     }
 
     Text {
@@ -200,6 +228,7 @@ ODialog {
                             Layout.fillWidth: true
                             text: dlg.whoLabel(gwRow.modelData) + " · "
                                   + (gwRow.modelData.wake === "mention" ? app.t.bots_meet_wake_mention_short : app.t.bots_meet_wake_all_short)
+                                  + (gwRow.modelData.reply === "thread" ? " · " + app.t.bots_meet_reply_thread_short : "")
                             elide: Text.ElideRight
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted
                         }
@@ -227,9 +256,11 @@ ODialog {
                     token: gwRow.modelData.room
                     allow: gwRow.modelData.allow
                     wake: gwRow.modelData.wake || "all"
+                    reply: gwRow.modelData.reply || "inline"
                     people: gwRow.modelData.people || []
                     onAllowPicked: value => dlg.meet.setAllow(gwRow.modelData.id, value)
                     onWakePicked: value => dlg.meet.setWake(gwRow.modelData.id, value)
+                    onReplyPicked: value => dlg.meet.setReply(gwRow.modelData.id, value)
                     onPeoplePicked: list => dlg.meet.setPeople(gwRow.modelData.id, list)
                 }
             }
@@ -316,9 +347,11 @@ ODialog {
             canChoose: dlg.target !== "new"
             allow: dlg.newAllow
             wake: dlg.newWake
+            reply: dlg.newReply
             people: dlg.newPeople
             onAllowPicked: value => dlg.newAllow = value
             onWakePicked: value => dlg.newWake = value
+            onReplyPicked: value => dlg.newReply = value
             onPeoplePicked: list => dlg.newPeople = list
         }
     }
@@ -339,7 +372,7 @@ ODialog {
             text: dlg.meet.busy === "add" ? app.t.bots_meet_adding : app.t.bots_meet_go
             enabled: dlg.meet.busy === "" && app.connected && (dlg.target === "new" || dlg.target !== "")
             onClicked: dlg.meet.add(dlg.bot.id, dlg.target === "new" ? "" : dlg.target, dlg.newAllow, dlg.newWake,
-                                    dlg.target === "new" ? [] : dlg.newPeople)
+                                    dlg.target === "new" ? [] : dlg.newPeople, dlg.newReply)
         }
     ]
 }

@@ -189,6 +189,7 @@ class Library(QObject):
     stateChanged = Signal()
     peopleChanged = Signal()          # the search for people
     done = Signal(str, bool, str)     # what, ok, message
+    addingChanged = Signal()          # people being added to the open conversation (AddPeople)
     myStatusChanged = Signal()        # our own status (what the others see)
     badge = Signal(int)               # conversations waiting for the user: the dock's count
     arrived = Signal("QVariantMap")   # a new message elsewhere than in the open conversation (notifications)
@@ -231,6 +232,8 @@ class Library(QObject):
         self._current = ""
         self._room = {}
         self._participants = []
+        self._bots = []                   # the Ornis bots of the open conversation (BotGateway)
+        self._adding = False
         self._people = []
         self._people_query = ""
         self._gen = 0                 # the long poll of the open conversation (a new one stops the old)
@@ -663,7 +666,21 @@ class Library(QObject):
                 "custom": bool(int(p.get("attendeePermissions") or 0) & 1),
             })
         out.sort(key=lambda p: (not p["self"], not p["inCall"], not p["moderator"], p["name"].lower()))
+        # the Ornis bots of the conversation, after the people (Talk lists them nowhere)
+        for b in self._bots:
+            out.append({
+                "attendee": 0, "actorType": "bots", "actorId": b["actorId"], "name": b["name"], "inCall": 0,
+                "moderator": False, "owner": False, "guest": False, "status": "online" if b["online"] else "offline",
+                "statusMessage": "", "self": False, "avatar": "", "group": False, "email": False, "address": "",
+                "permissions": 0, "custom": False,
+                "bot": True, "face": b["face"], "mayWake": b["mayWake"],
+            })
         return out
+
+    @Slot(str, result="QVariant")
+    def botFace(self, actor_id):
+        """The face of one of the conversation's bots (its messages: « bots » / « bot-… »), or null."""
+        return next((b["face"] for b in self._bots if b["actorId"] and b["actorId"] == actor_id), None)
 
     @js_property(notify=peopleChanged)
     def people(self):
@@ -868,6 +885,7 @@ class Library(QObject):
         self._unread_pending = self._missed["count"] > 0 and self._missed["from"] > 0 and not self._jump_after
         self._set_detached(False)
         self._participants = []
+        self._bots = []
         self._settings = {"bots": [], "loaded": False}
         self._shared = {"loaded": False, "kinds": []}
         self._files = {"token": "", "loaded": False, "items": [], "more": {}}
@@ -887,12 +905,14 @@ class Library(QObject):
             status, room = talk.room(token)
             status_m, messages = talk.messages(token, 0, future=False, limit=100)
             status_p, participants = talk.participants(token)
-            return status, room, status_m, messages, status_p, participants
+            return status, room, status_m, messages, status_p, participants, _bots_of(talk, token)
 
         def then(result):
             if isinstance(result, Exception) or gen != self._gen:
                 return
-            status, room, status_m, messages, status_p, participants = result
+            status, room, status_m, messages, status_p, participants, bots = result
+            if bots is not None:
+                self._bots = bots
             if status == 404:
                 self.done.emit("open", False, self._t["room_gone"])
                 self._close_room()
@@ -1002,6 +1022,7 @@ class Library(QObject):
         self._current = ""
         self._room = {}
         self._participants = []
+        self._bots = []
         self.model.reset([])
         self.roomChanged.emit()
 
@@ -1106,14 +1127,16 @@ class Library(QObject):
         def then(result):
             if isinstance(result, Exception) or token != self._current:
                 return
-            (status, room), (status_p, participants) = result
+            (status, room), (status_p, participants), bots = result
+            if bots is not None:
+                self._bots = bots
             if status == 200 and isinstance(room, dict):
                 self._room = room
             if status_p == 200 and isinstance(participants, list):
                 self._participants = participants
             self.roomChanged.emit()
             self._load_extras(token)
-        self._bg(lambda: (talk.room(token), talk.participants(token)), then)
+        self._bg(lambda: (talk.room(token), talk.participants(token), _bots_of(talk, token)), then)
 
     def _merge(self, token, messages):
         """New messages and updates of older ones, into the store and the model."""
@@ -1925,6 +1948,41 @@ class Library(QObject):
     def addParticipant(self, new, source):
         self._room_action(lambda t, k: t.add_participant(k, new, source), "add_participant")
 
+    @Property(bool, notify=addingChanged)
+    def adding(self):
+        return self._adding
+
+    @Slot("QVariantList")
+    def addParticipants(self, people):
+        """The people chosen in AddPeople, once confirmed: added one after the other, the dialog waits (adding),
+        then a toast names them; those the cloud refused are named in the problem."""
+        token, talk = self._current, self._talk
+        people = [p for p in (people or []) if isinstance(p, dict) and p.get("id")]
+        if not token or talk is None or not people or self._adding:
+            return
+        self._adding = True
+        self.addingChanged.emit()
+
+        def work():
+            ok, failed = [], []
+            for p in people:
+                status, _data = talk.add_participant(token, p["id"], p.get("source") or "users")
+                (ok if status in (200, 201) else failed).append(p.get("name") or p["id"])
+            return ok, failed
+
+        def then(result):
+            self._adding = False
+            self.addingChanged.emit()
+            ok, failed = result if isinstance(result, tuple) else ([], [p.get("name") or p["id"] for p in people])
+            if ok and token == self._current:
+                self._reload_room(token)
+                self.refresh()
+            if failed:
+                self.done.emit("add_participant", False, self._t["add_failed"].replace("%1", ", ".join(failed)))
+            if ok:
+                self.done.emit("add_participant", True, self._t["added"].replace("%1", ", ".join(ok)))
+        self._bg(work, then)
+
     # ---- the settings of the open conversation (ConversationSettings.qml) -----------------------------------
     @Slot(bool)
     def setNotifyCalls(self, on):
@@ -2275,6 +2333,7 @@ class Library(QObject):
         if talk is None or not token or (self._files.get("token") == token and self._files.get("loading")):
             return
         self._files = dict(self._files, token=token, loading=True)
+        self.filesChanged.emit()                  # the bar runs (FilesPane), also over files already shown
         me, page = talk.user, self.SHARED_PAGE
 
         def work():
@@ -2292,6 +2351,9 @@ class Library(QObject):
 
         def then(result):
             if isinstance(result, Exception) or token != self._current:
+                if self._files.get("token") == token:
+                    self._files = dict(self._files, loading=False)
+                    self.filesChanged.emit()
                 return
             status, data = result
             if status != 200 or data is None:
@@ -2316,6 +2378,8 @@ class Library(QObject):
         kinds = [kind] if kind else [k for k, v in self._files.get("more", {}).items() if v]
         oldest = {k: min([r["id"] for r in self._files["items"] if r["kind"] == k] or [0]) for k in kinds}
         me, page = talk.user, self.SHARED_PAGE
+        self._files = dict(self._files, loadingMore=True)
+        self.filesChanged.emit()
 
         def work():
             out = {}
@@ -2326,6 +2390,9 @@ class Library(QObject):
             return out
 
         def then(data):
+            if self._files.get("token") == token:
+                self._files = dict(self._files, loadingMore=False)
+                self.filesChanged.emit()
             if isinstance(data, Exception) or token != self._current or self._files.get("token") != token:
                 return
             known = {r["id"] for r in self._files["items"]}
@@ -2686,12 +2753,22 @@ class Library(QObject):
                                     "hasCall": bool(b.get("hasCall")),
                                     "assistance": int(b.get("breakoutRoomStatus") or 0) == 2} for b in items]
             if talk.has("threads"):
-                items = listed(talk.threads(token, 20))
+                items = listed(talk.threads(token, 50))       # Talk refuses more (400)
+                me = talk.user
                 for t in items:
                     thread = t.get("thread") if isinstance(t.get("thread"), dict) else t
+                    first = t.get("first") if isinstance(t.get("first"), dict) else {}
+                    last = t.get("last") if isinstance(t.get("last"), dict) else {}
                     out["threads"].append({"id": int(thread.get("id") or 0), "title": thread.get("title") or "",
                                            "replies": int(thread.get("numReplies") or 0),
-                                           "activity": int(thread.get("lastActivity") or 0)})
+                                           "activity": int(thread.get("lastActivity") or 0),
+                                           # for the threads' panel: who started it, the last word, ours or not
+                                           "author": first.get("actorDisplayName") or "",
+                                           "mine": first.get("actorType") == "users" and first.get("actorId") == me,
+                                           "lastAuthor": last.get("actorDisplayName") or "" if last else "",
+                                           "lastText": _thread_line(last, me) if last else "",
+                                           "followed": isinstance(t.get("attendee"), dict)
+                                           and int(t["attendee"].get("notificationLevel") or 0) != api.NOTIFY_NEVER})
             return out
 
         def then(result):
@@ -3163,3 +3240,32 @@ class Library(QObject):
     @Slot(str)
     def sendVoice(self, path):
         self._upload([path], voice=True)
+
+
+def _bots_of(talk, token):
+    """The conversation's Ornis bots as Meet shows them, or None when the cloud could not say (kept as they were)."""
+    status, data = talk.room_bots(token)
+    if status == 404:
+        return []
+    if status != 200 or not isinstance(data, dict):
+        return None
+    out = []
+    for b in data.get("bots") or []:
+        if not isinstance(b, dict) or not str(b.get("name") or "").strip():
+            continue
+        face = b.get("face") if isinstance(b.get("face"), dict) else None
+        out.append({"name": str(b["name"]).strip(), "actorId": str(b.get("actorId") or ""), "face": face,
+                    "online": bool(b.get("online")), "mayWake": bool(b.get("mayWake"))})
+    return out
+
+
+def _thread_line(message, me):
+    """The last message of a thread in one line (the panel of threads)."""
+    try:
+        parts = richtext.render(message, me)
+    except Exception:  # noqa: BLE001 - a message the renderer does not know: no preview
+        return ""
+    text = " ".join(str(parts.get("plain") or "").split())
+    if parts.get("files") and not text.strip("{} "):
+        text = "📎 " + parts["files"][0]["name"]
+    return text[:200]

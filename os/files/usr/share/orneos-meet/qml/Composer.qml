@@ -82,6 +82,7 @@ Rectangle {
     // mentions as in Slack: the field shows « @Johnny Bucaille » in a chip, Talk receives « @johnny » (or « @"id" »)
     function mentionToken(p) {
         if (p.actorId === "all") return "@all"
+        if (p.bot) return "@" + p.name             // an Ornis bot: its name as written (BotGateway::mentions), not a Talk id
         const id = p.actorType === "guests" ? "guest/" + p.actorId : p.actorId
         return /[\s/"]/.test(id) ? '@"' + id + '"' : "@" + id
     }
@@ -583,7 +584,7 @@ Rectangle {
             if (!m) { close(); return }
             start = field.cursorPosition - m[2].length - 1
             const q = m[2].toLowerCase()
-            const people = meet.participants.filter(p => !p.self && !p.group && (p.name.toLowerCase().indexOf(q) >= 0 || p.actorId.toLowerCase().indexOf(q) >= 0))
+            const people = meet.participants.filter(p => !p.self && !p.group && (!p.bot || p.mayWake) && (p.name.toLowerCase().indexOf(q) >= 0 || p.actorId.toLowerCase().indexOf(q) >= 0))
             const all = meet.room.type !== 1 && "all".indexOf(q) === 0 ? [{ actorId: "all", name: app.t.mention_all, actorType: "users", avatar: "" }] : []
             matches = all.concat(people).slice(0, 8)
             place()
@@ -634,7 +635,8 @@ Rectangle {
                 onHoveredChanged: if (hovered) mentions.chosen = index
                 contentItem: RowLayout {
                     spacing: 10
-                    RoomAvatar { visible: mentions.mode === "mention"; Layout.leftMargin: 8; size: 26; source: who.modelData.avatar || ""; name: who.modelData.name || "" }
+                    RoomAvatar { visible: mentions.mode === "mention" && !who.modelData.bot; Layout.leftMargin: 8; size: 26; source: who.modelData.avatar || ""; name: who.modelData.name || "" }
+                    BotFace { visible: mentions.mode === "mention" && !!who.modelData.bot && !!who.modelData.face; Layout.leftMargin: 8; size: 26; face: who.modelData.face || ({}) }
                     Text { visible: mentions.mode === "emoji"; Layout.leftMargin: 8; textFormat: Text.PlainText; text: who.modelData.emoji || ""; font.pixelSize: 20 }
                     Text { visible: mentions.mode === "command"; Layout.leftMargin: 8; textFormat: Text.PlainText; text: who.modelData.command ? "/" + commands.name(who.modelData.command) : ""
                            font.family: "JetBrains Mono"; font.pixelSize: 13; font.weight: Font.Medium; color: composer.c.action }

@@ -34,8 +34,9 @@ Rectangle {
     }
     // sections by role, each one in the order of the cloud's list (ourselves, the call, then by name)
     readonly property var rows: {
-        const groups = [["people_mods", p => p.moderator], ["people_members", p => !p.moderator && !p.guest && !p.email && !p.group],
-                        ["people_guests", p => !p.moderator && (p.guest || p.email)], ["people_groups", p => p.group]]
+        const groups = [["people_mods", p => p.moderator], ["people_members", p => !p.moderator && !p.guest && !p.email && !p.group && !p.bot],
+                        ["people_guests", p => !p.moderator && (p.guest || p.email)], ["people_groups", p => p.group],
+                        ["people_bots", p => !!p.bot]]
         const out = []
         for (const [key, test] of groups) {
             const part = shown.filter(test)
@@ -198,7 +199,7 @@ Rectangle {
         AbstractButton {
             id: row
             readonly property var p: parent ? parent.it : ({})
-            readonly property bool canMenu: !p.self && (!!meet.room.moderator || p.actorType === "users")
+            readonly property bool canMenu: !p.self && !p.bot && (!!meet.room.moderator || p.actorType === "users")
             implicitHeight: 60
             hoverEnabled: true
             Accessible.name: p.name || ""
@@ -206,7 +207,8 @@ Rectangle {
             background: Rectangle { radius: 10; color: row.hovered ? people.c.hover : "transparent" }
             contentItem: RowLayout {
                 spacing: 12
-                RoomAvatar { Layout.leftMargin: 6; size: 40; source: row.p.avatar || ""; name: row.p.name || ""; status: row.p.self ? "online" : (row.p.status || "") }
+                RoomAvatar { visible: !(row.p.bot && row.p.face); Layout.leftMargin: 6; size: 40; source: row.p.avatar || ""; name: row.p.name || ""; status: row.p.self ? "online" : (row.p.status || "") }
+                BotFace { visible: !!(row.p.bot && row.p.face); Layout.leftMargin: 6; size: 40; face: row.p.face || ({}) }
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
@@ -222,14 +224,14 @@ Rectangle {
                         }
                         // the role, as a small label
                         Rectangle {
-                            visible: !!(row.p.owner || row.p.moderator || row.p.guest || row.p.email)
+                            visible: !!(row.p.owner || row.p.moderator || row.p.guest || row.p.email || row.p.bot)
                             implicitWidth: roleText.implicitWidth + 12; implicitHeight: 20; radius: 10
                             color: row.p.owner ? Qt.alpha(people.c.saffron, 0.16) : people.c.tint
                             Text {
                                 id: roleText
                                 anchors.centerIn: parent
                                 textFormat: Text.PlainText
-                                text: row.p.owner ? app.t.owner : row.p.moderator ? app.t.moderator : app.t.guest
+                                text: row.p.bot ? app.t.people_bot : row.p.owner ? app.t.owner : row.p.moderator ? app.t.moderator : app.t.guest
                                 font.pixelSize: 11; font.weight: Font.DemiBold
                                 color: row.p.owner ? people.c.saffronInk : people.c.tintText
                             }
