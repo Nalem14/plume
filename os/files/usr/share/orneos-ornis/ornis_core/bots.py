@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 
-from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QStandardPaths, QTimer, QUrl, Signal, Slot
 
 import ornis_bots
 import ornis_cron
@@ -31,6 +32,8 @@ class Bots(QObject):
     changed = Signal()
     toast = Signal(str)
     badgeHint = Signal()          # the bots' and groups' unread total changed (bundle.py: into Ornis's one badge)
+    _exported = Signal(str, str)      # export/import run off the window's thread: (path, error)
+    _imported = Signal(object, str)   # (profile, error)
 
     def __init__(self, app, code):
         super().__init__()
@@ -57,6 +60,8 @@ class Bots(QObject):
         code.cronReply.connect(self._on_reply)
         self._query = ""
         self._delivering = False
+        self._exported.connect(self._on_exported)
+        self._imported.connect(self._on_imported)
         self._group = ""                 # the group open in the Group view
         self._group_rows: list[dict] = []
         self._group_limit = PAGE          # how many of the room's last messages are loaded (more as you scroll up)
@@ -446,6 +451,179 @@ class Bots(QObject):
             return str(path)
         except ValueError:
             return ""
+
+    # ---- export / import (.ornisbot) ---------------------------------------------------------------------------
+    @Slot(str, result="QVariantMap")
+    def exportInfo(self, bot_id):
+        try:
+            return ornis_bots.export_info(bot_id)
+        except ValueError:
+            return {}
+
+    @Slot(str, result=QUrl)
+    def exportUrl(self, title):
+        """Where « Exporter » proposes to save: Documents, named after the bot."""
+        folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or str(Path.home())
+        name = "".join(ch for ch in str(title or "") if ch not in '/\\:*?"<>|').strip()[:80] or "bot"
+        return QUrl.fromLocalFile(str(Path(folder) / f"{name}{ornis_bots.EXPORT_SUFFIX}"))
+
+    @Slot(str, str, str, bool, bool)
+    def exportTo(self, bot_id, path, kind, history, workspace):
+        """Zipped off the window's thread (a workspace can be large); a toast says when it is there."""
+
+        def run():
+            try:
+                done = ornis_bots.export_bot(bot_id, path, kind=kind, history=history, workspace=workspace)
+                self._exported.emit(done["path"], "")
+            except (ValueError, OSError) as err:
+                self._exported.emit("", str(err))
+        threading.Thread(target=run, daemon=True, name="ornis-bot-export").start()
+
+    def _on_exported(self, path, error):
+        if error:
+            self.toast.emit(self._t("bots_export_failed", "Export impossible : %1").replace("%1", error))
+        else:
+            shown = Path(path).name if Path(path).is_absolute() else path     # « Ornis/Bots/Orla.ornisbot »
+            self.toast.emit(self._t("bots_exported", "Bot exporté : %1").replace("%1", shown))
+
+    @Slot(str, result="QVariantMap")
+    def inspectBot(self, path):
+        """What a .ornisbot holds, for the « Nouveau bot » window to fill itself and show before anything is written."""
+        try:
+            return ornis_bots.inspect_archive(path)
+        except (ValueError, OSError):
+            self.toast.emit(self._t("bots_import_bad", "Ce fichier n’est pas un bot Ornis"))
+            return {}
+
+    @Slot(str, "QVariantMap")
+    def importBot(self, path, fields):
+        fields = dict(fields or {})
+        if fields.get("shape") or fields.get("color"):
+            fields["face"] = {"shape": fields.pop("shape", ""), "color": fields.pop("color", "")}
+
+        def run():
+            try:
+                self._imported.emit(ornis_bots.import_bot(path, fields, lang=self._lang()), "")
+            except (ValueError, OSError) as err:
+                self._imported.emit(None, str(err))
+            finally:
+                spooled = Path(path)
+                if spooled.parent == ornis_bots.ROOT / ".spool":     # a copy fetched from the cloud
+                    try:
+                        spooled.unlink()
+                    except OSError:
+                        pass
+        threading.Thread(target=run, daemon=True, name="ornis-bot-import").start()
+
+    # In the cloud: one folder, Ornis/Bots, where « Exporter › Dans le cloud » writes and « Importer › Depuis le
+    # cloud » lists. The file goes through a copy on this computer (the store only reads local archives).
+    CLOUD_DIR = "/Ornis/Bots"
+
+    def _cloud(self):
+        account = self._app.account() if hasattr(self._app, "account") else None
+        if not account:
+            return None
+        from ornis_chat import Chat as Client  # noqa: PLC0415
+        return Client(*account)
+
+    @staticmethod
+    def _spool() -> Path:
+        path = ornis_bots.ROOT / ".spool"
+        path.mkdir(parents=True, exist_ok=True)
+        for old in path.glob("*"):              # yesterday's copies: nothing of a bot lingers outside its profile
+            try:
+                if old.stat().st_mtime < time.time() - 86400:
+                    old.unlink()
+            except OSError:
+                pass
+        return path
+
+    @Slot(str, str, bool, bool)
+    def exportToCloud(self, bot_id, kind, history, workspace):
+        client = self._cloud()
+        if not client:
+            self.toast.emit(self._t("failed_offline", "Hors ligne"))
+            return
+        profile = ornis_bots.get(bot_id) or {}
+        title = "".join(ch for ch in str(profile.get("title") or bot_id) if ch not in '/\\:*?"<>|').strip()[:80] or "bot"
+        if kind == "backup":
+            title += " (" + self._t("bots_export_backup", "Sauvegarde") + ")"
+        name = title + ornis_bots.EXPORT_SUFFIX
+
+        def run():
+            local = self._spool() / f"{bot_id}-{int(time.time() * 1000)}{ornis_bots.EXPORT_SUFFIX}"
+            try:
+                ornis_bots.export_bot(bot_id, local, kind=kind, history=history, workspace=workspace)
+                client.make_folder(self.CLOUD_DIR)
+                client.put_file(f"{self.CLOUD_DIR}/{name}", local.read_bytes())
+                self._exported.emit(f"{self.CLOUD_DIR.strip('/')}/{name}", "")
+            except ValueError as err:
+                self._exported.emit("", str(err))
+            except Exception as err:  # noqa: BLE001 - ornis_chat.Error, network
+                code = getattr(err, "code", None)
+                self._exported.emit("", self._t("failed_offline", "Hors ligne") if code == 0 else str(err) or "cloud")
+            finally:
+                try:
+                    local.unlink()
+                except OSError:
+                    pass
+        threading.Thread(target=run, daemon=True, name="ornis-bot-export-cloud").start()
+
+    cloudBotsListed = Signal("QVariantList", str)    # rows, problem ("", "offline", "failed")
+    cloudBotReady = Signal(str)                      # a local copy, ready for « Importer »
+
+    @Slot()
+    def listCloudBots(self):
+        client = self._cloud()
+        if not client:
+            self.cloudBotsListed.emit([], "offline")
+            return
+
+        def run():
+            try:
+                rows = [{"name": r["name"][:-len(ornis_bots.EXPORT_SUFFIX)], "path": r["path"], "size": r["size"]}
+                        for r in client.folder(self.CLOUD_DIR)
+                        if not r["folder"] and r["name"].endswith(ornis_bots.EXPORT_SUFFIX)]
+                self.cloudBotsListed.emit(rows, "")
+            except Exception as err:  # noqa: BLE001
+                code = getattr(err, "code", None)
+                # no Ornis/Bots yet: nothing exported, not a failure
+                self.cloudBotsListed.emit([], "" if code == 404 else "offline" if code == 0 else "failed")
+        threading.Thread(target=run, daemon=True, name="ornis-bot-cloud-list").start()
+
+    @Slot(str)
+    def fetchCloudBot(self, path):
+        client = self._cloud()
+        if not client:
+            self.toast.emit(self._t("failed_offline", "Hors ligne"))
+            return
+
+        def run():
+            try:
+                data = client.get_file(path, limit=ornis_bots.EXPORT_MAX)
+                local = self._spool() / f"{int(time.time() * 1000)}{ornis_bots.EXPORT_SUFFIX}"
+                local.write_bytes(data)
+                self.cloudBotReady.emit(str(local))
+            except Exception as err:  # noqa: BLE001
+                code = getattr(err, "code", None)
+                self._imported.emit(None, self._t("failed_offline", "Hors ligne") if code == 0
+                                    else self._t("bots_import_bad", "Ce fichier n’est pas un bot Ornis"))
+        threading.Thread(target=run, daemon=True, name="ornis-bot-cloud-get").start()
+
+    def _on_imported(self, profile, error):
+        if error or not profile:
+            self.toast.emit(self._t("bots_import_failed", "Import impossible : %1").replace("%1", error))
+            return
+        self.changed.emit()
+        self.open(profile["id"])
+        info = profile.get("imported") or {}
+        text = self._t("bots_imported", "%1 est prêt").replace("%1", profile.get("title") or profile["id"])
+        if info.get("routines"):
+            text += " · " + self._t("bots_imported_routines", "routines en pause")
+        if info.get("missing_skills"):
+            text += " · " + self._t("bots_imported_missing", "skills absentes : %1").replace(
+                "%1", ", ".join(info["missing_skills"][:4]))
+        self.toast.emit(text)
 
     def _peer_done(self, task_id, status, summary="", *_):
         pending = self._pending.pop(task_id, None)

@@ -665,6 +665,21 @@ class Chat:
         if status not in (200, 201, 204):
             raise Error(status)
 
+    def get_file(self, path: str, limit: int = 0) -> bytes:
+        """A file of the Drive, whole (a bot exported there). limit: refused above this size, before downloading."""
+        if limit:
+            row = self.file_id(path)
+            if int(row.get("size") or 0) > limit:
+                raise Error(413)
+        from cloud import _call  # noqa: PLC0415 - a large file needs more than ocs()'s 20 s
+        status, raw = _call(f"{self.server}{self._dav_url(path)}", self.user, self.password,
+                            headers={"Accept": "*/*"}, timeout=300)
+        if status != 200:
+            raise Error(status)
+        if limit and len(raw) > limit:
+            raise Error(413)
+        return raw
+
     def public_link(self, path: str) -> str:
         """A read-only public link to a file of the Drive (files_sharing): its address."""
         status, body = self._ocs("/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json", "POST",

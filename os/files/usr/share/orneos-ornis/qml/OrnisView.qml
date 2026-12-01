@@ -323,6 +323,8 @@ Item {
             onGroupCreateRequested: { if (codeLocked()) return; groupDialog.openNew("") }
             onBotCreateRequested: { if (win.codeLocked()) return; win.mode = "projects"; win.view = "code"; sidebar.codeTab = "bots"; botDialog.openNew() }
             onBotEditRequested: id => botDialog.openEdit(id)
+            onBotImportRequested: path => { if (win.codeLocked()) return; win.mode = "projects"; win.view = "code"; sidebar.codeTab = "bots"
+                                            botDialog.openNew(); botDialog.useImport(path) }
             onBotMenuRequested: (bot, item, x, y) => botMenu.openFor(bot, item, x, y)
             onModeChosen: m => m === "tasks" ? win.showTasks() : m === "projects" ? win.showCode() : win.showChats()
             onTaskChosen: id => win.openTask(id)
@@ -536,6 +538,7 @@ Item {
         onAccepted: win.newCode(app.localPath(selectedFolder))
     }
     BotDialog { id: botDialog }
+    BotExportDialog { id: botExport }
     GroupDialog { id: groupDialog }
     OMenu {
         id: botMenu
@@ -570,6 +573,10 @@ Item {
         OMenuItem {
             text: botMenu.bot.hidden ? app.t.bots_unhide : app.t.bots_hide; iconName: "eye"
             onTriggered: bots.setHidden(botMenu.bot.id, !botMenu.bot.hidden)
+        }
+        OMenuItem {
+            text: app.t.bots_export; iconName: "export"
+            onTriggered: botExport.openFor(botMenu.bot)
         }
         OMenuItem {
             text: app.t.bots_open_folder; iconName: "folder"

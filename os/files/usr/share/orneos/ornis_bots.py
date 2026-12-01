@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import contextlib
 import functools
+import os
 import re
 import threading
 import time
@@ -1540,3 +1541,351 @@ def remember_approval(bot_id: str, key: str) -> bool:
     profile["approvals"] = kept[-80:]
     _write_profile(bot_id, profile, touch=False)
     return True
+
+
+# ---- export and import (.ornisbot) ---------------------------------------------------------------------------------
+# One zip: manifest.json (who the bot is, its routines), SOUL.md, skills/, and for a « Sauvegarde » memory/, its past
+# turns (history.jsonl) and its own workspace/ if asked. Never in it: what was allowed (approvals), the working folder
+# (a path of this computer), the session, unread counts, inboxes, exchanges with other bots, the Trousseau. An imported
+# bot starts with no right at all, its routines paused, and the person names it before it exists (01/12).
+EXPORT_FORMAT = 1
+EXPORT_SUFFIX = ".ornisbot"
+EXPORT_MAX = 200 * 1024 * 1024     # uncompressed, whole archive: a workspace that would not fit is refused, not cut
+EXPORT_FILES = 5000
+_EXPORT_DIRS = ("skills/", "memory/", "workspace/")
+_EXPORT_FILES = ("manifest.json", "SOUL.md", "history.jsonl")
+
+
+def _is_maintenance(task: dict) -> bool:
+    return str(task.get("id") or "").startswith("entretien-")
+
+
+def _bot_routines(bot_id: str) -> list[dict]:
+    try:
+        import ornis_cron  # noqa: PLC0415
+        return [t for t in ornis_cron.tasks() if t.get("bot") == bot_id and not _is_maintenance(t)]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _tree(root: Path, prefix: str) -> list[tuple[Path, str]]:
+    """Regular files under root as (path, archive name); links are skipped (they point outside the profile)."""
+    out = []
+    if not root.is_dir() or root.is_symlink():
+        return out
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        if any((root / p).is_symlink() for p in path.relative_to(root).parents if str(p) != "."):
+            continue
+        if path.name.endswith(".tmp"):
+            continue
+        out.append((path, prefix + path.relative_to(root).as_posix()))
+    return out
+
+
+def export_info(bot_id: str) -> dict:
+    """What an export would hold, for the « Exporter » window: counts and sizes, nothing written."""
+    profile = get(bot_id)
+    if not profile:
+        raise ValueError(f"unknown bot: {bot_id}")
+    root = bot_dir(profile["id"])
+    work = _tree(root / "workspace", "workspace/")
+    hist = root / "history.jsonl"
+    try:
+        turns = sum(1 for line in hist.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip())
+    except OSError:
+        turns = 0
+    return {
+        "id": profile["id"], "title": profile.get("title") or profile["id"],
+        "skills": len(list_skills(profile["id"])),
+        "memory": len([p for p, _ in _tree(root / "memory", "memory/") if p.name != "MEMORY.md"]),
+        "routines": len(_bot_routines(profile["id"])),
+        "history": turns,
+        "workspace_files": len(work),
+        "workspace_size": sum(p.stat().st_size for p, _ in work),
+        # the bot works in a folder of its own choosing: that folder is not its to give away
+        "own_workspace": not str(profile.get("folder") or "").strip(),
+    }
+
+
+def export_bot(bot_id: str, dest, *, kind: str = "template", history: bool = False,
+               workspace: bool = False) -> dict:
+    """Write the bot to dest (.ornisbot). kind « template »: who it is, its skills and routines, to give to someone;
+    « backup »: also its memory, and if asked its past turns and its own workspace, to move it to another computer."""
+    import zipfile  # noqa: PLC0415
+    profile = get(bot_id)
+    if not profile:
+        raise ValueError(f"unknown bot: {bot_id}")
+    if kind not in ("template", "backup"):
+        raise ValueError("kind must be template or backup")
+    backup = kind == "backup"
+    tid = profile["id"]
+    root = bot_dir(tid)
+    routines = []
+    for t in _bot_routines(tid):
+        if t.get("kind") == "script" and not backup:
+            continue                       # a command for this computer: only in one's own backup
+        routines.append({k: t.get(k) for k in ("title", "description", "kind", "schedule", "prompt", "command")
+                         if t.get(k)})
+    face = profile.get("face") or {}
+    manifest = {
+        "format": EXPORT_FORMAT,
+        "kind": kind,
+        "exported": int(time.time()),
+        "bot": {
+            "id": tid,
+            "title": profile.get("title") or tid,
+            "badge": profile.get("badge") or "",
+            "description": profile.get("description") or "",
+            "lang": profile.get("lang") or "fr",
+            "face": {"shape": face.get("shape"), "color": face.get("color"), "locked": bool(face.get("locked"))},
+            "enabled_skills": list(profile.get("enabled_skills") or []),
+        },
+        "routines": routines,
+    }
+    files = [(root / "SOUL.md", "SOUL.md")] if (root / "SOUL.md").is_file() else []
+    files += _tree(root / "skills", "skills/")
+    if backup:
+        files += _tree(root / "memory", "memory/")
+        if history and (root / "history.jsonl").is_file():
+            files.append((root / "history.jsonl", "history.jsonl"))
+        if workspace:
+            files += _tree(root / "workspace", "workspace/")
+    if len(files) > EXPORT_FILES:
+        raise ValueError(f"too many files to export ({len(files)}, at most {EXPORT_FILES})")
+    total = sum(p.stat().st_size for p, _ in files)
+    if total > EXPORT_MAX:
+        raise ValueError(f"too large to export ({total // (1024 * 1024)} MB, at most {EXPORT_MAX // (1024 * 1024)} MB)")
+    dest = Path(str(dest)).expanduser()
+    if dest.suffix != EXPORT_SUFFIX:
+        dest = dest.with_name(dest.name + EXPORT_SUFFIX)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+            for path, name in files:
+                zf.write(path, name)
+        os.replace(tmp, dest)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return {"path": str(dest), "files": len(files), "size": dest.stat().st_size, "kind": kind}
+
+
+def _safe_name(name: str) -> str:
+    """An archive member we accept: relative, no « .. », under the parts an export writes. Anything else: refused."""
+    if not name or "\\" in name or name.startswith("/") or "\x00" in name or ":" in name:
+        raise ValueError(f"unexpected file in the archive: {name[:80]}")
+    parts = name.split("/")
+    if any(p in ("", ".", "..") for p in parts[:-1]) or parts[-1] in (".", ".."):
+        raise ValueError(f"unexpected file in the archive: {name[:80]}")
+    if name in _EXPORT_FILES or (name.startswith(_EXPORT_DIRS) and len(parts) > 1):
+        return name
+    raise ValueError(f"unexpected file in the archive: {name[:80]}")
+
+
+def _open_archive(path):
+    """Open and check a .ornisbot: every member allowed, no link, sizes within bounds, a manifest we understand."""
+    import stat  # noqa: PLC0415
+    import zipfile  # noqa: PLC0415
+    path = Path(str(path)).expanduser()
+    try:
+        zf = zipfile.ZipFile(path)
+    except (OSError, zipfile.BadZipFile) as err:
+        raise ValueError("this file is not an Ornis bot") from err
+    try:
+        infos = [i for i in zf.infolist() if not i.is_dir()]
+        if len(infos) > EXPORT_FILES + 1:
+            raise ValueError("too many files in the archive")
+        total = 0
+        for info in infos:
+            _safe_name(info.filename)
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise ValueError(f"link in the archive: {info.filename[:80]}")
+            total += info.file_size
+        if total > EXPORT_MAX:
+            raise ValueError("this bot is too large")
+        try:
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        except (KeyError, ValueError, UnicodeDecodeError) as err:
+            raise ValueError("this file is not an Ornis bot") from err
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("bot"), dict):
+            raise ValueError("this file is not an Ornis bot")
+        if int(manifest.get("format") or 0) > EXPORT_FORMAT:
+            raise ValueError("this bot comes from a newer version: update the app first")
+        return zf, manifest, infos
+    except BaseException:
+        zf.close()
+        raise
+
+
+def _read_text(zf, name: str, limit: int = 256 * 1024) -> str:
+    try:
+        with zf.open(name) as handle:
+            return handle.read(limit).decode("utf-8", errors="replace")
+    except KeyError:
+        return ""
+
+
+def inspect_archive(path) -> dict:
+    """What a .ornisbot holds, before anything is written: shown to the person, who names the bot and decides."""
+    zf, manifest, infos = _open_archive(path)
+    with zf:
+        bot = manifest["bot"]
+        names = [i.filename for i in infos]
+        skills = sorted({n.split("/")[1] for n in names if n.startswith("skills/") and n.endswith("/SKILL.md")
+                         and n.count("/") == 2})
+        routines = []
+        for r in manifest.get("routines") or []:
+            if not isinstance(r, dict):
+                continue
+            label = ""
+            try:
+                import ornis_cron  # noqa: PLC0415
+                label = ornis_cron.schedule_label(ornis_cron.validate_schedule(str(r.get("schedule") or "")),
+                                                  str(bot.get("lang") or "fr"))
+            except Exception:  # noqa: BLE001
+                label = str(r.get("schedule") or "")
+            routines.append({"title": str(r.get("title") or "")[:120], "kind": "script" if r.get("kind") == "script"
+                             else "chat", "scheduleLabel": label,
+                             "text": str(r.get("command") if r.get("kind") == "script" else r.get("prompt") or "")[:600]})
+        history = 0
+        if "history.jsonl" in names:
+            history = sum(1 for line in _read_text(zf, "history.jsonl", EXPORT_MAX).splitlines() if line.strip())
+        face = bot.get("face") if isinstance(bot.get("face"), dict) else {}
+        auto = face_from_name(str(bot.get("title") or "bot"))
+        return {
+            "kind": "backup" if manifest.get("kind") == "backup" else "template",
+            "id": str(bot.get("id") or ""),
+            "title": str(bot.get("title") or "")[:80],
+            "badge": str(bot.get("badge") or "")[:30],
+            "description": str(bot.get("description") or "")[:500],
+            "lang": str(bot.get("lang") or "fr")[:2],
+            "face": {"shape": face.get("shape") if face.get("shape") in SHAPES else auto["shape"],
+                     "color": str(face.get("color") or auto["color"])[:9]},
+            "soul": _read_text(zf, "SOUL.md"),
+            "skills": skills,
+            "enabled_skills": [str(s) for s in bot.get("enabled_skills") or []][:80],
+            "routines": routines,
+            "memory": len([n for n in names if n.startswith("memory/") and n != "memory/MEMORY.md"]),
+            "history": history,
+            "workspace_files": len([n for n in names if n.startswith("workspace/")]),
+        }
+
+
+def free_id(base: str) -> str:
+    """base if no bot has it, else base-2, base-3…"""
+    base = re.sub(r"[^a-z0-9-]+", "-", str(base or "").lower()).strip("-")[:36] or "bot"
+    if not re.match(r"^[a-z]", base):
+        base = "bot-" + base
+    base = base[:36].rstrip("-")
+    if len(base) < 2:
+        base = "bot"
+    if not get(base):
+        return base
+    for n in range(2, 1000):
+        cand = f"{base}-{n}"
+        if not get(cand):
+            return cand
+    raise ValueError("no free id")
+
+
+def import_bot(path, fields: dict | None = None, *, lang: str = "fr") -> dict:
+    """Create a new bot from a .ornisbot. fields: what the person chose in the window (title, id, description, badge,
+    folder, soul, face): the file only fills the blanks. Always a new bot, never over an existing one. Its routines
+    arrive paused and it has no approval; skills of Ornis it used but this computer lacks are left out (reported)."""
+    fields = dict(fields or {})
+    zf, manifest, infos = _open_archive(path)
+    with zf:
+        bot = manifest["bot"]
+        title = str(fields.get("title") or bot.get("title") or "bot").strip()[:80]
+        tid = free_id(fields.get("id") or title)
+        face = fields.get("face") if isinstance(fields.get("face"), dict) else (bot.get("face") or {})
+        created = create({
+            "id": tid, "title": title,
+            "description": str(fields.get("description") if fields.get("description") is not None
+                                else bot.get("description") or ""),
+            "folder": fields.get("folder") or "",
+            "face": {"shape": face.get("shape"), "color": face.get("color"), "locked": True},
+        }, lang=str(bot.get("lang") or lang or "fr")[:2])
+        try:
+            root = bot_dir(tid)
+            written = 0
+            for info in infos:
+                name = _safe_name(info.filename)
+                if name in ("manifest.json", "SOUL.md"):
+                    continue
+                dest = (root / name).resolve()
+                if not dest.is_relative_to(root.resolve()):
+                    raise ValueError(f"unexpected file in the archive: {name[:80]}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info) as src, open(dest, "wb") as out:
+                    while chunk := src.read(1024 * 1024):     # counted as read, not as the archive claims
+                        written += len(chunk)
+                        if written > EXPORT_MAX:
+                            raise ValueError("this bot is too large")
+                        out.write(chunk)
+            soul = fields.get("soul")
+            if soul is None:
+                soul = _read_text(zf, "SOUL.md")
+            if str(soul or "").strip():
+                set_soul(tid, str(soul))
+            extra = {"badge": str(fields.get("badge") if fields.get("badge") is not None else bot.get("badge") or "")}
+            update(tid, extra)
+            missing = []
+            wanted = [str(s) for s in bot.get("enabled_skills") or []]
+            if wanted:
+                try:
+                    import ornis_extensions  # noqa: PLC0415
+                    have = [s for s in wanted if (ornis_extensions.SKILLS / re.sub(r"[^a-z0-9_-]+", "-", s.lower())
+                                                  .strip("-")).is_dir()]
+                except Exception:  # noqa: BLE001
+                    have = []
+                missing = [s for s in wanted if s not in have]
+                if have:
+                    set_enabled_skills(tid, have)
+            routines = _import_routines(tid, manifest.get("routines") or [], str(bot.get("lang") or lang or "fr"))
+        except BaseException:
+            try:
+                remove(tid, confirm=True)
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+    out = get(tid) or created
+    out = dict(out)
+    out["imported"] = {"routines": routines, "missing_skills": missing}
+    return out
+
+
+def _import_routines(bot_id: str, rows: list, lang: str) -> int:
+    import ornis_cron  # noqa: PLC0415
+    folder = working_folder(bot_id)
+    count = 0
+    for r in rows[:40]:
+        if not isinstance(r, dict):
+            continue
+        kind = "script" if r.get("kind") == "script" else "chat"
+        base = re.sub(r"[^a-z0-9]+", "-", f"{bot_id}-{r.get('title') or 'routine'}".lower()).strip("-")[:34].strip("-")
+        tid = base if len(base) >= 3 else f"{bot_id}-r"
+        n = 2
+        while ornis_cron.get(tid):
+            tid = f"{base[:34].rstrip('-')}-{n}"
+            n += 1
+        try:
+            ornis_cron.upsert({
+                "id": tid, "title": str(r.get("title") or "Routine")[:120],
+                "description": str(r.get("description") or "")[:500],
+                "kind": kind, "schedule": str(r.get("schedule") or ""),
+                "prompt": str(r.get("prompt") or "") if kind == "chat" else "",
+                "command": str(r.get("command") or "") if kind == "script" else "",
+                "folder": folder, "bot": bot_id, "lang": lang[:2], "paused": True,   # the person turns them on
+            }, create=True)
+            count += 1
+        except ValueError:
+            continue                       # a rhythm this version refuses: left out rather than the whole bot
+    return count

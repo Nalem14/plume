@@ -28,6 +28,7 @@ Rectangle {
     signal modeChosen(string mode)
     signal botChosen(string id)
     signal botCreateRequested()
+    signal botImportRequested(string path)   // a .ornisbot dropped on the Bots column
     signal botEditRequested(string id)
     signal botMenuRequested(var bot, Item item, real x, real y)
     signal groupMenuRequested(var group, Item item, real x, real y)
@@ -635,6 +636,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 4
+
 
             // Groupes: several bots in one room (each answers as itself)
             RowLayout {
@@ -1392,6 +1394,36 @@ Rectangle {
             OMenuItem { text: app.t.open_cloud; iconName: "cloud"; onTriggered: app.openCloud("") }
             OMenuItem { text: app.t.quota_more; iconName: "star"; onTriggered: side.usageRequested() }
             OMenuItem { text: app.t.reconnect; iconName: "refresh"; onTriggered: app.openConnect() }
+        }
+    }
+
+    DropArea {                           // a .ornisbot dropped on the Bots column: the « Importer un bot » window, filled
+        id: botDrop
+        anchors.fill: parent
+        z: 10
+        enabled: side.listMode === "projects" && side.codeTab === "bots"
+        keys: ["text/uri-list"]
+        onEntered: drag => { if (!/\.ornisbot/i.test(String(drag.urls || ""))) drag.accepted = false }
+        onDropped: drop => {
+            const url = (drop.urls || []).map(String).find(u => /\.ornisbot$/i.test(u))
+            if (url) { drop.acceptProposedAction(); side.botImportRequested(app.localPath(url)) }
+        }
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 6
+            visible: botDrop.containsDrag
+            radius: 10
+            color: Qt.alpha(side.c.accent, 0.08)
+            border.width: 2; border.color: side.c.accent
+            Text {
+                anchors.centerIn: parent
+                width: parent.width - 24
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                text: app.t.bots_drop
+                font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
+                color: side.c.accent
+            }
         }
     }
 

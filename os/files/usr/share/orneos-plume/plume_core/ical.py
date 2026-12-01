@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from dateutil.rrule import rrulestr
 import meeting
-from icalendar import Alarm, Calendar, Event, Timezone, TimezoneDaylight, TimezoneStandard, vCalAddress, vRecur
+from icalendar import Alarm, Calendar, Event, Timezone, TimezoneDaylight, TimezoneStandard, vCalAddress, vRecur, vUri
 
 PRODID = "-//Orneos//Plume//FR"
 MAX_OCCURRENCES = 1000
@@ -536,6 +536,25 @@ def _set_text(event, key, value):
         event.add(key, value)
 
 
+def _set_meet(event, url):
+    """The Orneos Meet room of the event in CONFERENCE, as the cloud's Agenda writes it (since 6.7): a room
+    taken away leaves it too, or it would come back from there. A Teams or Google conference stays."""
+    if meeting.find(url)[1] != "Orneos Meet":
+        url = ""
+    values = event.get("CONFERENCE")
+    values = [] if values is None else values if isinstance(values, list) else [values]
+    kept = [v for v in values if meeting.find(str(v))[1] != "Orneos Meet"]
+    if url:
+        conference = vUri(url)
+        conference.params["VALUE"] = "URI"
+        conference.params["LABEL"] = "Orneos Meet"
+        conference.params["FEATURE"] = ["AUDIO", "VIDEO", "CHAT"]
+        kept.append(conference)
+    event.pop("CONFERENCE", None)
+    for value in kept:
+        event.add("CONFERENCE", value, encode=0)
+
+
 def _apply(event, fields, me):
     """Fields of the editor onto one VEVENT (only the keys present are touched)."""
     if "title" in fields:
@@ -544,6 +563,8 @@ def _apply(event, fields, me):
         _set_text(event, "LOCATION", fields["location"].strip())
     if "description" in fields:
         _set_text(event, "DESCRIPTION", fields["description"].strip())
+    if "meet" in fields:
+        _set_meet(event, str(fields["meet"] or "").strip())
     if "start" in fields:
         _set_times(event, fields)
     if "alarms" in fields or "alarm" in fields:

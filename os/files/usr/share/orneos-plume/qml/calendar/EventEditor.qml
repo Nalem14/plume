@@ -306,7 +306,7 @@ ODialog {
         return {
             eventId: info.eventId || 0, rid: info.rid || "", calendarId: calendarBox.currentValue,
             title: title.text, allDay: allDaySwitch.checked, start: start, end: end,
-            repeat: r, location: place, description: description,
+            repeat: r, location: place, description: description, meet: meet,
             attendees: guests, guestNames: names, optional: optional.filter(o => guests.indexOf(o) >= 0),
             alarms: alarms
         }
