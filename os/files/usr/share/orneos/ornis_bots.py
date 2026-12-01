@@ -903,6 +903,46 @@ def _merge_group_inbound(bot_id: str, item: dict) -> bool:
 
 
 @_transaction
+def queue_meet(bot_id: str, item: dict) -> bool:
+    """A message written in a Meet conversation (ornis_gateway) for this bot. It joins the one of the same conversation
+    still waiting (not yet taken by a turn): three quick messages from the phone make one turn. True when merged."""
+    path = bot_dir(bot_id) / "inbox.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {"items": []}
+    items = list(data.get("items") or [])
+    waiting = next((r for r in reversed(items) if r.get("from") == "meet" and r.get("gateway") == item.get("gateway")
+                    and not r.get("taken")), None)
+    if waiting is not None and len(waiting.get("parts") or []) < 20:
+        waiting["parts"] = list(waiting.get("parts") or []) + list(item.get("parts") or [])
+        waiting.update(message=item.get("message"), at=item.get("at"), room_name=item.get("room_name") or waiting.get("room_name"))
+        merged = True
+    else:
+        items.append(item)
+        merged = False
+    data["items"] = items
+    system.private_write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    return merged
+
+
+@_transaction
+def drop_meet_inbox(gateway_id: int) -> None:
+    """What still waits from a Meet gateway that was removed."""
+    for profile in list_bots(include_hidden=True):
+        path = bot_dir(profile["id"]) / "inbox.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        items = [r for r in data.get("items") or [] if not (r.get("from") == "meet" and r.get("gateway") == gateway_id
+                                                            and not r.get("taken"))]
+        if len(items) != len(data.get("items") or []):
+            data["items"] = items
+            system.private_write(path, json.dumps(data, ensure_ascii=False) + "\n")
+
+
+@_transaction
 def mark_inbound(bot_id: str, message_id: str) -> None:
     """A turn took this message: nothing merges into it any more (its prompt is already written)."""
     path = bot_dir(bot_id) / "inbox.json"
@@ -913,6 +953,20 @@ def mark_inbound(bot_id: str, message_id: str) -> None:
     for r in data.get("items") or []:
         if r.get("id") == message_id:
             r["taken"] = True
+    system.private_write(path, json.dumps(data, ensure_ascii=False) + "\n")
+
+
+@_transaction
+def unmark_inbound(bot_id: str, message_id: str) -> None:
+    """The turn never started: the message is waiting again (and later ones may join it)."""
+    path = bot_dir(bot_id) / "inbox.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    for r in data.get("items") or []:
+        if r.get("id") == message_id:
+            r["taken"] = False
     system.private_write(path, json.dumps(data, ensure_ascii=False) + "\n")
 
 

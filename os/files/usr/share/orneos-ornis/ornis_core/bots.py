@@ -12,6 +12,7 @@ from PySide6.QtCore import Property, QObject, QStandardPaths, QTimer, QUrl, Sign
 
 import ornis_bots
 import ornis_cron
+import ornis_gateway
 
 # Automatic peer replies without a human message in between (stops burning quota).
 PEER_CHAIN_MAX = 3
@@ -90,11 +91,21 @@ class Bots(QObject):
                     ornis_bots.update(b["id"], {"group_turn": "", "group_depth": 0})
                 except ValueError:
                     pass
+        # Meet gateways: the person talks to a bot from a Meet conversation (ornis_core/gateways.py)
+        from ornis_core.gateways import MeetGateways  # noqa: PLC0415
+        self._meet = MeetGateways(self)
+        self._meet.toast.connect(self.toast)
+        for chat in (code, *self._workers):
+            self._meet.connect_chat(chat)
         self._tick = QTimer(self)
         self._tick.setInterval(12_000)
         self._tick.timeout.connect(self._drain_inbounds)
         self._tick.start()
         QTimer.singleShot(2500, self._drain_inbounds)
+
+    @Property(QObject, constant=True)
+    def meet(self):
+        return self._meet
 
     def _on_code(self):
         if not self._relay.isActive():
@@ -289,6 +300,8 @@ class Bots(QObject):
         except ValueError as err:
             self.toast.emit(str(err))
             return {}
+        if data.get("title"):
+            self._meet.renamed_bot(bot_id, str(data["title"]))
         if self._code.bot == bot_id:
             self._code._bot_brief = True
             if "folder" in data and not self._code.busy:
@@ -362,11 +375,14 @@ class Bots(QObject):
             return
         if self._code.bot == bot_id:
             self._code.clearBot()
+        gateways = [dict(g) for g in ornis_gateway.of_bot(bot_id)]
         try:
             ornis_bots.remove(bot_id, confirm=True)
         except ValueError as err:
             self.toast.emit(str(err))
             return
+        if gateways:
+            self._meet.removed_bot(bot_id, gateways)
         if getattr(self._code, "bot", "") == bot_id:
             self._code.clearBot()
         self.changed.emit()
@@ -647,6 +663,15 @@ class Bots(QObject):
             held_first = ornis_bots.hold_inbound(pending[0], pending[1], time.time() + 300)
         elif pending:
             dropped = ornis_bots.fail_inbound(pending[0], pending[1])     # kept for a retry, dropped after 3 failures
+        meet = pending[4] if pending and len(pending) > 4 else None
+        if meet:
+            self._meet.ended(task_id)
+            if dropped and not stopped:
+                self._meet.failed(meet["gateway"], meet["message"], str(summary or "")[:120] or self._t("cron_failed", "Échec"))
+            elif quota and held_first:
+                self._meet.failed(meet["gateway"], meet["message"], "", quota=True)
+            elif (stopped or by_hand) and status != "ok":
+                self._meet._send(meet["gateway"], ornis_gateway.text_for("stopped", self._lang()), meet["message"])
         if pending and len(pending) > 2 and pending[2]:
             bid, gid = pending[0], pending[2]
             self._typing.pop(bid, None)
@@ -675,6 +700,9 @@ class Bots(QObject):
             return
         bid, _row_id, gid = pending[0], pending[1], (pending[2] if len(pending) > 2 else "")
         text = str(text or "").strip()
+        meet = pending[4] if len(pending) > 4 else None
+        if meet:
+            self._meet.replied(meet["gateway"], meet["message"], text)
         if gid:
             self._typing.pop(bid, None)
             # already posted by the bot itself (group_post) during this very turn: not twice. Only since the turn
@@ -783,6 +811,8 @@ class Bots(QObject):
         for row in ornis_bots.take_notices():
             bid = str(row.get("bot") or "")
             self._notify(row.get("title") or self._title(bid), row.get("text") or "")
+            if bid and not self._front():
+                self._meet.notice(bid, str(row.get("title") or ""), str(row.get("text") or ""))
             if bid and not self._watching(bid):
                 ornis_bots.bump_unread(bid)
         self._code.syncBotExchanges()
@@ -806,15 +836,30 @@ class Bots(QObject):
                 if not row:
                     continue
                 gid = str(row.get("group") or "")
-                depth = int(row.get("depth") or (0 if gid else 1))
-                sender_ok = (gid and row.get("from") == "user") or bool(ornis_bots.get(row.get("from") or ""))
+                meet = None
+                if row.get("from") == "meet":
+                    if ornis_gateway._held is None:
+                        continue                       # the process that listens to Meet answers it (and its 👍)
+                    gw = ornis_gateway.find(int(row.get("gateway") or 0))
+                    if not gw:                         # the gateway was removed meanwhile
+                        ornis_bots.ack_inbound(bid, row["id"])
+                        continue
+                    meet = {"gateway": int(gw["id"]), "message": int(row.get("message") or 0)}
+                depth = int(row.get("depth") or (0 if gid or meet else 1))
+                sender_ok = (gid and row.get("from") == "user") or bool(meet) or bool(ornis_bots.get(row.get("from") or ""))
                 if (not gid and depth > PEER_CHAIN_MAX) or not sender_ok or (gid and not ornis_bots.get_group(gid)):
                     ornis_bots.ack_inbound(bid, row["id"])
                     continue
                 runner = code if same else self._free_worker(bid)
                 if runner is None:
                     continue                          # every worker busy: it waits for the next pass
-                if gid:
+                if meet:
+                    ornis_bots.mark_inbound(bid, row["id"])    # taken: a later message from Meet waits apart
+                    row = ornis_bots.peek_inbound(bid) or row   # as merged until now
+                    meet["message"] = int(row.get("message") or meet["message"])
+                    ornis_bots.update(bid, {"peer_depth": 0})  # a person spoke: the chains between bots start again
+                    prompt = ornis_gateway.prompt(row)
+                elif gid:
                     ornis_bots.mark_inbound(bid, row["id"])    # taken: a later message of the room waits apart
                     row = ornis_bots.peek_inbound(bid) or row   # as merged until now
                     depth = int(row.get("depth") or 0)
@@ -832,13 +877,17 @@ class Bots(QObject):
                     for other in self._workers:          # its conversation was idle in another worker: let it go
                         if other is not runner and other.bot == bid and not other.busy and not other._cron_job:
                             other.clearBot()
-                task = f"{'group' if gid else 'peer'}-{row['id']}"
+                task = f"{'group' if gid else 'meet' if meet else 'peer'}-{row['id']}"
                 started = runner.runScheduled(ornis_bots.working_folder(bid), profile.get("title") or bid,
                                               prompt, task, bot=bid,
-                                              session_id=str(profile.get("session") or ""))
+                                              session_id=str(profile.get("session") or ""), gateway=meet)
                 if not started:
+                    if meet:
+                        ornis_bots.unmark_inbound(bid, row["id"])   # merged messages may join it again
                     continue
-                self._pending[task] = (bid, row["id"], gid, time.time())
+                self._pending[task] = (bid, row["id"], gid, time.time(), meet)
+                if meet:
+                    self._meet.started(meet["gateway"], meet["message"])
                 if gid:
                     self._typing[bid] = gid
                 self.changed.emit()

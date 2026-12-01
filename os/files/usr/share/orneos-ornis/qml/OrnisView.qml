@@ -539,6 +539,7 @@ Item {
     }
     BotDialog { id: botDialog }
     BotExportDialog { id: botExport }
+    BotMeetDialog { id: botMeet }
     GroupDialog { id: groupDialog }
     OMenu {
         id: botMenu
@@ -573,6 +574,12 @@ Item {
         OMenuItem {
             text: botMenu.bot.hidden ? app.t.bots_unhide : app.t.bots_hide; iconName: "eye"
             onTriggered: bots.setHidden(botMenu.bot.id, !botMenu.bot.hidden)
+        }
+        OMenuItem {                           // a Meet conversation to talk to it from anywhere (ornis_core/gateways.py)
+            visible: app.connected
+            height: visible ? implicitHeight : 0
+            text: app.t.bots_meet; iconName: "chat"
+            onTriggered: botMeet.openFor(botMenu.bot)
         }
         OMenuItem {
             text: app.t.bots_export; iconName: "export"

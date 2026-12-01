@@ -3200,6 +3200,89 @@ for _lang, _t in {
 }.items():
     TEXT[_lang].update(_t)
 
+# ---- 01/12: Meet gateways of the bots (talk to a bot from a Meet conversation, ornis_core/gateways.py) ------------------
+for _lang, _t in {
+    "fr": dict(
+        bots_meet="Parler dans Meet…", bots_meet_title="Parler à %1 dans Meet",
+        bots_meet_sub="Écrivez à ce bot depuis n’importe quel appareil, dans une conversation Meet (téléphone, web, Plume). "
+                      "Il répond tant que cet ordinateur est allumé et que Plume tourne ; sinon vos messages l’attendent.",
+        bots_meet_new="Nouvelle conversation", bots_meet_new_sub="Une conversation à son nom, rien que pour vous deux.",
+        bots_meet_existing="Une conversation existante", bots_meet_existing_sub="Une conversation de groupe dont vous êtes modérateur.",
+        bots_meet_no_rooms="Aucune conversation de groupe dont vous êtes modérateur (et sans autre bot).",
+        bots_meet_who="Qui peut le réveiller", bots_meet_who_owner="Vous seul", bots_meet_who_people="Vous et des personnes choisies",
+        bots_meet_who_members="Tous les membres de la conversation", bots_meet_people_short="Vous et une personne|Vous et %1 personnes",
+        bots_meet_wake="Il répond", bots_meet_wake_all="À chaque message", bots_meet_wake_mention="Quand on le mentionne ou qu’on lui répond",
+        bots_meet_wake_all_short="à chaque message", bots_meet_wake_mention_short="quand on le mentionne",
+        bots_meet_wake_hint="Écrivez « @%1 » ou « %1, … », ou répondez à l’un de ses messages.",
+        bots_meet_people_loading="Chargement des membres…", bots_meet_people_empty="Personne d’autre dans cette conversation pour l’instant.",
+        bots_meet_people_later="Vous choisirez les personnes une fois la conversation créée.",
+        bots_meet_approvals="Vous seul donnez les accords, quelle que soit la personne qui lui a écrit.",
+        bots_meet_note="Quand il a besoin de votre accord, il vous le demande dans Meet : 👍 pour autoriser, 👎 pour refuser. "
+                       "Une commande qui demande le mot de passe de l’ordinateur ne s’autorise que devant lui.",
+        bots_meet_go="Créer la passerelle", bots_meet_adding="Création…", bots_meet_add_another="Ajouter une conversation",
+        bots_meet_open="Ouvrir dans Meet", bots_meet_remove="Retirer la passerelle", bots_meet_room_gone="Conversation supprimée",
+        bots_meet_room_about="Conversation avec le bot Ornis %1 (sur %2)",
+        bots_meet_added="Passerelle Meet prête : écrivez-lui dans Meet", bots_meet_removed="Passerelle Meet retirée",
+        bots_meet_err="Meet : action impossible", bots_meet_err_moderator="Il faut être modérateur de cette conversation",
+        bots_meet_err_taken="Cette conversation a déjà un bot", bots_meet_err_room="Cette conversation ne peut pas accueillir de bot",
+        bots_meet_err_limit="Nombre maximal de passerelles atteint", bots_meet_err_unavailable="Meet n’est pas disponible sur votre cloud",
+        bots_meet_badge="Meet",
+    ),
+    "en": dict(
+        bots_meet="Talk in Meet…", bots_meet_title="Talk to %1 in Meet",
+        bots_meet_sub="Write to this bot from any device, in a Meet conversation (phone, web, Plume). It answers while "
+                      "this computer is on and Plume is running; otherwise your messages wait for it.",
+        bots_meet_new="New conversation", bots_meet_new_sub="A conversation in its name, just for the two of you.",
+        bots_meet_existing="An existing conversation", bots_meet_existing_sub="A group conversation you moderate.",
+        bots_meet_no_rooms="No group conversation you moderate (and without another bot).",
+        bots_meet_who="Who can wake it", bots_meet_who_owner="Only you", bots_meet_who_people="You and people you choose",
+        bots_meet_who_members="Every member of the conversation", bots_meet_people_short="You and one person|You and %1 people",
+        bots_meet_wake="It answers", bots_meet_wake_all="Every message", bots_meet_wake_mention="When it is mentioned or answered",
+        bots_meet_wake_all_short="every message", bots_meet_wake_mention_short="when mentioned",
+        bots_meet_wake_hint="Write “@%1” or “%1, …”, or answer one of its messages.",
+        bots_meet_people_loading="Loading the members…", bots_meet_people_empty="Nobody else in this conversation yet.",
+        bots_meet_people_later="You will choose the people once the conversation is created.",
+        bots_meet_approvals="Only you give approvals, whoever wrote to it.",
+        bots_meet_note="When it needs your approval, it asks you in Meet: 👍 to allow, 👎 to refuse. "
+                       "A command that asks for the computer’s password can only be allowed in front of it.",
+        bots_meet_go="Create the gateway", bots_meet_adding="Creating…", bots_meet_add_another="Add a conversation",
+        bots_meet_open="Open in Meet", bots_meet_remove="Remove the gateway", bots_meet_room_gone="Conversation deleted",
+        bots_meet_room_about="Conversation with the Ornis bot %1 (on %2)",
+        bots_meet_added="Meet gateway ready: write to it in Meet", bots_meet_removed="Meet gateway removed",
+        bots_meet_err="Meet: could not do that", bots_meet_err_moderator="You need to moderate this conversation",
+        bots_meet_err_taken="This conversation already has a bot", bots_meet_err_room="This conversation cannot host a bot",
+        bots_meet_err_limit="Maximum number of gateways reached", bots_meet_err_unavailable="Meet is not available on your cloud",
+        bots_meet_badge="Meet",
+    ),
+    "de": dict(
+        bots_meet="In Meet sprechen…", bots_meet_title="Mit %1 in Meet sprechen",
+        bots_meet_sub="Schreiben Sie diesem Bot von jedem Gerät aus in einem Meet-Gespräch (Telefon, Web, Plume). Er "
+                      "antwortet, solange dieser Computer an ist und Plume läuft; sonst warten Ihre Nachrichten auf ihn.",
+        bots_meet_new="Neues Gespräch", bots_meet_new_sub="Ein Gespräch in seinem Namen, nur für Sie beide.",
+        bots_meet_existing="Ein bestehendes Gespräch", bots_meet_existing_sub="Ein Gruppengespräch, das Sie moderieren.",
+        bots_meet_no_rooms="Kein Gruppengespräch, das Sie moderieren (und ohne anderen Bot).",
+        bots_meet_who="Wer ihn wecken kann", bots_meet_who_owner="Nur Sie", bots_meet_who_people="Sie und ausgewählte Personen",
+        bots_meet_who_members="Alle Mitglieder des Gesprächs", bots_meet_people_short="Sie und eine Person|Sie und %1 Personen",
+        bots_meet_wake="Er antwortet", bots_meet_wake_all="Auf jede Nachricht", bots_meet_wake_mention="Wenn er erwähnt oder ihm geantwortet wird",
+        bots_meet_wake_all_short="auf jede Nachricht", bots_meet_wake_mention_short="wenn erwähnt",
+        bots_meet_wake_hint="Schreiben Sie „@%1“ oder „%1, …“ oder antworten Sie auf eine seiner Nachrichten.",
+        bots_meet_people_loading="Mitglieder werden geladen…", bots_meet_people_empty="Noch niemand sonst in diesem Gespräch.",
+        bots_meet_people_later="Die Personen wählen Sie, sobald das Gespräch erstellt ist.",
+        bots_meet_approvals="Nur Sie erteilen Zustimmungen, egal wer ihm geschrieben hat.",
+        bots_meet_note="Braucht er Ihre Zustimmung, fragt er Sie in Meet: 👍 zum Erlauben, 👎 zum Ablehnen. "
+                       "Ein Befehl, der das Passwort des Computers verlangt, lässt sich nur dort erlauben.",
+        bots_meet_go="Gateway erstellen", bots_meet_adding="Wird erstellt…", bots_meet_add_another="Gespräch hinzufügen",
+        bots_meet_open="In Meet öffnen", bots_meet_remove="Gateway entfernen", bots_meet_room_gone="Gespräch gelöscht",
+        bots_meet_room_about="Gespräch mit dem Ornis-Bot %1 (auf %2)",
+        bots_meet_added="Meet-Gateway bereit: schreiben Sie ihm in Meet", bots_meet_removed="Meet-Gateway entfernt",
+        bots_meet_err="Meet: nicht möglich", bots_meet_err_moderator="Sie müssen dieses Gespräch moderieren",
+        bots_meet_err_taken="Dieses Gespräch hat schon einen Bot", bots_meet_err_room="Dieses Gespräch kann keinen Bot aufnehmen",
+        bots_meet_err_limit="Höchstzahl an Gateways erreicht", bots_meet_err_unavailable="Meet ist in Ihrer Cloud nicht verfügbar",
+        bots_meet_badge="Meet",
+    ),
+}.items():
+    TEXT[_lang].update(_t)
+
 def language():
     lang = QLocale().name()[:2]
     return lang if lang in TEXT else "fr"

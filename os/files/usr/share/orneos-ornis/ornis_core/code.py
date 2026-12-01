@@ -302,6 +302,9 @@ class CodeChat(QObject):
     cronDone = Signal(str, str, str, str)  # task_id, status, summary, session — local Code cron finished here
     cronSession = Signal(str, str, str)    # task_id, folder, session — session id known (sidebar can open it live)
     cronReply = Signal(str, str)           # task_id, the turn's last answer (a bot's reply posted in its group)
+    # a Meet turn (Bots, ornis_gateway) needs the person's approval: (task id, request id, the card's row as a dict)
+    gatewayAsk = Signal(str, str, "QVariantMap")
+    gatewayAnswered = Signal(str, bool)      # the card was answered in Plume (request id, allowed): Meet is told
     unreadMarkAt = Signal(int)             # a bot's « Non lu » bar was placed at this row: the view goes there
     _update = Signal(object, str, object)   # the agent that sent it, session, update
     _permission = Signal(object, str, object, object)
@@ -1393,7 +1396,7 @@ class CodeChat(QObject):
         self.changed.emit()
 
     def runScheduled(self, folder: str, title: str, prompt: str, task_id: str,
-                     bot: str = "", session_id: str = "") -> bool:
+                     bot: str = "", session_id: str = "", gateway: dict | None = None) -> bool:
         """Run a local Code cron task in this view so the user can watch it live. False if Code is busy.
         With `bot`, resumes that bot's durable session instead of opening a fresh conversation."""
         folder = str(Path(folder).expanduser().resolve()) if folder else ""
@@ -1416,6 +1419,8 @@ class CodeChat(QObject):
             "title": str(title or "").strip() or str(task_id or "cron"),
             "prev_mode": self._mode,
             "bot": str(bot or ""),
+            # a message from Meet (ornis_gateway): what needs an approval is asked there, not refused
+            "gateway": dict(gateway) if gateway else None,
         }
         self._mode = "auto"
         self._plan_mode = self._ask_mode = False
@@ -2336,6 +2341,29 @@ class CodeChat(QObject):
         item["answer"] = "allowed" if approved else "rejected"
         self._items.touch(row)
         self.changed.emit()
+        if asked.get("meet") and not getattr(self, "_answering_meet", False):
+            self.gatewayAnswered.emit(str(asked.get("request")), approved)
+
+    def answer_request(self, request_id: str, allow: bool) -> bool:
+        """The answer given in Meet (👍 / 👎, « oui » / « non ») to the card of this request. False when it is gone
+        (answered in Plume, the turn ended)."""
+        for at, item in enumerate(self._items.rows):
+            asked = item.get("permission") or {}
+            if str(asked.get("request")) != str(request_id) or asked.get("request") is None:
+                continue
+            want = "allow_once" if allow else "reject_once"
+            options = asked.get("options") or []
+            pick = next((o for o in options if o.get("kind") == want), None) or (
+                None if allow else next((o for o in options if str(o.get("kind", "")).startswith("reject")), None))
+            if pick is None:
+                return False
+            self._answering_meet = True
+            try:
+                self.answer(at, pick["id"])
+            finally:
+                self._answering_meet = False
+            return True
+        return False
 
     @Slot(int)
     def copyCommand(self, at):
@@ -2778,7 +2806,8 @@ class CodeChat(QObject):
                                     folder=self._folder, bot=self._bot)
         if at < 0 or sid != self._session or self._host is not None:
             verdict = "reject"
-        if self._cron_job and verdict == "ask":   # unattended: refuse what still needs a human
+        via_meet = bool(self._cron_job and self._cron_job.get("gateway"))
+        if self._cron_job and verdict == "ask" and not via_meet:   # unattended: refuse what still needs a human
             verdict = "reject"
         opts = [o for o in options or [] if isinstance(o, dict)]
         if verdict in ("allow", "reject") or at < 0 or sid != self._session:
@@ -2805,12 +2834,24 @@ class CodeChat(QObject):
         import ornis_shell
         admin = row.get("tool") == "execute" and ornis_shell.classify(row.get("command", "")).get("level") == "admin"
         reject = next((o.get("optionId") for o in opts if o.get("kind") == "reject_once"), None)
+        if via_meet and admin and re.search(r"(^|[\s;&|(])(sudo|pkexec|su|doas|run0)(\s|$)", row.get("command", "")):
+            # it asks for the computer's password in a window there: nobody is in front of it to type it
+            if self._agent and reject:
+                self._agent.answer(request_id, {"outcome": {"outcome": "selected", "optionId": reject}})
+            row["answer"] = "blocked"
+            self._items.touch(at)
+            return
         row["permission"] = {"request": request_id, "options": choices, "host": admin, "reject": reject, "title": self._app._t.get("code_admin", "Administration") if admin else ""}
         if self._bot:
             row["permission"]["key"] = ornis_code.approval_key(call, self._folder)   # remembered on « Autoriser »
         row["admin"] = admin
         if admin:
             row["title"] = self._app._t.get("code_admin", "Administration")
+        if via_meet:
+            row["permission"]["meet"] = True
+            self.gatewayAsk.emit(str(self._cron_job.get("task_id") or ""), str(request_id),
+                                 {"title": row.get("title") or "", "tool": row.get("tool") or "",
+                                  "command": row.get("command") or "", "path": row.get("path") or ""})
         self._items.touch(at)
         self.changed.emit()
         if hasattr(self._app, "notify") and QGuiApplication.focusWindow() is None:
