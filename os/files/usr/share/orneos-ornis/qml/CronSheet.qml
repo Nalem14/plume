@@ -117,12 +117,17 @@ ODialog {
             ]
         }
 
-        OTextArea {
-            id: promptField
+        // the instruction grows with its text up to a limit, then scrolls inside (it was cut at 110 px, the rest unseen)
+        ScrollView {
+            id: promptScroll
             visible: kindBox.currentIndex === 0
             Layout.fillWidth: true
-            Layout.preferredHeight: 110
-            placeholderText: app.t.cron_prompt_ph
+            Layout.preferredHeight: Math.min(280, Math.max(110, promptField.implicitHeight))
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            OTextArea {
+                id: promptField
+                placeholderText: app.t.cron_prompt_ph
+            }
         }
         OTextField {
             id: commandField

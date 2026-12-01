@@ -58,8 +58,36 @@ Rectangle {
         field.insert(a, mark + inside + mark)
         if (a === b) field.cursorPosition = a + mark.length
     }
+    // mentions as in Slack: the field shows « @Johnny Bucaille » in a chip, Talk receives « @johnny » (or « @"id" »)
+    function mentionToken(p) {
+        if (p.actorId === "all") return "@all"
+        const id = p.actorType === "guests" ? "guest/" + p.actorId : p.actorId
+        return /[\s/"]/.test(id) ? '@"' + id + '"' : "@" + id
+    }
+    function mentionables() {
+        const people = (meet.participants || []).filter(p => !p.group && p.name)
+        return meet.room.type !== 1 ? people.concat([{ actorId: "all", name: app.t.mention_all, actorType: "users" }]) : people
+    }
+    function encode(text) {
+        const list = mentionables().map(p => ({ label: "@" + p.name, token: mentionToken(p) }))
+            .sort((a, b) => b.label.length - a.label.length)
+        let out = "", i = 0
+        while (i < text.length) {
+            const before = i === 0 ? " " : text[i - 1]
+            const hit = text[i] === "@" && !/[\w@-]/.test(before)
+                ? list.find(x => text.startsWith(x.label, i) && !/[\w-]/.test(text[i + x.label.length] || " ")) : null
+            if (hit) { out += hit.token; i += hit.label.length } else { out += text[i]; i++ }
+        }
+        return out
+    }
+    function markMentions() {
+        meet.markMentions(field.textDocument, mentionables().map(p => "@" + p.name), String(c.tintText), String(c.tint))
+    }
+    Connections { target: meet; function onRoomChanged() { composer.markMentions() } }
+    Connections { target: theme; function onChanged() { composer.markMentions() } }
+
     function send() {
-        let text = field.text.trim()
+        let text = composer.encode(field.text.trim())
         if (!text && !attachments.length) return
         if (!editing && !attachments.length && commands.run(text)) return
         text = Emoji.emoticons(text)
@@ -77,7 +105,7 @@ Rectangle {
 
     // the draft of each conversation
     property string draftToken: ""
-    Component.onCompleted: draftToken = token
+    Component.onCompleted: { draftToken = token; markMentions() }
     onTokenChanged: {
         // the last keys of the conversation left, not yet written: to its draft, not to the new one
         if (draftTimer.running && !editing && draftToken) {
@@ -530,11 +558,9 @@ Rectangle {
                 else commands.run("/" + p.command.names[0])
                 return
             }
-            // Talk's mention: @id, quoted when it has spaces or is a guest
-            const id = p.actorType === "guests" ? "guest/" + p.actorId : p.actorId
-            const token = /[\s/]/.test(id) ? '@"' + id + '" ' : "@" + id + " "
+            // the name, as Slack shows it (a chip in the field); Talk's « @id » is written at sending (encode)
             field.remove(start, field.cursorPosition)
-            field.insert(start, token)
+            field.insert(start, "@" + p.name + " ")
             close()
             field.forceActiveFocus()
         }

@@ -23,6 +23,13 @@ Item {
     // a group or a public conversation: the lines of a workspace, not bubbles
     readonly property bool channel: meet.room.type === 2 || meet.room.type === 3
     readonly property bool onRight: mine && !channel          // our bubble, on the right in Klein
+    // the message's colours (richtext.THEMED): links and mention chips, read on our Klein bubble as on a row
+    readonly property var ink: onRight
+        ? { acc: "#FFFFFF", quo: "#D6DEF5", chf: "#FFFFFF", chb: String(Qt.tint(c.action, Qt.rgba(1, 1, 1, 0.24))),
+            mef: "#FFFFFF", meb: String(Qt.tint(c.action, Qt.rgba(1, 1, 1, 0.24))) }
+        : { acc: String(c.action), quo: String(c.muted), chf: String(c.tintText), chb: String(c.tint),
+            mef: String(theme.dark ? c.text : c.saffronInk), meb: String(Qt.tint(c.card, Qt.alpha(c.saffron, theme.dark ? 0.4 : 0.38))) }
+    function paint(html) { return String(html || "").replace(/~(acc|quo|chf|chb|mef|meb)~/g, (_, k) => row.ink[k]) }
     readonly property bool hovering: hover.hovered || actions.hovered || moreMenu.opened || picker.opened
     property bool compact: false
     property bool inThread: false
@@ -109,7 +116,7 @@ Item {
             Layout.fillWidth: true
             Layout.leftMargin: 40; Layout.rightMargin: 40
             horizontalAlignment: Text.AlignHCenter
-            text: row.m.html + "  <span style='color:" + row.c.faint + "'>" + app.clock(row.m.time) + "</span>"
+            text: row.paint(row.m.html) + "  <span style='color:" + row.c.faint + "'>" + app.clock(row.m.time) + "</span>"
             textFormat: Text.StyledText
             wrapMode: Text.Wrap
             font.pixelSize: 12
@@ -396,7 +403,7 @@ Item {
                             visible: text !== "" && row.m.html !== "" && (row.m.gif === "" || gifImage.status === AnimatedImage.Error)
                             Layout.fillWidth: true
                             Layout.preferredWidth: Math.min(implicitWidth, bubbleColumn.Layout.maximumWidth - (bubble.flat ? 0 : 24))
-                            text: row.m.deleted ? "<i>" + app.t.deleted_message + "</i>" : row.m.html
+                            text: row.m.deleted ? "<i>" + app.t.deleted_message + "</i>" : row.paint(row.m.html)
                             textFormat: TextEdit.RichText
                             readOnly: true
                             selectByMouse: true

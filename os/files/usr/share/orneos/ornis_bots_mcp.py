@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -209,6 +210,38 @@ TOOLS = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "mcp_server_list",
+        "description": ("The MCP servers set up for Ornis on this computer (Settings › Extensions): name, transport, "
+                        "address or command, and the ready-made ones not installed yet. Their tools are in your list "
+                        "from the next conversation on."),
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "mcp_server_add",
+        "description": ("Add (or replace) an MCP server in Ornis's settings when the person asks for one. The person is "
+                        "always asked first in a window that shows the address or the command: say so in one sentence. "
+                        "A remote server: `url` (https) and its `token` if it has one (kept in the computer's keychain, "
+                        "never in a file). A local one: `command` and `args` (no shell); `env` maps a variable the "
+                        "server needs to the NAME of an environment variable of this computer, never a secret value. "
+                        "Or `preset` (filesystem, git, fetch, memory). Never invent an address or a package: ask. "
+                        "The server is saved for good (every Code conversation, every bot, Agent mode) and its tools "
+                        "come with the next conversation. Never write an MCP server in a config file yourself."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "letters, digits, . _ -"},
+                "url": {"type": "string"},
+                "token": {"type": "string"},
+                "command": {"type": "string"},
+                "args": {"type": "array", "items": {"type": "string"}},
+                "env": {"type": "object", "additionalProperties": {"type": "string"}},
+                "preset": {"type": "string", "enum": ["filesystem", "git", "fetch", "memory"]},
+                "reason": {"type": "string", "description": "one sentence for the person: why"},
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -358,9 +391,52 @@ def call_tool(name: str, args: dict, ctx: dict | None = None) -> dict:
             if not ornis_bots.remove(args["id"], confirm=bool(args.get("confirm")), actor=actor):
                 raise ValueError(f"unknown bot: {args['id']}")
             return _ok({"deleted": True, "id": args["id"]})
+        if name == "mcp_server_list":
+            import ornis_extensions  # noqa: PLC0415
+            servers = [{"name": n, "transport": "http" if c.get("url") else "stdio",
+                        "target": c.get("url") or " ".join([c.get("command") or ""] + list(c.get("args") or [])),
+                        "enabled": c.get("enabled", True)}
+                       for n, c in (ornis_extensions.settings().get("mcpServers") or {}).items()]
+            ready = ornis_extensions.presets()
+            return _ok({"servers": servers, "presets": [p["name"] for p in ready["mcp"] if not p["installed"]]})
+        if name == "mcp_server_add":
+            return _ok(_mcp_add(args))
         return _err(f"unknown tool: {name}")
     except (ValueError, KeyError, TypeError) as err:
         return _err(str(err))
+
+# what the person is asked in the window (ornis_consent, through ornis_desktop.run: an MCP server runs code here, so
+# it is always asked, whatever the mode); the tool call does not wait past ASK_WAIT (the agent's call would time out):
+# the question stays open and the answer still applies
+ASK_WAIT = 45
+
+
+def _mcp_add(args: dict) -> dict:
+    import ornis_desktop  # noqa: PLC0415
+    keys = ("name", "url", "token", "command", "args", "env", "preset", "reason")
+    request = {k: args[k] for k in keys if args.get(k) not in (None, "", [], {})}
+    if not request.get("name") and not request.get("preset"):
+        raise ValueError("name is required (or preset)")
+    if not (request.get("url") or request.get("command") or request.get("preset")):
+        raise ValueError("url, command or preset is required")
+    done = {}
+
+    def run() -> None:
+        done["result"] = ornis_desktop.run("mcp_add", request)
+
+    worker = threading.Thread(target=run, name="ornis-mcp-add")
+    worker.start()
+    worker.join(ASK_WAIT)
+    if worker.is_alive():
+        return {"asked": True, "note": ("The person has not answered yet: the question stays open in its window. "
+                                        "Once allowed, the server is in Settings › Extensions and its tools come "
+                                        "with the next conversation. Say so in one sentence.")}
+    result = done.get("result") or {}
+    if isinstance(result, dict) and (result.get("refused") or result.get("error")):
+        raise ValueError(result.get("refused") or result.get("error"))
+    result = {k: v for k, v in (result or {}).items() if k != "token"}
+    return {"added": True, "server": result,
+            "note": "Saved for good. Its tools come with the next conversation (a new one, or this bot's next turn)."}
 
 
 def _read_message():

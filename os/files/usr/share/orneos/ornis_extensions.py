@@ -50,12 +50,46 @@ def validate(data):
     return data
 
 
+def _read(path):
+    if path.stat().st_size > 65536:
+        raise ValueError('Configuration too large')
+    data = json.loads(path.read_text(encoding='utf-8'))
+    servers = data.get('mcpServers') if isinstance(data, dict) else None
+    if not isinstance(servers, dict):
+        raise ValueError('Expected {"mcpServers": {...}}')
+    kept = {}
+    for name, item in list(servers.items())[:20]:      # one server that no longer passes never hides the others
+        try:
+            validate({'mcpServers': {name: item}})
+            kept[name] = item
+        except ValueError:
+            pass
+    return {'mcpServers': kept}
+
+
 def settings():
+    """The servers set up for Ornis. Kept for good: a copy of the last good file (.bak) answers when the file is gone
+    or unreadable, and an unreadable file is set aside (.broken), never replaced in silence."""
+    backup = CONFIG.with_name(CONFIG.name + '.bak')
     try:
-        if CONFIG.stat().st_size > 65536:
-            raise ValueError('Configuration too large')
-        return validate(json.loads(CONFIG.read_text(encoding='utf-8')))
+        data = _read(CONFIG)
+        if data['mcpServers'] and not backup.exists():  # a file written before the copy existed
+            try:
+                backup.write_text(CONFIG.read_text(encoding='utf-8'), encoding='utf-8')
+                backup.chmod(0o600)
+            except OSError:
+                pass
+        return data
     except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        try:
+            CONFIG.replace(CONFIG.with_name(CONFIG.name + '.broken'))
+        except OSError:
+            pass
+    try:
+        return _read(backup)
+    except (OSError, ValueError):
         return {'mcpServers': {}}
 
 
@@ -66,6 +100,12 @@ def save(data):
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')
     tmp.chmod(0o600)
     tmp.replace(CONFIG)
+    try:                                                # the copy settings() falls back on
+        bak = CONFIG.with_name(CONFIG.name + '.bak')
+        bak.write_text(CONFIG.read_text(encoding='utf-8'), encoding='utf-8')
+        bak.chmod(0o600)
+    except OSError:
+        pass
     close_pool()
 
 

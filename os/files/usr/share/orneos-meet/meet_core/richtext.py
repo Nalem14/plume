@@ -65,7 +65,7 @@ def markdown(text, accent="#002FA7", markdown_on=True):
             continue
         flush_list()
         if line.startswith("&gt; ") or line == "&gt;":
-            quote = "#D6DEF5" if accent.upper() == "#FFFFFF" else "#7A8699"      # on our Klein bubble: light
+            quote = THEMED["quote"] if accent == THEMED["accent"] else "#D6DEF5" if accent.upper() == "#FFFFFF" else "#7A8699"
             out.append(f'<span style="color:{quote}">▎ {_inline(line[5:], accent)}</span><br>')
         elif re.match(r"^#{1,3} ", line):
             out.append(f"<b>{_inline(line.lstrip('#').strip(), accent)}</b><br>")
@@ -89,8 +89,17 @@ def _file(p):
     }
 
 
-def render(message, me="", accent="#002FA7", mention="#002FA7"):
+# themed=True: the colours are marks the view fills from its theme and the place of the message (MessageRow.paint):
+# our own message is a Klein bubble one to one, a plain row in a group; light or dark. A mention is a chip, as in
+# Slack: the accent's tint, saffron when it names us (or the whole conversation).
+THEMED = {"accent": "~acc~", "quote": "~quo~", "chip": "~chf~", "chipBg": "~chb~", "me": "~mef~", "meBg": "~meb~"}
+LIGHT = {"accent": "#002FA7", "quote": "#7A8699", "chip": "#002FA7", "chipBg": "#DCE3F7", "me": "#7A5200", "meBg": "#FBE3A6"}
+
+
+def render(message, me="", accent="#002FA7", mention="#002FA7", themed=False):
     """The parts of one Talk message for the view."""
+    colors = THEMED if themed else dict(LIGHT, accent=accent, chip=mention)
+    accent = colors["accent"]
     params = message.get("messageParameters") or {}
     if isinstance(params, list):                 # Talk sends [] for none
         params = {}
@@ -143,9 +152,12 @@ def render(message, me="", accent="#002FA7", mention="#002FA7"):
             return f'<a href="file:{html.escape(str(p.get("id", "")))}" style="color:{accent}">{name}</a>'
         if m.group(1).startswith("mention") or m.group(1) == "actor" or kind in ("user", "guest", "call", "user-group", "circle"):
             target = f'mention:{html.escape(kind)}:{html.escape(str(p.get("id", "")))}'
-            weight = "font-weight:600;" if m.group(1).startswith("mention") else ""
-            return f'<a href="{target}" style="color:{mention};text-decoration:none;{weight}">' + \
-                   (f"@{name}" if m.group(1).startswith("mention") else name) + "</a>"
+            if not m.group(1).startswith("mention"):     # {actor} of a line of Talk: the name, as a link
+                return f'<a href="{target}" style="color:{colors["chip"]};text-decoration:none">{name}</a>'
+            ours = kind == "call" or (kind == "user" and p.get("id") == me)
+            fg, bg = (colors["me"], colors["meBg"]) if ours else (colors["chip"], colors["chipBg"])
+            return (f'<a href="{target}" style="color:{fg};text-decoration:none">'
+                    f'<span style="color:{fg};background-color:{bg};font-weight:600">&#8239;@{name}&#8239;</span></a>')
         return name
     body = re.sub(r"\x01([a-z0-9-]+)\x01", chip, body)
     # a message that is only a file or a poll: its card says it all

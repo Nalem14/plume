@@ -1239,8 +1239,8 @@ class Library(QObject):
         me = self._talk.user if self._talk else ""
         own = m.get("actorType") == "users" and m.get("actorId") == me
         system_message = bool(m.get("systemMessage"))
-        # our bubble is Klein: its links and mentions in white (in Klein they would not be read)
-        parts = richtext.render(m, me, "#FFFFFF", "#FFFFFF") if own else richtext.render(m, me)
+        # the colours come from the view (MessageRow.paint): our bubble is Klein one to one, a plain row in a group
+        parts = richtext.render(m, me, themed=True)
         ts = int(m.get("timestamp") or 0)
         day = ""
         if previous is None or time.localtime(previous.get("time") or 0)[:3] != time.localtime(ts)[:3]:
@@ -1395,6 +1395,12 @@ class Library(QObject):
             i = self.model.find(key)
             if i >= 0:
                 self.model.remove(i)
+
+    @Slot(QObject, "QVariantList", str, str)
+    def markMentions(self, text_document, labels, fg, bg):
+        """The names mentioned in the message being written, shown as chips (meet_core.mentions)."""
+        from meet_core import mentions  # noqa: PLC0415
+        mentions.mark(text_document, labels, fg, bg)
 
     @Slot(str, int)
     @Slot(str, int, str)

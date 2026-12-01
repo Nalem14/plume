@@ -149,7 +149,9 @@ def _inline(body, pictures):
 
 
 def _sanitize(body):
-    body = re.sub(r"(?is)<(script|iframe|object|embed|applet|base|frameset|frame)\b.*?(</\1>|/?>)", "", body)
+    # the element with what it holds (a JSON-LD or JS block must not show as text), then any stray tag left
+    body = re.sub(r"(?is)<(script|iframe|object|applet|frameset|template)\b[^>]*>.*?</\1\s*>", "", body)
+    body = re.sub(r"(?is)</?(script|iframe|object|embed|applet|base|frameset|frame|template)\b[^>]*>", "", body)
     body = re.sub(r"(?is)<meta[^>]+http-equiv\s*=\s*[\"']?(refresh|content-security-policy)[^>]*>", "", body)
     body = re.sub(r"(?is)<link\b[^>]*>", "", body)
     body = re.sub(r"(?i)\son[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", "", body)
