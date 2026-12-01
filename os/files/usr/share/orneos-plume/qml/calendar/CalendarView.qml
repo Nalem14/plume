@@ -711,7 +711,10 @@ Rectangle {
         }
         function onEventProposed(e) {
             editor.openNew(null, false)
-            editor.fill(e)
+            if (e.mail)
+                editor.fromMail(e)
+            else
+                editor.fill(e)
         }
         function onImportRequested(path) {
             const n = agenda.importFile(path)

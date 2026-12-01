@@ -22,6 +22,13 @@ ODialog {
     property var alarms: []            // reminders, minutes before the start
     property int otherAlarms: 0        // reminders it does not show (by e-mail, at a fixed date): kept
     property string originalMeet: ""
+    // the mails, notes, tasks linked to it (orneos:// addresses of its notes): shown as links, never as text
+    property var linked: []
+    function setNotes(text) {
+        const r = plume.textLinks(text || "")
+        notes.text = r.text
+        linked = r.links
+    }
     property string meet: ""
     property bool creatingMeet: false
     property int ornisRequest: -1
@@ -161,6 +168,7 @@ ODialog {
         slotNote = ""
         slotSearching = false
         notes.text = ""
+        linked = []
         open()
         title.forceActiveFocus()
     }
@@ -182,8 +190,29 @@ ODialog {
         endTime.value = D.hm(end)
         if (e.location)
             location.text = e.location
-        if (e.notes)
-            notes.text = e.notes
+        if (e.notes) {
+            const before = linked
+            setNotes(e.notes)
+            linked = before.concat(linked.filter(l => !before.some(b => b.url === l.url)))
+        }
+    }
+    // « Ajouter à l'agenda » on a mail: its subject as title, a link to it in the notes (a click opens it again);
+    // what Ornis already found fills the rest, else Ornis reads the mail now (the form stays usable meanwhile)
+    function fromMail(e) {
+        const mail = e.mail || {}
+        title.text = e.title || mail.subject || ""
+        if (e.start)
+            fill(e)
+        const link = mail.mid ? plume.mailLink(mail.mid) : ""
+        setNotes(e.notes || "")
+        if (link)
+            linked = [{ url: link, kind: "mail", icon: "mail", title: mail.subject || plume.t.untitled }]
+        if (!e.start && mail.text) {
+            ornisError = ""
+            describeField.text = plume.t.event_reading_mail
+            ornisRequest = ornis.ask("mailEvent", { from: mail.from || "", date: mail.date || "", subject: mail.subject || "",
+                                                    text: mail.text })
+        }
     }
     function describe(text) {
         if (!text.trim())
@@ -219,8 +248,8 @@ ODialog {
         slotNote = ""
         slotSearching = false
         // the Meet line Plume wrote stays out of the notes: the Meet row shows it
-        notes.text = meet ? details.description.split("\n").filter(l => l.trim() !== "Orneos Meet : " + meet).join("\n").trim()
-                          : details.description
+        setNotes(meet ? details.description.split("\n").filter(l => l.trim() !== "Orneos Meet : " + meet).join("\n").trim()
+                      : details.description)
         open()
         title.forceActiveFocus()
     }
@@ -255,7 +284,9 @@ ODialog {
             start = D.isoLocal(s)
             end = D.isoLocal(e)
         }
-        let description = notes.text
+        // the links go back at the end, each mail with the line that says what it is (read on the web, a phone)
+        const kept = linked.map(l => (l.kind === "mail" ? plume.t.event_from_mail.replace("%1", l.title) + "\n" : "") + l.url)
+        let description = [notes.text.trim()].concat(kept).filter(x => x).join("\n\n")
         let place = location.text
         if (originalMeet && originalMeet !== meet) {
             // the link taken away goes from everywhere Plume or another app wrote it
@@ -298,7 +329,17 @@ ODialog {
         function onAnswered(id, kind, value) {
             if (id !== editor.ornisRequest) return
             editor.ornisRequest = -1
-            editor.fill(value)
+            if (kind === "mailEvent" && value) {
+                // read from a mail: the title, the link already in the notes are kept; its date, place, and notes added
+                const keepTitle = title.text, keepNotes = notes.text
+                editor.fill(Object.assign({}, value, { notes: "" }))
+                if (keepTitle && !value.title) title.text = keepTitle
+                if (value.notes) notes.text = [value.notes, keepNotes].filter(x => x).join("\n\n")
+                else notes.text = keepNotes
+                if (value.none) editor.ornisError = plume.t.ornis_no_event
+            } else {
+                editor.fill(value)
+            }
             describeField.text = ""
             title.forceActiveFocus()
         }
@@ -888,7 +929,42 @@ ODialog {
         Layout.fillWidth: true
         spacing: 10
         Icon { Layout.alignment: Qt.AlignTop; Layout.topMargin: 12; name: "draft"; size: 18; color: theme.c.muted }
-        OTextArea { id: notes; Layout.fillWidth: true; Layout.preferredHeight: 96; placeholderText: plume.t.notes_ph }
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            // what it comes from (a mail…): a click opens it, × takes the link away
+            Repeater {
+                model: editor.linked
+                AbstractButton {
+                    id: linkChip
+                    required property var modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    hoverEnabled: true
+                    onClicked: plume.openUrl(modelData.url)
+                    Accessible.name: modelData.title
+                    background: Rectangle { radius: 8; color: linkChip.hovered ? theme.c.hover : theme.c.bg; border.width: 1; border.color: theme.c.hairline }
+                    contentItem: RowLayout {
+                        spacing: 8
+                        Icon { Layout.leftMargin: 10; name: linkChip.modelData.icon; size: 16; color: theme.c.accent }
+                        Text {
+                            Layout.fillWidth: true
+                            text: linkChip.modelData.title
+                            elide: Text.ElideRight
+                            font.family: "Schibsted Grotesk"; font.pixelSize: 13
+                            color: theme.c.text
+                        }
+                        OButton {
+                            kind: "quiet"; height_: 26; implicitWidth: 26; iconName: "close"; iconSize: 11
+                            tip: plume.t.link_remove
+                            onClicked: editor.linked = editor.linked.filter((l, i) => i !== linkChip.index)
+                        }
+                    }
+                }
+            }
+            OTextArea { id: notes; Layout.fillWidth: true; Layout.preferredHeight: 96; placeholderText: plume.t.notes_ph }
+        }
     }
 
     footer: [

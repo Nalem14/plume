@@ -740,18 +740,7 @@ class Library(QObject):
                     int(last.get("id")) > int(self._notified.get(r["token"], (old.get("lastMessage") or {}).get("id") or 0)):
                 self._notified[r["token"]] = int(last["id"])
                 if last.get("actorId") != self._talk.user and not last.get("systemMessage"):
-                    level = int(r.get("notificationLevel") or 0)
-                    self.arrived.emit({"token": r["token"], "room": r.get("displayName") or "",
-                                       "name": last.get("actorDisplayName") or "",
-                                       # a sensitive conversation: never its text outside of it
-                                       "text": "" if r.get("isSensitive") else
-                                       richtext.render(last, self._talk.user)["plain"][:200],
-                                       "oneToOne": r.get("type") == api.ONE_TO_ONE,
-                                       "mention": bool(r.get("unreadMention") or r.get("unreadMentionDirect")),
-                                       # the conversation's own level: « Tous les messages » tells every one
-                                       "always": level == api.NOTIFY_ALWAYS,
-                                       "important": bool(r.get("isImportant")),
-                                       "muted": level == api.NOTIFY_NEVER})
+                    self._tell(r, last)
             self._missed_check(r, old)
         if self._current:
             room = next((r for r in rooms if r["token"] == self._current), None)
@@ -1038,9 +1027,38 @@ class Library(QObject):
                     time.sleep(5)
         threading.Thread(target=loop, daemon=True, name="meet-poll").start()
 
+    def _tell(self, r, last, mention=None):
+        """arrived(): a message of conversation r to notify (bundle.py decides, with Plume's Notifications)."""
+        level = int(r.get("notificationLevel") or 0)
+        self.arrived.emit({"token": r["token"], "room": r.get("displayName") or "",
+                           "name": last.get("actorDisplayName") or "",
+                           # a sensitive conversation: never its text outside of it
+                           "text": "" if r.get("isSensitive") else richtext.render(last, self._talk.user)["plain"][:200],
+                           "oneToOne": r.get("type") == api.ONE_TO_ONE,
+                           "mention": bool(r.get("unreadMention") or r.get("unreadMentionDirect")) if mention is None else mention,
+                           # the conversation's own level: « Tous les messages » tells every one
+                           "always": level == api.NOTIFY_ALWAYS,
+                           "mentionsOnly": level == api.NOTIFY_MENTION,
+                           "important": bool(r.get("isImportant")),
+                           "muted": level == api.NOTIFY_NEVER})
+
     def _arrived(self, token, gen, messages):
         if gen != self._gen or token != self._current:
             return
+        # the conversation open while the window is behind: its new messages come here first (the list, read
+        # after, already has them as its last message), so they are told from here, once each
+        if not self._active and self._talk is not None:
+            me = self._talk.user
+            fresh = [m for m in messages if not m.get("systemMessage") and m.get("actorId") != me
+                     and int(m.get("id") or 0) > int(self._notified.get(token, 0))]
+            room = next((r for r in self._rooms if r["token"] == token), None)
+            if fresh and room is not None:
+                newest = max(fresh, key=lambda m: int(m.get("id") or 0))
+                self._notified[token] = int(newest["id"])
+                mentioned = any(isinstance(m.get("messageParameters"), dict) and any(
+                    isinstance(p, dict) and p.get("type") == "user" and p.get("id") == me
+                    for p in m["messageParameters"].values()) for m in fresh)
+                self._tell(room, newest, mention=mentioned)
         cleared = [int(m.get("id") or 0) for m in messages if m.get("systemMessage") == "history_cleared"]
         if cleared:
             self._history_cleared(token, max(cleared))

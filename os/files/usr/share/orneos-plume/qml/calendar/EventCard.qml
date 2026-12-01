@@ -52,6 +52,7 @@ Popup {
         const esc = String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
         return esc.replace(/(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g, '<a href="$1">$1</a>').replace(/\n/g, "<br>")
     }
+    readonly property var split: plume.textLinks(info.description || "")
     function mapUrl(place) { return "https://www.openstreetmap.org/search?query=" + encodeURIComponent(place) }
     readonly property var others: (info.attendees || []).filter(a => a.email !== (plume.profile.email || "").toLowerCase())
 
@@ -211,12 +212,37 @@ Popup {
                 text: card.info.meetName ? plume.t.join_on.replace("%1", card.info.meetName) : plume.t.join_meet
                 onClicked: { plume.openUrl(card.info.meet); card.close() }
             }
+            // the mails, notes, tasks it is linked to: a line each, opened by a click (never their address as text)
+            Repeater {
+                model: card.split.links
+                AbstractButton {
+                    id: cardLink
+                    required property var modelData
+                    Layout.fillWidth: true
+                    implicitHeight: 34
+                    hoverEnabled: true
+                    onClicked: { plume.openUrl(modelData.url); card.close() }
+                    Accessible.name: modelData.title
+                    background: Rectangle { radius: 8; color: cardLink.hovered ? card.c.hover : "transparent"; border.width: 1; border.color: card.c.hairline }
+                    contentItem: RowLayout {
+                        spacing: 8
+                        Icon { Layout.leftMargin: 10; name: cardLink.modelData.icon; size: 15; color: card.c.accent }
+                        Text {
+                            Layout.fillWidth: true; Layout.rightMargin: 10
+                            text: cardLink.modelData.title
+                            elide: Text.ElideRight
+                            font.family: "Schibsted Grotesk"; font.pixelSize: 13
+                            color: card.c.text
+                        }
+                    }
+                }
+            }
             Text {
                 id: description
                 property bool more: false
-                visible: !!card.info.description
+                visible: !!card.split.text
                 Layout.fillWidth: true
-                text: card.linkify(card.info.description)
+                text: card.linkify(card.split.text)
                 textFormat: Text.StyledText
                 linkColor: card.c.accent
                 wrapMode: Text.Wrap

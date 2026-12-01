@@ -11,6 +11,7 @@ Rectangle {
     readonly property var loc: Qt.locale(plume.locale)
     property var message: ({})
     property string mode                 // "", summary, replies, mailEvent, question
+    signal planRequested(var event)      // « Vérifier et ajouter »: the event editor, over the mail
     property int request: -1
     property bool loading
     property string error
@@ -252,7 +253,7 @@ Rectangle {
                         color: panel.c.muted
                     }
                 }
-                OButton { kind: "primary"; height_: 32; iconName: "calendar"; text: plume.t.ornis_event_open; onClicked: plume.proposeEvent(panel.result) }
+                OButton { kind: "primary"; height_: 32; iconName: "calendar"; text: plume.t.ornis_event_open; onClicked: panel.planRequested(panel.result) }
             }
         }
     }

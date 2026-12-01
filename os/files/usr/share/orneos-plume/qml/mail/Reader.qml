@@ -27,6 +27,8 @@ Rectangle {
     signal actionRequested(string role)
     signal closeRequested()
     signal snoozeRequested(var anchor)
+    signal followUpRequested()                 // « Relancer »: a reply to our message, written by Ornis
+    signal slotsRequested()                    // « Proposer des créneaux »: a reply with free moments of the agenda
     property int shownId: 0
     property string shownMid
     property bool summarised
@@ -34,6 +36,19 @@ Rectangle {
     color: c.bg
 
     function ornisRun(kind) { ornisPanel.run(kind) }
+    // « Créer une tâche » / « Ajouter à l'agenda »: a dialog to check first, over the mail; the mail stays linked
+    // (in the task's links, in the event's notes) and opens again from there
+    function makeTask() {
+        if (m.messageId) plume.addTaskFromMail(m.subject || "", m.mid || "")
+    }
+    function planEvent(found) {
+        if (!m.messageId) return
+        const sender = (m.from || {}).name || (m.from || {}).email || ""
+        plume.planFromMail(Object.assign({ title: m.subject || "", start: "", end: "", allDay: false, location: "", notes: "" },
+                                         found || {}, {
+            mail: { mid: m.mid || "", subject: m.subject || "", from: sender,
+                    text: (found ? "" : ornisPanel.messageText()), date: m.date || "" } }))
+    }
     // Zero-cost local action detection on the opened message (meeting/date, request/task, invoice/summary)
     readonly property var suggestedActions: {
         if (!m.messageId || m.loading || m.role === "drafts") return []
@@ -41,6 +56,9 @@ Rectangle {
         const body = (m.text || m.threadText || "").slice(0, 3000).toLowerCase()
         const combined = subj + " " + body
         const out = []
+        // asked when one is free: answer with moments of the agenda
+        if (m.role !== "sent" && /(\bdispo|disponibilit|\bcréneau|quand (es-tu|êtes-vous|serais-tu|seriez-vous) (libre|dispo)|when (are|would) you (be )?(free|available)|your availability|\bavailable (on|next|this)|wann (hast du|haben sie) zeit|terminvorschlag)/i.test(combined))
+            out.push({ id: "slots", icon: "calendar", text: plume.t.slots_pill })
         if (!m.calendar && /\b(\d{1,2}\s*[h:]\s*\d{0,2}|rendez-vous|réunion|meeting|termin|déjeuner|dîner)\b/i.test(combined))
             out.push({ id: "event", icon: "calendar", text: plume.t.ornis_find_event })
         if (/\b(merci de|pourriez-vous|peux-tu|pouvez-vous|please|could you|bitte|à faire|confirmer|envoyer)\b/i.test(combined) || combined.indexOf("?") >= 0)
@@ -199,7 +217,8 @@ Rectangle {
                         y: ornisButton.height + 6
                         OMenuItem { text: reader.thread ? plume.t.ornis_summarize_thread : plume.t.ornis_summarize; iconName: "sparkle"; onTriggered: ornisPanel.run("summary") }
                         OMenuItem { text: plume.t.ornis_replies; iconName: "reply"; onTriggered: ornisPanel.run("replies") }
-                        OMenuItem { text: plume.t.ornis_find_event; iconName: "calendar"; onTriggered: ornisPanel.run("mailEvent") }
+                        OMenuItem { text: plume.t.ornis_find_event; iconName: "calendar"; onTriggered: reader.planEvent(null) }
+                        OMenuItem { text: plume.t.action_create_task; iconName: "checklist"; onTriggered: reader.makeTask() }
                         // the conversation beside (Ctrl+J), with this message; without the Ornis module, the one question here
                         OMenuItem { visible: suite.ornisPanel; text: plume.t.ornis_chat_message; iconName: "chat"; onTriggered: win.toggleOrnis(true) }
                         OMenuItem { visible: !suite.ornisPanel; text: plume.t.ornis_ask; iconName: "ornis"; onTriggered: ornisPanel.run("question") }
@@ -427,6 +446,34 @@ Rectangle {
                 }
             }
 
+            // a message we sent with « Me rappeler sans réponse »: when; its day came: Relancer, later, done
+            Rectangle {
+                id: followBanner
+                readonly property var info: { mail.folders; return reader.m.mid ? mail.followUp(reader.m.mid) : ({}) }
+                visible: !!info.label
+                Layout.fillWidth: true
+                implicitHeight: followRow.implicitHeight + 16
+                radius: 8
+                color: info.past ? reader.c.saffronTint : reader.c.tint
+                RowLayout {
+                    id: followRow
+                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 8
+                    spacing: 8
+                    Icon { name: "bell"; size: 18; color: followBanner.info.past ? reader.c.saffronInk : reader.c.accent }
+                    Text {
+                        Layout.fillWidth: true
+                        text: followBanner.info.past ? plume.t.follow_banner_due.replace("%1", followBanner.info.label)
+                                                     : plume.t.follow_banner.replace("%1", followBanner.info.label)
+                        wrapMode: Text.Wrap
+                        font.family: "Schibsted Grotesk"; font.pixelSize: 13
+                        color: followBanner.info.past ? reader.c.saffronInk : reader.c.text
+                    }
+                    OButton { visible: !!followBanner.info.past; kind: "primary"; height_: 28; iconName: "ornis"; text: plume.t.follow_now; onClicked: reader.followUpRequested() }
+                    OButton { visible: !!followBanner.info.past; kind: "quiet"; height_: 28; text: plume.t.follow_again; onClicked: mail.setFollowUp(reader.m.mid, 3) }
+                    OButton { kind: "quiet"; height_: 28; text: plume.t.follow_done; onClicked: mail.setFollowUp(reader.m.mid, 0) }
+                }
+            }
+
             // a sender who may not be who they say (a mail server said so, or the name is another address)
             Rectangle {
                 visible: !!reader.m.warning
@@ -494,9 +541,10 @@ Rectangle {
                         implicitHeight: 32
                         hoverEnabled: true
                         onClicked: {
-                            if (modelData.id === "event") ornisPanel.run("mailEvent")
+                            if (modelData.id === "event") reader.planEvent(null)
                             else if (modelData.id === "summary") ornisPanel.run("summary")
-                            else if (modelData.id === "task") plume.addTaskFromLink(reader.m.subject || "", "orneos://mail/" + encodeURIComponent(String(reader.m.mid || "").replace(/^<|>$/g, "")))
+                            else if (modelData.id === "task") reader.makeTask()
+                            else if (modelData.id === "slots") reader.slotsRequested()
                         }
                         background: Rectangle {
                             radius: 16
@@ -525,6 +573,7 @@ Rectangle {
                 Layout.fillWidth: true
                 message: reader.m
                 onReplyWith: text => reader.replyWithText(text)
+                onPlanRequested: event => reader.planEvent(event)
                 onModeChanged: if (mode !== "") head.showOrnis()
                 onResultChanged: if (result !== null) head.showOrnis()
             }

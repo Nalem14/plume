@@ -170,6 +170,55 @@ class Agenda(QObject):
         found.sort(key=lambda i: (not i["allDay"], i["startTs"], -(i["endTs"] - i["startTs"]), i["title"]))
         return found
 
+    @Slot(int, int, result="QVariantList")
+    def freeSlots(self, minutes, count):
+        """« Proposer des créneaux »: moments free in the agenda for a meeting of `minutes`, from 2 hours from now
+        over the next 10 days, on weekdays, 9:00-12:00 and 14:00-18:00; spread out (two a day at most, a morning
+        and an afternoon first). [{start, end, label}] (local ISO times, the label in the language of Plume).
+        Only this computer's copy of the agenda is read: nothing is sent."""
+        from PySide6.QtCore import QDateTime, QLocale  # noqa: PLC0415
+        minutes = max(15, min(240, int(minutes or 30)))
+        # local wall-clock times, without a fixed offset: 14:00 stays 14:00 after the change to winter time
+        now = datetime.now()
+        earliest = now + timedelta(hours=2)
+        first = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        busy = [(i["startTs"], i["endTs"]) for i in self.occurrences(first.date().isoformat(), 11)
+                if not i.get("allDay") and i.get("myStatus") != "DECLINED"]
+        # round times first (10:00, 14:00…), a morning one day and an afternoon the next: a real choice
+        parts = (["10:00", "11:00", "09:30", "10:30", "09:00", "11:30"],
+                 ["14:00", "15:00", "16:00", "14:30", "15:30", "16:30", "17:00", "17:30"])
+
+        def free(date, hhmm):
+            h, m = (int(x) for x in hhmm.split(":"))
+            start = date.replace(hour=h, minute=m)
+            end = start + timedelta(minutes=minutes)
+            limit = date.replace(hour=12 if h < 12 else 18)
+            if start < earliest or end > limit:
+                return None
+            if any(b0 < end.timestamp() and b1 > start.timestamp() for b0, b1 in busy):
+                return None
+            return start, end
+
+        days = [first + timedelta(days=d) for d in range(11) if (first + timedelta(days=d)).weekday() < 5]
+        firsts, seconds = [], []
+        for n, date in enumerate(days):
+            order = (n % 2, 1 - n % 2)
+            found = [next((f for f in (free(date, t) for t in parts[p]) if f), None) for p in order]
+            found = [f for f in found if f]
+            if found:
+                firsts.append(found[0])
+                seconds += found[1:]
+        chosen = sorted((firsts + seconds)[:count], key=lambda o: o[0])
+        loc = QLocale(self._plume.locale) if isinstance(getattr(self._plume, "locale", None), str) else QLocale()
+
+        def label(a, b):
+            qa = QDateTime.fromSecsSinceEpoch(int(a.timestamp()))
+            qb = QDateTime.fromSecsSinceEpoch(int(b.timestamp()))
+            day_text = loc.toString(qa.date(), "dddd d MMMM")
+            return day_text[:1].upper() + day_text[1:] + ", " + loc.toString(qa.time(), "HH:mm") + " – " + loc.toString(qb.time(), "HH:mm")
+        return [{"start": a.strftime("%Y-%m-%dT%H:%M"), "end": b.strftime("%Y-%m-%dT%H:%M"), "label": label(a, b)}
+                for a, b in chosen]
+
     @Slot(str, int, result="QVariantList")
     def tasks(self, start_iso, days):
         """Tasks of Tâches due in the range, read in its cache (read-only): shown beside the events, a click opens

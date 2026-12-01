@@ -3,8 +3,8 @@ a note or onto a task becomes a link with its title, and a click opens it in its
 
 The addresses work beyond Orneos OS when they can: a note or a task is linked by its address in the cloud
 (the cloud's Notes and Tasks open it on the web, on a phone), a photo by its file in the cloud (/f/<id>), a mail
-by its Message-ID (orneos://mail/…,
-Plume finds it in any mailbox). orneos:// is handled by /usr/libexec/orneos-link (eu.orneos.link.desktop);
+by its Message-ID (https://app.orneos.eu/apps/orneos/mail/…: Plume finds it in any mailbox, the cloud's Mail
+on the web; orneos://mail/… before December 2026, still read). orneos:// is handled by /usr/libexec/orneos-link (eu.orneos.link.desktop);
 the native apps send their own clicks there too, so a cloud address of a note opens in Notes, not the browser.
 
 Dragged or copied, a link travels as MIME (JSON [{url, title, kind}]) beside text/plain (its address).
@@ -27,13 +27,23 @@ PHOTO_PATH = re.compile(r"^https?://[^/]+(?:/index\.php)?/f/(\d+)$")
 # a conversation of Meet: only our cloud's (another Nextcloud's call opens in the browser)
 MEET_PATH = re.compile(r"^https://(?:app\.orneos\.eu|cloud\.bucaille-thommy\.fr)(?:/index\.php)?/call/([a-z0-9]{4,30})"
                        r"(?:[/?#]|$)", re.I)
+# a mail by its Message-ID in the cloud (the app orneos sends the browser to it in Mail)
+MAIL_BASE = "https://app.orneos.eu/apps/orneos/mail/"
+MAIL_PATH = re.compile(r"^https://(?:app\.orneos\.eu|cloud\.bucaille-thommy\.fr)(?:/index\.php)?/apps/orneos/mail/"
+                       r"([^\s?#]+)$")
 DATA = system.DATA
 CACHE = system.CACHE
 
 
 # ---- addresses ---------------------------------------------------------------------------------------------
+def _mail_ref(message_id):
+    return urllib.parse.quote(str(message_id).strip().strip("<>"), safe="@.-_")
+
+
 def mail_url(message_id):
-    return "orneos://mail/" + urllib.parse.quote(str(message_id).strip().strip("<>"), safe="@.-_")
+    """A mail by its Message-ID: an https address, opened in Plume here and in the cloud's Mail elsewhere."""
+    # a "/" stays as it is: the web server refuses an encoded one (%2F), the cloud's route takes it
+    return MAIL_BASE + urllib.parse.quote(str(message_id).strip().strip("<>"), safe="@.-_/")
 
 
 def note_url(server, rid, key=""):
@@ -71,6 +81,9 @@ def parse(url):
         if kind in ("note", "task", "photo", "meet", "call") and ref:
             return kind, ref
         return "", ""
+    m = MAIL_PATH.match(url)
+    if m:
+        return "mail", f"<{urllib.parse.unquote(m.group(1))}>"
     m = NOTE_PATH.match(url)
     if m:
         return "note", m.group(1)
@@ -90,6 +103,37 @@ def parse(url):
 
 def is_link(url):
     return parse(url)[0] != ""
+
+
+# an orneos:// address (or the https address of a mail) written in a text (the notes of a task, an event's description): Tâches and Agenda show it
+# as a link with its title and take it out of the text, where it would be an unreadable address
+INLINE = re.compile(r"orneos://(?:mail|note|task|photo|meet|call)/[^\s<>\"']+"
+                    r"|https://(?:app\.orneos\.eu|cloud\.bucaille-thommy\.fr)(?:/index\.php)?/apps/orneos/mail/[^\s<>\"'?#]+")
+# the line Plume wrote before it in an event (« Depuis le message « … » »): it goes with the address
+_LEAD = re.compile(r"^(?:Depuis le message|From the message|Aus der Nachricht) .{0,300}$")
+
+
+def split_text(text):
+    """(text without its orneos:// addresses, [addresses]) : the lines left empty go, a line that only said where
+    the address came from goes with it."""
+    found = list(dict.fromkeys(INLINE.findall(str(text or ""))))
+    if not found:
+        return str(text or ""), []
+    lines = str(text).split("\n")
+    out = []
+    for i, line in enumerate(lines):
+        rest = INLINE.sub("", line).strip()
+        if not rest and line.strip():
+            if out and _LEAD.match(out[-1].strip()):
+                out.pop()
+            continue
+        if _LEAD.match(line.strip()) and i + 1 < len(lines) and INLINE.fullmatch(lines[i + 1].strip() or "-"):
+            out.append(line)                   # dropped with the next line
+            continue
+        out.append(INLINE.sub("", line).rstrip() if INLINE.search(line) else line)
+    clean = "\n".join(out)
+    clean = re.sub(r"\n{3,}", "\n\n", clean).strip()
+    return clean, found
 
 
 # ---- opening ------------------------------------------------------------------------------------------------
@@ -114,7 +158,8 @@ def open_link(url):
     if app and system.in_process(app):
         return system.launch(app, arg)
     if app and system.has_app(app):
-        if _qt_open(mail_url(ref) if kind == "mail" else f"orneos://{kind}/" + urllib.parse.quote(ref, safe="@.-_")):
+        # always orneos:// here: an https address would go to the browser
+        if _qt_open("orneos://mail/" + _mail_ref(ref) if kind == "mail" else f"orneos://{kind}/" + urllib.parse.quote(ref, safe="@.-_")):
             return True
         return system.launch(app, arg)
     if str(url).startswith(("https://", "http://", "mailto:")):

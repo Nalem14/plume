@@ -83,6 +83,12 @@ OMenu {
         text: plume.t.snooze + "…"; iconName: "history"
         onTriggered: root.snoozeRequested(root.many ? root.ids : [root.messageId])
     }
+    // a message we sent: back in sight in 3 days if nobody answers (« En attente de réponse »)
+    OMenuItem {
+        visible: (root.role === "sent" || root.role === "awaiting") && !root.many
+        text: plume.t.follow_menu; iconName: "bell"
+        onTriggered: mail.addFollowUp(root.messageId, 3)
+    }
     OMenuItem {
         text: plume.t.link_copy; iconName: "link"
         onTriggered: mail.copyLinks(root.many ? root.ids : [root.messageId])

@@ -26,6 +26,27 @@ Rectangle {
     property bool suggesting: false
     property var attachments: []          // files waiting to leave with the message: fileInfo maps
     property bool silent: false           // the next message leaves without notifying anyone
+    // Ctrl+Space in the empty field: a voice message while the keys are held (released: it goes); a short press
+    // keeps recording, to send or hear with the buttons
+    property bool holding: false
+    property double holdStart: 0
+    function holdToRecord() {
+        if (!voice.available || voice.recording || voice.recordingVideo || composer.editing) return
+        voice.record()
+        holding = true
+        holdStart = Date.now()
+        composer.forceActiveFocus()               // the field hides while recording: the release comes here
+    }
+    Keys.onReleased: event => {
+        if (!holding || event.isAutoRepeat || event.key !== Qt.Key_Space) return
+        holding = false
+        event.accepted = true
+        if (Date.now() - holdStart >= 600 && voice.recording) voice.finish(true)
+        else composer.forceActiveFocus()
+    }
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_Escape && voice.recording) { holding = false; voice.finish(false); event.accepted = true }
+    }
     readonly property bool pollsAllowed: meet.room.type === 2 || meet.room.type === 3   // Talk: group and public only
     signal laterWanted(string text)
     signal suggestWanted()
@@ -240,7 +261,7 @@ Rectangle {
             }
         }
 
-        // recording a voice message or async video capsule
+        // recording a voice message (pause, stop to hear it first) or an async video capsule
         RowLayout {
             visible: voice.recording || voice.recordingVideo
             Layout.fillWidth: true
@@ -249,13 +270,36 @@ Rectangle {
             OButton { kind: "quiet"; iconName: "trash"; tip: app.t.cancel; onClicked: voice.recordingVideo ? voice.stop_video(false) : voice.finish(false) }
             Rectangle {
                 implicitWidth: 10; implicitHeight: 10; radius: 5
-                color: composer.c.danger
-                SequentialAnimation on opacity { running: voice.recording || voice.recordingVideo; loops: Animation.Infinite
+                color: voice.paused ? composer.c.muted : composer.c.danger
+                SequentialAnimation on opacity { running: (voice.recording && !voice.paused) || voice.recordingVideo; loops: Animation.Infinite
                     NumberAnimation { to: 0.25; duration: 600 } NumberAnimation { to: 1; duration: 600 } }
             }
             Text { textFormat: Text.PlainText; text: app.duration(voice.elapsed) + (voice.recordingVideo ? " / 2:00" : ""); font.family: "JetBrains Mono"; font.pixelSize: 15; color: composer.c.text }
-            Text { Layout.fillWidth: true; text: voice.recordingVideo ? (voice.recordingMode === "screen" ? app.t.screen_capsule : app.t.video_capsule) : app.t.recording; font.pixelSize: 13; color: composer.c.muted; elide: Text.ElideRight }
-            OButton { kind: "primary"; iconName: "send"; text: app.t.send; onClicked: voice.recordingVideo ? voice.stop_video(true) : voice.finish(true) }
+            Text { Layout.fillWidth: true; text: voice.recordingVideo ? (voice.recordingMode === "screen" ? app.t.screen_capsule : app.t.video_capsule) : voice.paused ? app.t.voice_paused : composer.holding ? app.t.voice_release : app.t.recording; font.pixelSize: 13; color: composer.c.muted; elide: Text.ElideRight }
+            OButton { visible: voice.recording; kind: "quiet"; iconName: voice.paused ? "mic" : "pause"; tip: voice.paused ? app.t.voice_resume : app.t.voice_pause_rec; onClicked: voice.toggle_pause() }
+            OButton { visible: voice.recording; kind: "quiet"; iconName: "stop"; tip: app.t.voice_review_tip; onClicked: { composer.holding = false; voice.stop_for_review() } }
+            OButton { kind: "primary"; iconName: "send"; text: app.t.send; onClicked: { composer.holding = false; voice.recordingVideo ? voice.stop_video(true) : voice.finish(true) } }
+        }
+        // a recording stopped to be heard before it goes
+        RowLayout {
+            visible: voice.review !== "" && !voice.recording && !voice.recordingVideo
+            Layout.fillWidth: true
+            Layout.preferredHeight: 40
+            spacing: 10
+            OButton { kind: "quiet"; iconName: "trash"; tip: app.t.voice_discard; onClicked: voice.discard_review() }
+            OButton {
+                kind: "quiet"; iconName: voice.playing === "review" && !voice.isPaused ? "pause" : "play"
+                tip: app.t.voice_listen
+                onClicked: voice.play("review", { local: voice.review })
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 4; radius: 2
+                color: composer.c.line
+                Rectangle { width: parent.width * (voice.playing === "review" ? voice.progress : 0); height: parent.height; radius: 2; color: composer.c.action }
+            }
+            Text { textFormat: Text.PlainText; text: voice.playing === "review" ? app.duration(voice.position) + " / " + app.duration(voice.reviewSeconds) : app.duration(voice.reviewSeconds); font.family: "JetBrains Mono"; font.pixelSize: 13; color: composer.c.text }
+            OButton { kind: "primary"; iconName: "send"; text: app.t.send; onClicked: voice.send_review() }
         }
         Connections {
             target: voice
@@ -263,7 +307,7 @@ Rectangle {
         }
 
         RowLayout {
-            visible: !voice.recording && !voice.recordingVideo
+            visible: !voice.recording && !voice.recordingVideo && voice.review === ""
             Layout.fillWidth: true
             spacing: 6
             OButton {
@@ -304,6 +348,9 @@ Rectangle {
                                 const image = meet.clipboardImage()
                                 const files = image ? [image] : meet.clipboardFiles()
                                 if (files.length) { composer.addFiles(files); event.accepted = true; return }
+                            }
+                            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_Space && !event.isAutoRepeat && field.text.trim() === "") {
+                                composer.holdToRecord(); event.accepted = true; return
                             }
                             if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_B) { composer.wrap("**"); event.accepted = true; return }
                             if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_I) { composer.wrap("_"); event.accepted = true; return }
@@ -373,7 +420,7 @@ Rectangle {
             OButton {
                 visible: voice.available && field.text.trim() === "" && !composer.editing && !composer.attachments.length
                 Layout.alignment: Qt.AlignBottom
-                kind: "quiet"; iconName: "mic"; tip: app.t.voice_message
+                kind: "quiet"; iconName: "mic"; tip: app.t.voice_message + "  (" + app.t.voice_hold_key + ")"
                 onClicked: voice.record()
             }
             OButton {

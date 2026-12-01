@@ -12,6 +12,7 @@ from datetime import date, datetime
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QSize, Signal, Slot
 
+import alerts
 import cloud
 import links
 import meeting
@@ -22,6 +23,7 @@ from meet_core.strings import language, strings
 CONFIG = cloud.CFG.parent / "meet.json"
 PREFS = {
     "filter": "all",             # all | unread | mentions | favorites | archived
+    "voice_speed": 1.0,          # voice messages: 1, 1.5 or 2 times as fast
     "camera": "",                # the devices chosen last
     "mic": "",
     "speaker": "",
@@ -120,6 +122,23 @@ class App(QObject):
 
     def pref(self, key):
         return self._prefs.get(key, PREFS.get(key))
+
+    # ---- Notifications: the same settings as Plume's (alerts.py, notify.json), here in Meet's own window -------
+    notifyChanged = Signal()
+
+    @js_property(notify=notifyChanged)
+    def notifyPrefs(self):
+        return alerts.settings()
+
+    @Slot(str, "QVariant")
+    def setNotify(self, key, value):
+        value = value.toVariant() if hasattr(value, "toVariant") else value
+        alerts.save(key, value)
+        self.notifyChanged.emit()
+
+    @Slot(str)
+    def testSound(self, name):
+        alerts.play(name)
 
     @Slot(str, "QVariant")
     def setPref(self, key, value):

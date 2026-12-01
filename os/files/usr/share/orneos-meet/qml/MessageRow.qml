@@ -277,52 +277,126 @@ Item {
                             }
                         }
 
-                        // a voice message: play, its progress, its length
-                        RowLayout {
+                        // a voice message: play, its real waveform (a click moves there), its length, the speed,
+                        // and « Texte »: what it says, by Ornis
+                        ColumnLayout {
+                            id: voiceBox
                             visible: row.isVoice
-                            Layout.preferredWidth: 240
-                            spacing: 10
-                            AbstractButton {
-                                implicitWidth: 36; implicitHeight: 36
-                                enabled: voice.available
-                                onClicked: voice.play(row.m.key, row.m.files[0])
-                                Accessible.name: app.t.voice_message
-                                background: Rectangle { radius: 18; color: row.onRight ? Qt.alpha("white", 0.22) : row.c.tint }
-                                contentItem: Item {
-                                    BusyIndicator { anchors.centerIn: parent; running: voice.loading === row.m.key; visible: running; implicitWidth: 22; implicitHeight: 22 }
-                                    Icon {
-                                        anchors.centerIn: parent; visible: voice.loading !== row.m.key
-                                        name: voice.playing === row.m.key ? "close" : "play"; size: 16
-                                        color: row.onRight ? row.c.actionText : row.c.tintText
+                            Layout.preferredWidth: 270
+                            spacing: 6
+                            readonly property bool mine: voice.playing === row.m.key
+                            readonly property var wave: { voice.waveRev; return row.isVoice ? voice.wave(row.m.key, row.m.files[0]) : ({}) }
+                            readonly property var peaks: wave.peaks || []
+                            readonly property string text: { voice.textRev; return row.isVoice ? voice.transcript(row.m.key) : "" }
+                            readonly property bool reading: { voice.textRev; return row.isVoice && voice.transcribing(row.m.key) }
+                            readonly property string textError: { voice.textRev; return row.isVoice ? voice.transcriptError(row.m.key) : "" }
+                            readonly property color ink: row.onRight ? row.c.actionText : row.c.text
+                            readonly property color soft: row.onRight ? Qt.alpha(row.c.actionText, 0.8) : row.c.muted
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                AbstractButton {
+                                    implicitWidth: 36; implicitHeight: 36
+                                    enabled: voice.available
+                                    onClicked: voice.play(row.m.key, row.m.files[0])
+                                    Accessible.name: voiceBox.mine && !voice.isPaused ? app.t.voice_pause : app.t.voice_play
+                                    background: Rectangle { radius: 18; color: row.onRight ? Qt.alpha("white", 0.22) : row.c.tint }
+                                    contentItem: Item {
+                                        BusyIndicator { anchors.centerIn: parent; running: voice.loading === row.m.key; visible: running; implicitWidth: 22; implicitHeight: 22 }
+                                        Icon {
+                                            anchors.centerIn: parent; visible: voice.loading !== row.m.key
+                                            name: voiceBox.mine && !voice.isPaused ? "pause" : "play"; size: 16
+                                            color: row.onRight ? row.c.actionText : row.c.tintText
+                                        }
                                     }
                                 }
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                // a waveform drawn from the message's id (Talk does not give one): only a look
-                                Row {
-                                    spacing: 2
-                                    Repeater {
-                                        model: 28
-                                        Rectangle {
-                                            required property int index
-                                            readonly property real level: 0.25 + 0.75 * Math.abs(Math.sin((row.m.id + 1) * (index + 3) * 0.37))
-                                            width: 3; radius: 1.5
-                                            height: 4 + 18 * level
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    // the peaks of the file itself (before they are read: a quiet flat line)
+                                    Item {
+                                        id: waveArea
+                                        Layout.fillWidth: true
+                                        implicitHeight: 24
+                                        Row {
                                             anchors.verticalCenter: parent.verticalCenter
-                                            color: {
-                                                const done = voice.playing === row.m.key && index / 28 < voice.progress
-                                                return row.onRight ? (done ? "white" : Qt.alpha("white", 0.45)) : (done ? row.c.action : row.c.accentLine)
+                                            spacing: 2
+                                            Repeater {
+                                                model: 36
+                                                Rectangle {
+                                                    required property int index
+                                                    readonly property real level: voiceBox.peaks.length ? voiceBox.peaks[index] : 0.12
+                                                    width: Math.max(2, (waveArea.width - 70) / 36); radius: width / 2
+                                                    height: 3 + 20 * level
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    Behavior on height { NumberAnimation { duration: 180 } }
+                                                    color: {
+                                                        const done = voiceBox.mine && (index + 0.5) / 36 <= voice.progress
+                                                        return row.onRight ? (done ? "white" : Qt.alpha("white", 0.45)) : (done ? row.c.action : row.c.accentLine)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            enabled: voice.available
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: mouse => voice.seek(row.m.key, row.m.files[0], mouse.x / width)
+                                        }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Text { textFormat: Text.PlainText
+                                            text: voiceBox.mine ? app.duration(voice.position) + " / " + app.duration(voice.duration || Math.round((voiceBox.wave.ms || 0) / 1000))
+                                                  : voiceBox.wave.ms ? app.duration(Math.max(1, Math.round(voiceBox.wave.ms / 1000))) : app.t.voice_message
+                                            font.family: "JetBrains Mono"; font.pixelSize: 11
+                                            color: voiceBox.soft
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        // the speed, while it plays: 1× → 1.5× → 2×
+                                        AbstractButton {
+                                            visible: voiceBox.mine
+                                            implicitWidth: speedText.implicitWidth + 12; implicitHeight: 18
+                                            onClicked: voice.cycle_speed()
+                                            Accessible.name: app.t.voice_speed
+                                            ToolTip.visible: hovered; ToolTip.text: app.t.voice_speed; ToolTip.delay: 500
+                                            background: Rectangle { radius: 9; color: row.onRight ? Qt.alpha("white", 0.22) : row.c.tint }
+                                            contentItem: Text {
+                                                id: speedText
+                                                text: Number(voice.speed).toLocaleString(Qt.locale(), "f", voice.speed % 1 ? 1 : 0) + "×"
+                                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                                font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold
+                                                color: row.onRight ? row.c.actionText : row.c.tintText
+                                            }
+                                        }
+                                        AbstractButton {
+                                            visible: !voiceBox.text && !row.m.pending
+                                            implicitWidth: textLabel.implicitWidth + 12; implicitHeight: 18
+                                            enabled: !voiceBox.reading
+                                            onClicked: voice.transcribe(row.m.key, row.m.files[0])
+                                            ToolTip.visible: hovered; ToolTip.text: app.t.voice_text_tip; ToolTip.delay: 500
+                                            background: Rectangle { radius: 9; color: parent.hovered ? (row.onRight ? Qt.alpha("white", 0.22) : row.c.hover) : "transparent" }
+                                            contentItem: Text {
+                                                id: textLabel
+                                                text: voiceBox.reading ? app.t.voice_text_working : app.t.voice_text
+                                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                                font.pixelSize: 11; font.weight: Font.DemiBold
+                                                color: voiceBox.soft
                                             }
                                         }
                                     }
                                 }
-                                Text { textFormat: Text.PlainText;
-                                    text: voice.playing === row.m.key ? app.duration(voice.position) : app.t.voice_message
-                                    font.family: "JetBrains Mono"; font.pixelSize: 11
-                                    color: row.onRight ? Qt.alpha(row.c.actionText, 0.85) : row.c.muted
-                                }
+                            }
+                            TextEdit {
+                                visible: voiceBox.text !== "" || voiceBox.textError !== ""
+                                Layout.fillWidth: true
+                                text: voiceBox.text || voiceBox.textError
+                                textFormat: TextEdit.PlainText
+                                readOnly: true; selectByMouse: true
+                                wrapMode: TextEdit.Wrap
+                                font.pixelSize: 13; font.italic: voiceBox.textError !== ""
+                                color: voiceBox.textError ? (row.onRight ? voiceBox.soft : row.c.danger) : voiceBox.ink
                             }
                         }
 
@@ -395,6 +469,23 @@ Item {
                                 mine: row.onRight
                                 onOpened: row.openFile(modelData)
                                 onSaveWanted: row.saveFile(modelData)
+                            }
+                        }
+                        // what a video capsule says (« Texte » on the video), by Ornis
+                        Repeater {
+                            model: row.isVoice || row.album.length > 1 ? [] : row.m.files.filter(f => !!f.id && /^video\//.test(String(f.mime || "")))
+                            delegate: TextEdit {
+                                required property var modelData
+                                readonly property string key: "f" + modelData.id
+                                readonly property string said: { voice.textRev; return voice.transcript(key) || voice.transcriptError(key) }
+                                visible: said !== ""
+                                Layout.fillWidth: true
+                                text: said
+                                textFormat: TextEdit.PlainText
+                                readOnly: true; selectByMouse: true
+                                wrapMode: TextEdit.Wrap
+                                font.pixelSize: 13
+                                color: row.onRight ? row.c.actionText : row.c.text
                             }
                         }
 

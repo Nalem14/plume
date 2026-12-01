@@ -6,6 +6,8 @@ the one orneos-notify already writes for the dock (mail.badge): one number for t
 """
 import json
 import os
+import re
+import sqlite3
 import threading
 import time
 import urllib.parse
@@ -13,6 +15,7 @@ import urllib.parse
 from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
+import alerts
 import cloud
 import links
 import meeting
@@ -34,7 +37,9 @@ PREFS = {"mail_advance": True, "mail_confirm": True, "ornis_asked": False, "orni
          # and calendar (0: the cloud's « Personnel »)
          # and calendar (0: the cloud's « Personnel »), the tasks of Tâches shown on their day
          "cal_view": "week", "cal_day_start": 7, "cal_duration": 60, "cal_reminder": "10", "cal_default": 0,
-         "cal_tasks": True}
+         "cal_tasks": True,
+         # Tâches: the list the last task made from Plume went to (the « Nouvelle tâche » dialog starts there)
+         "task_list": ""}
 
 
 def initials(name: str) -> str:
@@ -57,6 +62,7 @@ class Plume(QObject):
     toast = Signal(str)
     planRequested = Signal(str)
     eventProposed = Signal("QVariantMap")
+    taskProposed = Signal("QVariantMap")       # a task to check before it is made (from a mail, a drop on the rail)
     calendarRequested = Signal(str, str)       # "invitations" | "date" | "event" (id|start), value
     filesToSend = Signal("QVariantList")
     composeRequested = Signal(str)
@@ -426,8 +432,54 @@ class Plume(QObject):
         """An event in the calendar (from a mail's invitation): its week, its card open."""
         self.handle_args([f"--event={event_id}|{start}"])
 
+    # ---- Notifications (alerts.py, shared with Meet in its own window) ------------------------------------------
+    notifyChanged = Signal()
+
+    @js_property(notify=notifyChanged)
+    def notifyPrefs(self):
+        return alerts.settings()
+
+    @Slot(str, "QVariant")
+    def setNotify(self, key, value):
+        value = value.toVariant() if hasattr(value, "toVariant") else value
+        alerts.save(key, value)
+        self.notifyChanged.emit()
+
+    @Slot(str)
+    def testSound(self, name):
+        """« Écouter »: the sound of a message, of a mail, or the discreet one."""
+        alerts.play(name)
+
+    @Slot(result=bool)
+    def quietNow(self):
+        return alerts.quiet_now()
+
+    @Slot(str, result="QVariantMap")
+    def textLinks(self, text):
+        """An event's notes: {text without its orneos:// addresses, links: [{url, title, kind, icon}]}, the links
+        shown as such (with the mail's subject) rather than as unreadable addresses."""
+        clean, found = links.split_text(text)
+        icons = {"mail": "mail", "note": "note", "task": "checklist", "photo": "image", "meet": "video"}
+        out = []
+        for url in found:
+            d = links.describe(url)
+            kind = d["kind"] or links.parse(url)[0]
+            # not in this computer's copy: the subject Plume wrote before it (« Depuis le message « … » »)
+            said = re.search(r"[«“„]\s*(.+?)\s*[»”“]\s*\n\s*" + re.escape(url), text or "")
+            out.append({"url": url, "kind": kind, "icon": icons.get(kind, "link"),
+                        "title": d["title"] or (said.group(1) if said else "") or self._t.get("link_" + kind, self._t["open_link"])})
+        return {"text": clean, "links": out}
+
+    @Slot(str, result=str)
+    def mailLink(self, message_id):
+        """https://app.orneos.eu/apps/orneos/mail/<Message-ID>: the link to a mail that Plume opens in any mailbox (tasks, events, notes)."""
+        return links.mail_url(message_id) if str(message_id or "").strip() else ""
+
     @Slot(str)
     def openUrl(self, url):
+        if links.is_link(url):           # a mail, a note, a task… linked from an event or a task: opened here
+            links.open_link(url)
+            return
         if meeting.join(url):            # « Rejoindre » an Orneos Meet call: the Meet module or app
             return
         if url.startswith(("https://", "http://")):
@@ -444,6 +496,37 @@ class Plume(QObject):
     def copyText(self, text):
         QGuiApplication.clipboard().setText(text)
         self.toast.emit(self.t["copied"])
+
+    # « À propos » (Settings): the version, this computer, Orneos's pages in the account's language
+    SITE_PAGES = {
+        "news": {"fr": "nouveautes", "en": "whats-new", "de": "neuigkeiten"},
+        "help": {"fr": "aide", "en": "help", "de": "hilfe"},
+        "legal": {"fr": "mentions-legales", "en": "legal", "de": "impressum"},
+        "sovereignty": {"fr": "souverainete", "en": "data-sovereignty", "de": "datensouveraenitaet"},
+    }
+
+    @Property(str, constant=True)
+    def version(self):
+        from plume_core import VERSION  # noqa: PLC0415
+        return VERSION
+
+    @Property(str, constant=True)
+    def aboutInfo(self):
+        """What support asks for, in one line to copy: Plume's version, the system, the processor."""
+        import platform  # noqa: PLC0415
+        if system.MACOS:
+            os_name = "macOS " + platform.mac_ver()[0]
+        elif system.WINDOWS:
+            os_name = "Windows " + platform.version()
+        else:
+            os_name = "Linux " + platform.release()
+        return f"Plume {self.version} · {os_name} · {platform.machine()}"
+
+    @Slot(str)
+    def openSite(self, page):
+        slug = (self.SITE_PAGES.get(page) or {}).get(self._lang)
+        if slug:
+            cloud.open_url(f"https://orneos.eu/{self._lang}/{slug}")
 
     @Slot()
     def openAccount(self):
@@ -488,12 +571,85 @@ class Plume(QObject):
 
     @Slot(str, str, result=bool)
     def addTaskFromLink(self, title, url):
-        """Create a task in Tâches from a dragged mail/note/event."""
-        item = {"title": (title or self._t["untitled"]).strip(), "notes": url or ""}
+        """A task from a dragged mail, note or event: the « Nouvelle tâche » dialog, filled, to check and add."""
+        if not system.has_app("tasks"):
+            self.toast.emit(self._t["app_missing"])
+            return False
+        self.taskProposed.emit({"title": (title or "").strip(), "url": url or ""})
+        return True
+
+    @Slot(str, str, result=bool)
+    def addTaskFromMail(self, subject, message_id):
+        """« Créer une tâche » on a mail: the dialog, with the mail linked (a click on it in Tâches opens it here)."""
+        return self.addTaskFromLink(subject, links.mail_url(message_id) if message_id else "")
+
+    @Slot(result="QVariantMap")
+    def taskLists(self):
+        """The lists of Tâches a task can go to ({lists: [{text, value, color}], chosen}), read from its copy."""
+        path = system.DATA / "tasks.db"
+        out = []
+        if path.exists():
+            try:
+                db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
+                db.row_factory = sqlite3.Row
+                try:
+                    rows = db.execute("SELECT href, name, color, events FROM lists WHERE state <> 'deleted' AND readonly = 0 "
+                                      "ORDER BY ord, name").fetchall()
+                finally:
+                    db.close()
+                out = [{"text": r["name"] or self._t["tasks"], "value": r["href"], "color": r["color"] or "", "events": r["events"]}
+                       for r in rows]
+            except sqlite3.Error:
+                out = []
+        chosen = str(self._store.get("pref_task_list", "") or "")
+        if not any(l["value"] == chosen for l in out):
+            try:
+                chosen = str(json.loads((cloud.CFG.parent / "tasks.json").read_text(encoding="utf-8")).get("default_list") or "")
+            except (OSError, ValueError, AttributeError):
+                chosen = ""
+        if not any(l["value"] == chosen for l in out):
+            chosen = next((l["value"] for l in out if not l["events"]), out[0]["value"] if out else "")
+        return {"lists": [{k: l[k] for k in ("text", "value", "color")} for l in out], "chosen": chosen}
+
+    @Slot("QVariantMap", result=bool)
+    def addTask(self, fields):
+        """The task of the dialog, made by Tâches (its module here, or its app): title, list, due, priority,
+        flagged, notes, links [{url, title}]. The list chosen is the next one's."""
+        fields = fields.toVariant() if hasattr(fields, "toVariant") else dict(fields)
+        title = str(fields.get("title") or "").strip()
+        if not title:
+            return False
+        item = {"title": title}
+        for k in ("due", "notes", "list"):
+            if fields.get(k):
+                item[k] = str(fields[k])
+        if int(fields.get("priority") or 0):
+            item["priority"] = int(fields["priority"])
+        if fields.get("flagged"):
+            item["flagged"] = True
+        found = [{"url": str(l.get("url") or ""), "title": str(l.get("title") or "")}
+                 for l in (fields.get("links") or []) if isinstance(l, dict) and l.get("url")]
+        # a mail, a note, a task, a photo, a Meet conversation: a link of the task; a web address: its URL
+        if [l for l in found if links.is_link(l["url"])]:
+            item["links"] = [l for l in found if links.is_link(l["url"])]
+        web = next((l["url"] for l in found if not links.is_link(l["url"]) and l["url"].startswith(("https://", "http://"))), "")
+        if web:
+            item["url"] = web
         ok = system.launch("tasks", "--add-json", json.dumps([item]))
         if ok:
-            self.toast.emit(self._t.get("task_added", self._t["tasks"]))
+            if item.get("list"):
+                self.setPref("task_list", item["list"])
+            self.toast.emit(self._t["task_added"])
+        else:
+            self.toast.emit(self._t["app_missing"])
         return ok
+
+    @Slot("QVariantMap")
+    def planFromMail(self, event):
+        """« Ajouter à l'agenda » on a mail: the event editor opens over the mail (no switch to Agenda), with the
+        mail linked in its notes; Ornis fills the date when the event has none yet."""
+        event = event.toVariant() if hasattr(event, "toVariant") else dict(event)
+        self.eventProposed.emit(event)
 
     @Slot(result="QVariantMap")
     def morningBriefData(self):

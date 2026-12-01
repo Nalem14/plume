@@ -400,6 +400,8 @@ ApplicationWindow {
         onAction: id => win.runAction(id)
     }
     MorningBriefDialog { id: morningBrief }
+    TaskDialog { id: taskDialog }
+    Connections { target: plume; function onTaskProposed(e) { taskDialog.propose(e) } }
 
     SettingsDialog { id: settings }
     ChoiceDialog { id: autoSummaryQuestion }

@@ -15,6 +15,7 @@ Rectangle {
     property int currentId: 0
     property alias composer: composer
     property alias reader: reader
+    property alias cleanup: cleanup
     // a narrow window: the folders fold into a column of icons, the list gets slimmer
     readonly property bool compact: width < 1120
     color: c.bg
@@ -231,7 +232,7 @@ Rectangle {
     }
     function folderName(f) { return f.role === "tag" ? plume.t["tag_" + f.tag] : f.role ? plume.t["folder_" + f.role] : f.name }
     function folderIcon(role) {
-        return { inbox: "inbox", allinbox: "inbox", outbox: "clock", snoozed: "history", flagged: "star", drafts: "draft", sent: "send", archive: "archive", junk: "spam", trash: "trash" }[role] || "folder"
+        return { inbox: "inbox", allinbox: "inbox", outbox: "clock", awaiting: "bell", snoozed: "history", flagged: "star", drafts: "draft", sent: "send", archive: "archive", junk: "spam", trash: "trash" }[role] || "folder"
     }
     function boxUnseen(key) {
         const inbox = mail.folders.find(f => f.box === key && f.role === "inbox")
@@ -648,6 +649,13 @@ Rectangle {
                             }
                         }
                     }
+                    // « Faire le ménage »: the inbox by sender
+                    OButton {
+                        visible: mail.folderRole === "inbox"
+                        kind: "quiet"; height_: 30; implicitWidth: 30; iconName: "broom"; iconSize: 15
+                        tip: plume.t.clean_tip
+                        onClicked: cleanup.show()
+                    }
                     OButton {
                         kind: "quiet"; height_: 30; implicitWidth: 30; iconName: "refresh"; iconSize: 15
                         tip: plume.t.refresh + "  (F5)"
@@ -800,6 +808,7 @@ Rectangle {
                         required property var tags
                         required property string box
                         required property string where
+                        required property string waiting
                         required property int index
                         readonly property bool active: view.currentId === messageId
                         readonly property bool chosen: view.selection.length > 0 && view.picked(messageId)
@@ -925,7 +934,22 @@ Rectangle {
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: row.seen ? Font.Normal : Font.DemiBold
                                     color: view.c.text
                                 }
+                                // sent with « Me rappeler sans réponse »: when, or since when no answer came
+                                RowLayout {
+                                    visible: row.waiting !== ""
+                                    Layout.fillWidth: true
+                                    spacing: 5
+                                    Icon { name: "bell"; size: 13; color: view.c.saffronInk }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: row.waiting
+                                        elide: Text.ElideRight
+                                        font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
+                                        color: view.c.saffronInk
+                                    }
+                                }
                                 Text {
+                                    visible: row.waiting === ""
                                     Layout.fillWidth: true
                                     text: row.preview
                                     elide: Text.ElideRight
@@ -985,6 +1009,19 @@ Rectangle {
                 onActionRequested: role => view.act(view.currentId, role)
                 onCloseRequested: view.toggle(view.currentId, -1)
                 onSnoozeRequested: anchor => snoozeMenu.openFor([view.currentId], anchor, 0, anchor.height + 6)
+                onSlotsRequested: {
+                    if (!mail.current.messageId || mail.current.loading)
+                        return
+                    const c = view.openComposer(mail.compose("reply", view.currentId))
+                    if (c) Qt.callLater(() => c.proposeSlots())
+                }
+                onFollowUpRequested: {
+                    if (!mail.current.messageId || mail.current.loading)
+                        return
+                    const c = view.openComposer(mail.compose("all", view.currentId))
+                    if (c && c.writer)
+                        c.writer.beginWith("draft", plume.t.follow_now, plume.t.follow_instruction)
+                }
                 onReplyWithText: text => {
                     const f = mail.compose("reply")
                     f.body = text
@@ -1064,6 +1101,7 @@ Rectangle {
     }
 
     Composer { id: composer }
+    CleanupDialog { id: cleanup }
     Component { id: composerFactory; Composer {} }
     WhenPicker { id: when }
     // « Me le rappeler »: the usual moments, or a day and a time

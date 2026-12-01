@@ -3,9 +3,19 @@
 Recorded by QtMultimedia in MP3, else in WAV (mono, 16 kHz: small enough), into the cache; sent like a file with
 Talk's `voice-message` type (library.sendVoice). ⚠️ Talk keeps that type for audio/mpeg and audio/wav only: any
 other file (AAC, Opus) arrives as a plain attachment in Talk web, Android and iOS. Listening downloads the file
-once (cache) and plays it here. Without QtMultimedia (a Plume built without it), `available` is false and the
+once (cache) and plays it here.
+
+Like the messengers people know: a recording can be paused, and stopped to be heard again before it goes (« review »);
+each voice message shows its real waveform (the file decoded once by QAudioDecoder, its peaks kept beside it in the
+cache), a click on it moves the playback there, the speed goes 1× → 1.5× → 2× (kept), the next voice message of the
+conversation follows on its own, and what plays keeps playing in another conversation (nowPlaying: the mini player).
+« Texte »: Ornis transcribes a voice message or a capsule (/ornis/transcribe, Voxtral, counted in the Ornis limit);
+the text stays in memory only, never on disk. Without QtMultimedia (a Plume built without it), `available` is false and the
 microphone button is not shown: nothing else changes.
 """
+import array
+import json
+import math
 import threading
 import time
 import urllib.parse
@@ -17,6 +27,8 @@ import cloud
 import system
 
 DIR = system.CACHE / "meet-voice"
+BARS = 36
+SPEEDS = (1.0, 1.5, 2.0)
 
 
 class Voice(QObject):
@@ -28,11 +40,35 @@ class Voice(QObject):
     failed = Signal(str)
     _fetched = Signal(str, str)     # key, local path ("" = failed)
     _videoFetched = Signal(str, str)
+    wavesChanged = Signal()         # a waveform was read (wave(key) has it now)
+    textsChanged = Signal()         # a transcription came (transcript(key) has it now)
+    _local = Signal(str, str, str)  # purpose, key, local path ("" = failed)
+    _transcribed = Signal(str, str, str)   # key, text, problem
 
     def __init__(self, library, parent=None):
         super().__init__(parent)
         self.library = library
         self._fetched.connect(self._play_file, Qt.ConnectionType.QueuedConnection)
+        self._local.connect(self._on_local, Qt.ConnectionType.QueuedConnection)
+        self._transcribed.connect(self._on_transcribed, Qt.ConnectionType.QueuedConnection)
+        self._paused = False             # the recording, held
+        self._paused_at = 0.0
+        self._paused_total = 0.0
+        self._review = ""                # a recording stopped to be heard first (its path)
+        self._review_after = False
+        self._review_seconds = 0
+        self._waves = {}                 # key -> {"peaks": [0..1] * BARS, "ms": length}
+        self._wave_wanted = []           # [(key, path)] still to decode, one at a time
+        self._wave_busy = ""
+        self._decoder = None
+        self._levels = []
+        self._wave_rev = 0
+        self._text_rev = 0
+        self._seek_to = -1.0             # a click on the waveform of what is not playing yet: where to start
+        self._now = {}                   # what plays: {key, room, roomName, author}
+        self._texts = {}                 # key -> transcription (memory only)
+        self._text_busy = set()
+        self._text_error = {}
         self._videoFetched.connect(self._on_video_fetched, Qt.ConnectionType.QueuedConnection)
         self._recording = False
         self._recording_video = False
@@ -98,7 +134,55 @@ class Voice(QObject):
 
     @Property(int, notify=tick)
     def elapsed(self):
-        return int(time.time() - self._started) if (self._recording or self._recording_video) else 0
+        if not (self._recording or self._recording_video):
+            return 0
+        held = self._paused_total + ((time.time() - self._paused_at) if self._paused else 0)
+        return int(time.time() - self._started - held)
+
+    @Property(int, notify=wavesChanged)
+    def waveRev(self):
+        """Grows at each waveform read: QML's bindings on wave(key) read again."""
+        return self._wave_rev
+
+    @Property(int, notify=textsChanged)
+    def textRev(self):
+        return self._text_rev
+
+    @Property(bool, notify=changed)
+    def paused(self):
+        return self._paused
+
+    @Property(str, notify=changed)
+    def review(self):
+        """A recording stopped to be heard before it goes: its file URL ("" when none)."""
+        return QUrl.fromLocalFile(self._review).toString() if self._review else ""
+
+    @Property(int, notify=changed)
+    def reviewSeconds(self):
+        return self._review_seconds
+
+    @Property(float, notify=changed)
+    def speed(self):
+        try:
+            value = float(self.library.app.pref("voice_speed") or 1)
+        except (TypeError, ValueError):
+            value = 1.0
+        return value if value in SPEEDS else 1.0
+
+    @Property(int, notify=tick)
+    def duration(self):
+        """The length of what plays, in seconds."""
+        return int(self._player.duration() / 1000) if self._player and self._player.duration() > 0 else 0
+
+    @Property("QVariantMap", notify=changed)
+    def nowPlaying(self):
+        return dict(self._now) if self._playing else {}
+
+    @Property(bool, notify=changed)
+    def isPaused(self):
+        """What plays is paused (the mini player shows ▶)."""
+        from PySide6.QtMultimedia import QMediaPlayer
+        return bool(self._player and self._playing and self._player.playbackState() != QMediaPlayer.PlaybackState.PlayingState)
 
     @Property(str, notify=changed)
     def playing(self):
@@ -164,6 +248,10 @@ class Voice(QObject):
         self._recorder.recorderStateChanged.connect(self._state)
         self._recorder.errorOccurred.connect(lambda *_: self._fail())
         self._send_after = False                      # only « send » of this recording sends it
+        self._review_after = False
+        self.discard_review()
+        self._paused = False
+        self._paused_total = 0.0
         self._recorder.record()
         self._recording = True
         self._started = time.time()
@@ -175,14 +263,63 @@ class Voice(QObject):
         """Stop recording; send it (true) or throw it away."""
         if not self._recording or self._recorder is None:
             return
-        self._send_after = send and time.time() - self._started >= 1
+        self._send_after = send and self.elapsed >= 1
+        self._review_after = False
         self._recorder.stop()
+
+    @Slot()
+    def stop_for_review(self):
+        """Stop recording and keep it, to hear it before sending it (or throwing it away)."""
+        if not self._recording or self._recorder is None:
+            return
+        self._review_seconds = self.elapsed
+        self._review_after = self._review_seconds >= 1
+        self._send_after = False
+        self._recorder.stop()
+
+    @Slot()
+    def toggle_pause(self):
+        """Hold the recording, then go on (the same file)."""
+        if not self._recording or self._recorder is None:
+            return
+        if self._paused:
+            self._paused_total += time.time() - self._paused_at
+            self._paused = False
+            self._recorder.record()
+        else:
+            self._paused_at = time.time()
+            self._paused = True
+            self._recorder.pause()
+        self.changed.emit()
+
+    @Slot()
+    def send_review(self):
+        if self._review:
+            path, self._review = self._review, ""
+            if self._playing == "review":
+                self.stop_playing()
+            self.changed.emit()
+            self.recorded.emit(path)
+
+    @Slot()
+    def discard_review(self):
+        if not self._review:
+            return
+        if self._playing == "review":
+            self.stop_playing()
+        try:
+            Path(self._review).unlink(missing_ok=True)
+        except OSError:
+            pass
+        self._review = ""
+        self.changed.emit()
 
     def _state(self, state):
         from PySide6.QtMultimedia import QMediaRecorder
         if state != QMediaRecorder.RecorderState.StoppedState:
             return
         self._recording = False
+        self._paused = False
         self._timer.stop()
         path = self._recorder.actualLocation().toLocalFile() or str(self._path)
         self._recorder.deleteLater()
@@ -194,6 +331,10 @@ class Voice(QObject):
         self.changed.emit()
         if self._send_after:
             self.recorded.emit(path)
+        elif self._review_after:
+            self._review_after = False
+            self._review = path
+            self.changed.emit()
         else:
             try:
                 Path(path).unlink(missing_ok=True)
@@ -208,35 +349,29 @@ class Voice(QObject):
         self.failed.emit(self.library.app.t["voice_failed"])
 
     # ---- listening ---------------------------------------------------------------------------------------
-    @Slot(str, "QVariantMap")
-    def play(self, key, file):
-        """Play (or pause) the voice message `key`, its file as the message gives it (id, path, name)."""
-        if not self._available:
-            return
-        if key == self._playing and self._player is not None:
-            from PySide6.QtMultimedia import QMediaPlayer
-            if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-                self._player.pause()
-                self._timer.stop()
-            else:
-                self._player.play()
-                self._timer.start()
-            self.changed.emit()
-            return
-        file = {k: (v.toVariant() if hasattr(v, "toVariant") else v) for k, v in dict(file).items()}
+    @staticmethod
+    def _plain(file):
+        return {k: (v.toVariant() if hasattr(v, "toVariant") else v) for k, v in dict(file or {}).items()}
+
+    def _cached(self, file):
+        """The file of a message in the cache (downloaded or ours), or None; and where it would go."""
         if file.get("local"):                     # ours, still on its way: the recording itself
-            self._play_file(key, QUrl(file["local"]).toLocalFile())
-            return
+            path = Path(QUrl(file["local"]).toLocalFile())
+            return (path if path.exists() else None), path
         ext = str(file.get("name") or "").rpartition(".")[2] or "ogg"
         local = DIR / f"{file.get('id')}.{ext}"
-        if local.exists():
-            self._play_file(key, str(local))
+        return (local if local.exists() and local.stat().st_size > 0 else None), local
+
+    def _download(self, purpose, key, file):
+        """The file in the cache, then _local(purpose, key, path) (in a thread: the cloud is not waited for)."""
+        found, local = self._cached(file)
+        if found is not None:
+            self._local.emit(purpose, key, str(found))
             return
         talk = self.library.talk()
         if talk is None or not file.get("path"):
+            self._local.emit(purpose, key, "")
             return
-        self._loading = key
-        self.changed.emit()
 
         def work():
             url = f"/remote.php/dav/files/{urllib.parse.quote(talk.user)}/{urllib.parse.quote(file['path'].lstrip('/'))}"
@@ -244,14 +379,92 @@ class Voice(QObject):
             if status != 200 or not data:
                 return ""
             DIR.mkdir(parents=True, exist_ok=True)
-            local.write_bytes(data)
+            part = local.with_name(local.name + ".part")
+            part.write_bytes(data)
+            part.replace(local)
             return str(local)
-        threading.Thread(target=lambda: self._fetched.emit(key, work()), daemon=True).start()
+        threading.Thread(target=lambda: self._local.emit(purpose, key, work()), daemon=True).start()
+
+    def _on_local(self, purpose, key, path):
+        if purpose == "play":
+            self._play_file(key, path)
+        elif purpose == "wave":
+            self._decode_next(key, path)
+        elif purpose == "text":
+            self._send_text(key, path)
+
+    def _row_info(self, key):
+        """Who sent the message `key` and where (the mini player shows it in another conversation)."""
+        model = self.library.model
+        row = model.get(model.indexOf(key)) if model is not None and hasattr(model, "indexOf") else {}
+        room = self.library.room or {}
+        return {"key": key, "room": self.library.current or "", "roomName": str(room.get("name") or ""),
+                "author": str((row or {}).get("name") or "")}
+
+    @Slot(str, "QVariantMap")
+    def play(self, key, file):
+        """Play (or pause) the voice message `key`, its file as the message gives it (id, path, name)."""
+        if not self._available:
+            return
+        if key == self._playing and self._player is not None:
+            self.toggle_play()
+            return
+        file = self._plain(file)
+        self._now = self._row_info(key) if key != "review" else {"key": key}
+        self._now["file"] = file
+        found, _ = self._cached(file)
+        if found is not None:
+            self._play_file(key, str(found))
+            return
+        if not file.get("path"):
+            return
+        self._loading = key
+        self.changed.emit()
+        self._download("play", key, file)
+
+    @Slot()
+    def toggle_play(self):
+        """Pause what plays, or go on (the mini player, the button of the message)."""
+        if self._player is None or not self._playing:
+            return
+        from PySide6.QtMultimedia import QMediaPlayer
+        if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self._player.pause()
+            self._timer.stop()
+        else:
+            self._player.play()
+            self._timer.start()
+        self.changed.emit()
+
+    @Slot(str, "QVariantMap", float)
+    def seek(self, key, file, fraction):
+        """A click on a waveform: playback from there (and it starts when it was not playing)."""
+        fraction = max(0.0, min(1.0, float(fraction)))
+        if key == self._playing and self._player is not None and self._player.duration() > 0:
+            self._player.setPosition(int(self._player.duration() * fraction))
+            from PySide6.QtMultimedia import QMediaPlayer
+            if self._player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+                self.toggle_play()
+            self.tick.emit()
+            return
+        self._seek_to = fraction
+        self.play(key, file)
+
+    @Slot()
+    def cycle_speed(self):
+        """1× → 1.5× → 2× → 1× (kept for the next ones)."""
+        now = self.speed
+        value = SPEEDS[(SPEEDS.index(now) + 1) % len(SPEEDS)] if now in SPEEDS else 1.0
+        self.library.app.setPref("voice_speed", value)
+        if self._player is not None:
+            self._player.setPlaybackRate(value)
+        self.changed.emit()
 
     def _play_file(self, key, path):
         if self._loading == key:
             self._loading = ""
         if not path:
+            self._seek_to = -1.0
             self.changed.emit()
             self.failed.emit(self.library.app.t["voice_unavailable"])
             return
@@ -263,23 +476,199 @@ class Voice(QObject):
             self._player.mediaStatusChanged.connect(self._media_status)
         self._player.stop()
         self._player.setSource(QUrl.fromLocalFile(path))
+        self._player.setPlaybackRate(self.speed)
         self._player.play()
         self._playing = key
         self._timer.start()
         self.changed.emit()
+        if key != "review":
+            self._want_wave(key, path)
 
     def _media_status(self, status):
         from PySide6.QtMultimedia import QMediaPlayer
-        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+        if status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia) and self._seek_to >= 0:
+            if self._player.duration() > 0:
+                self._player.setPosition(int(self._player.duration() * self._seek_to))
+                self._seek_to = -1.0
+        elif status == QMediaPlayer.MediaStatus.EndOfMedia:
+            ended = self._playing
             self.stop_playing()
+            self._play_next(ended)
+
+    def _play_next(self, key):
+        """The voice message after this one plays on its own (WhatsApp-like): the next message of the open
+        conversation when it is a voice message too, nothing else in between."""
+        if not key or key == "review" or self._now.get("room") != self.library.current:
+            return
+        model = self.library.model
+        if model is None:
+            return
+        i = model.indexOf(key)
+        if i < 0:
+            return
+        for j in range(i + 1, model.rowCount()):
+            row = model.get(j)
+            if row.get("system") or row.get("deleted"):
+                continue
+            if row.get("voice") and row.get("files"):
+                QTimer.singleShot(350, lambda: self.play(row["key"], row["files"][0]))
+            return
 
     @Slot()
     def stop_playing(self):
         if self._player is not None:
             self._player.stop()
         self._playing = ""
+        self._seek_to = -1.0
         self._timer.stop()
         self.changed.emit()
+
+    # ---- waveforms: each voice message's own peaks -------------------------------------------------------
+    @Slot(str, "QVariantMap", result="QVariantMap")
+    def wave(self, key, file):
+        """{peaks: [0..1] * BARS, ms} of a voice message, {} until read (then wavesChanged): the file is fetched
+        (it is small, and listening is then at once) and decoded once, its peaks kept in the cache."""
+        if key in self._waves:
+            return self._waves[key]
+        file = self._plain(file)
+        if not self._available or not file:
+            return {}
+        _, local = self._cached(file)
+        saved = local.with_name(local.name + ".wave.json")
+        try:
+            got = json.loads(saved.read_text(encoding="utf-8"))
+            if isinstance(got, dict) and len(got.get("peaks") or []) == BARS:
+                self._waves[key] = got
+                return got
+        except (OSError, ValueError):
+            pass
+        self._waves[key] = {}                    # asked once
+        self._download("wave", key, file)
+        return {}
+
+    def _want_wave(self, key, path):
+        if key not in self._waves:
+            self._waves[key] = {}
+            self._decode_next(key, path)
+
+    def _decode_next(self, key="", path=""):
+        if key and path:
+            self._wave_wanted.append((key, path))
+        if self._wave_busy or not self._wave_wanted:
+            return
+        key, path = self._wave_wanted.pop(0)
+        from PySide6.QtMultimedia import QAudioDecoder
+        self._wave_busy = key
+        self._levels = []
+        self._decoder = QAudioDecoder(self)
+        self._wave_ms = 0
+        # its length: said while decoding (it falls back to -1 once finished)
+        self._decoder.durationChanged.connect(lambda ms: setattr(self, "_wave_ms", max(self._wave_ms, int(ms))))
+        self._decoder.bufferReady.connect(self._on_buffer)
+        self._decoder.finished.connect(lambda: self._wave_done(path))
+        self._decoder.error.connect(lambda *_: self._wave_done(path, failed=True))
+        self._decoder.setSource(QUrl.fromLocalFile(path))
+        self._decoder.start()
+
+    def _on_buffer(self):
+        from PySide6.QtMultimedia import QAudioFormat
+        buf = self._decoder.read()
+        if not buf.isValid():
+            return
+        fmt = buf.format()
+        kind = {QAudioFormat.SampleFormat.Int16: ("h", 32768.0), QAudioFormat.SampleFormat.Int32: ("i", 2147483648.0),
+                QAudioFormat.SampleFormat.Float: ("f", 1.0)}.get(fmt.sampleFormat())
+        if kind is None:
+            return
+        samples = array.array(kind[0])
+        raw = bytes(buf.constData())
+        raw = raw[:len(raw) - len(raw) % samples.itemsize]
+        samples.frombytes(raw)
+        step = max(1, int(fmt.sampleRate() * max(1, fmt.channelCount()) * 0.02))   # 20 ms
+        for i in range(0, len(samples), step):
+            chunk = samples[i:i + step]
+            self._levels.append(max(max(chunk), -min(chunk)) / kind[1])
+
+    def _wave_done(self, path, failed=False):
+        key = self._wave_busy
+        if not key:
+            return
+        decoder, self._decoder = self._decoder, None
+        if decoder is not None:
+            decoder.stop()
+            decoder.deleteLater()
+        levels, self._levels = self._levels, []
+        ms = self._wave_ms if self._wave_ms > 0 else len(levels) * 20      # a level every 20 ms
+        self._wave_busy = ""
+        if levels and not failed:
+            n = len(levels)
+            peaks = [max(levels[int(b * n / BARS):max(int(b * n / BARS) + 1, int((b + 1) * n / BARS))] or [0]) for b in range(BARS)]
+            top = max(peaks) or 1.0
+            # a soft curve: quiet words still show, a shout does not flatten the rest
+            peaks = [round(0.12 + 0.88 * math.sqrt(p / top), 3) for p in peaks]
+            got = {"peaks": peaks, "ms": int(ms)}
+            self._waves[key] = got
+            try:
+                Path(path + ".wave.json").write_text(json.dumps(got), encoding="utf-8")
+            except OSError:
+                pass
+            self._wave_rev += 1
+            self.wavesChanged.emit()
+        QTimer.singleShot(0, self._decode_next)
+
+    # ---- « Texte »: what a voice message or a capsule says, by Ornis --------------------------------------
+    @Slot(str, result=str)
+    def transcript(self, key):
+        return self._texts.get(key, "")
+
+    @Slot(str, result=bool)
+    def transcribing(self, key):
+        return key in self._text_busy
+
+    @Slot(str, result=str)
+    def transcriptError(self, key):
+        return self._text_error.get(key, "")
+
+    @Slot(str, "QVariantMap")
+    def transcribe(self, key, file):
+        """Ask Ornis for the text of a voice message or a video capsule (one click: counted in the Ornis limit)."""
+        if key in self._texts or key in self._text_busy:
+            return
+        self._text_busy.add(key)
+        self._text_error.pop(key, None)
+        self._text_rev += 1
+        self.textsChanged.emit()
+        self._download("text", key, self._plain(file))
+
+    def _send_text(self, key, path):
+        talk = self.library.talk()
+        if not path or talk is None:
+            self._transcribed.emit(key, "", self.library.app.t["voice_unavailable"])
+            return
+        mime = {"mp3": "audio/mpeg", "wav": "audio/wav", "ogg": "audio/ogg", "m4a": "audio/mp4", "aac": "audio/aac",
+                "mp4": "video/mp4", "webm": "video/webm", "flac": "audio/flac"}.get(path.rpartition(".")[2].lower(), "audio/mpeg")
+        t = self.library.app.t
+
+        def work():
+            import ornis_chat  # noqa: PLC0415 - the cloud's /ornis/transcribe, as Ornis's dictation
+            try:
+                data = Path(path).read_bytes()
+                text = ornis_chat.Chat(talk.server, talk.user, talk.password).transcribe(data, mime)
+                return text, ("" if text else t["voice_text_empty"])
+            except ornis_chat.Error as e:
+                return "", t["voice_text_quota"] if getattr(e, "code", 0) == 429 else t["voice_text_failed"]
+            except Exception:  # noqa: BLE001 - a network failure: said, never more
+                return "", t["voice_text_failed"]
+        threading.Thread(target=lambda: self._transcribed.emit(key, *work()), daemon=True).start()
+
+    def _on_transcribed(self, key, text, problem):
+        self._text_busy.discard(key)
+        if text:
+            self._texts[key] = text
+        else:
+            self._text_error[key] = problem
+        self._text_rev += 1
+        self.textsChanged.emit()
 
     # ---- async video & screen capsules (up to 2 min) ------------------------------------------------------
     def _cleanup_video(self):

@@ -279,7 +279,7 @@ Item {
     MeetingDialog { id: meeting }
     ScheduleDialog { id: schedule }
     BreakoutDialog { id: breakout }
-    SettingsDialog { id: settings }
+    SettingsDialog { id: settings; objectName: "meetSettings" }
     // the settings of the open conversation: built the first time they are asked for
     function roomSettings(page) {
         conversationSettings.active = true

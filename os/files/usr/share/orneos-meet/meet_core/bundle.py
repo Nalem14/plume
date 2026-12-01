@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PySide6.QtQml import QQmlEngine
 
+import alerts
 import cloud
 from module import Bundle
 from meet_core.app import App
@@ -45,16 +46,17 @@ def build(qt):
     sounds = Sounds(app, library)
 
     def notify(m):
-        # a new message while the window is behind: told as the conversation asks (« Tous les messages »: each
-        # one; by default, one-to-one and mentions), never when it is muted; « Ne pas déranger »: important only
-        if not app.pref("notify") or m.get("muted"):
+        # a new message while the window is behind (or another module of Plume is in front): told as Plume's
+        # Notifications say (alerts.py: every message by default, or direct ones and mentions; the quiet hours),
+        # the conversation's own level kept (muted: never; « Mentions seulement »: those); « Ne pas déranger »:
+        # important only. A sound (two rising notes) and the taskbar flashes, as Slack and Discord do.
+        if not app.pref("notify") or not alerts.meet_wants(m):
             return
         if library.dnd and not m.get("important"):
             return
-        if not m.get("oneToOne") and not m.get("mention") and not m.get("always"):
-            return
         title = m["name"] if m.get("oneToOne") else f'{m["name"]} · {m["room"]}'
         notifier.notify(title, m.get("text") or app.t["new_message"], m["token"], app.t["open"])
+        alerts.chime("message")
 
     def ring(info):
         # an incoming call: the card in the window (IncomingCall.qml), the ring, and a notification with its

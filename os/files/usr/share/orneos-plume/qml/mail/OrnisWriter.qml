@@ -56,6 +56,12 @@ Rectangle {
         }
         send("")
     }
+    // a draft asked at once (« Relancer »): the instruction is given, Ornis writes
+    function beginWith(kind, label, text) {
+        begin(kind, label)
+        instruction.text = text
+        send(text)
+    }
     function send(text) {
         asking = false
         loading = true

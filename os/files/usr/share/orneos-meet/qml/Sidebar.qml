@@ -441,6 +441,44 @@ Rectangle {
             }
         }
 
+        // a voice message still playing while another conversation is open: who, where, pause, its progress
+        Rectangle {
+            id: nowPlaying
+            readonly property var np: voice.nowPlaying
+            visible: !!np.key && np.key !== "review" && np.room !== meet.current
+            Layout.fillWidth: true
+            Layout.leftMargin: 8; Layout.rightMargin: 8
+            implicitHeight: 52
+            radius: 10
+            color: side.c.tint
+            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: side.openRoom(nowPlaying.np.room) }
+            RowLayout {
+                anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 6
+                spacing: 8
+                OButton { kind: "quiet"; iconName: voice.isPaused ? "play" : "pause"; tip: voice.isPaused ? app.t.voice_play : app.t.voice_pause; onClicked: voice.toggle_play() }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 3
+                    Text {
+                        Layout.fillWidth: true
+                        text: app.t.voice_now.replace("%1", nowPlaying.np.author || app.t.voice_message).replace("%2", nowPlaying.np.roomName || "")
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        font.pixelSize: 12; font.weight: Font.DemiBold
+                        color: side.c.text
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 3; radius: 1.5
+                        color: side.c.line
+                        Rectangle { width: parent.width * voice.progress; height: parent.height; radius: 1.5; color: side.c.action }
+                    }
+                }
+                Text { textFormat: Text.PlainText; text: app.duration(voice.position); font.family: "JetBrains Mono"; font.pixelSize: 11; color: side.c.muted }
+                OButton { kind: "quiet"; iconName: "close"; iconSize: 12; implicitWidth: 28; tip: app.t.close; onClicked: voice.stop_playing() }
+            }
+        }
+
         AccountBar {
             id: account
             Layout.fillWidth: true

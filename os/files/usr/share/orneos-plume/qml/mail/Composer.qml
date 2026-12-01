@@ -27,6 +27,7 @@ Window {
     property bool quoteOpen
     property bool loading
     property alias writer: writer
+    property alias slots: slotsDialog
     readonly property int heavyBytes: 20 * 1024 * 1024
 
     width: 780; height: 660
@@ -56,6 +57,8 @@ Window {
         editor.area.insert(editor.area.cursorPosition, t.html || htmlOf(t.text || ""))
         editor.area.forceActiveFocus()
     }
+    // « Proposer des créneaux »: free moments of the agenda, put in at the cursor as links that answer
+    function proposeSlots() { slotsDialog.ask(sender.currentValue || "", subject.text) }
     function hasContent() {
         return to.addresses.length + cc.addresses.length + bcc.addresses.length + attachments.length > 0
             || subject.text.trim() !== "" || !editor.isEmpty()
@@ -505,6 +508,38 @@ Window {
                     OMenuItem { text: plume.t.later_pick; iconName: "calendar"; onTriggered: when.pickFor(plume.t.send_later, at => composer.sendAt(at)) }
                 }
             }
+            // « Me rappeler sans réponse »: back in sight if nobody answers within these days
+            OButton {
+                id: followButton
+                readonly property real days: composer.base.followUp || 0
+                height_: 38; implicitWidth: days ? implicitWidth : 38
+                iconName: "bell"
+                kind: days ? "accent" : "secondary"
+                text: days ? plume.t.follow_short.replace("%1", days) : ""
+                tip: plume.t.follow_tip
+                onClicked: followMenu.open()
+                OMenu {
+                    id: followMenu
+                    y: -height - 6
+                    heading: plume.t.follow_title
+                    subheading: plume.t.follow_hint
+                    Repeater {
+                        model: [1, 3, 7]
+                        OMenuItem {
+                            required property int modelData
+                            text: plume.t["follow_in_" + modelData]
+                            iconName: followButton.days === modelData ? "check" : "bell"
+                            onTriggered: composer.base = Object.assign({}, composer.base, { followUp: modelData })
+                        }
+                    }
+                    OMenuItem {
+                        visible: followButton.days > 0
+                        text: plume.t.follow_off; iconName: "close"
+                        onTriggered: composer.base = Object.assign({}, composer.base, { followUp: 0 })
+                    }
+                }
+            }
+            OButton { height_: 38; implicitWidth: 38; iconName: "calendar"; tip: plume.t.slots_title; onClicked: composer.proposeSlots() }
             OButton { height_: 38; iconName: "clip"; text: plume.t.attach; onClicked: picker.open() }
             // templates: an answer written once, put in at the cursor (its subject too, when there is none yet)
             OButton {
@@ -617,6 +652,13 @@ Window {
     }
 
     ChoiceDialog { id: ask }
+    SlotsDialog {
+        id: slotsDialog
+        onChosen: html => {
+            editor.area.insert(editor.area.cursorPosition, html)
+            editor.area.forceActiveFocus()
+        }
+    }
     WhenPicker { id: when }
     PromptDialog { id: namePrompt }
 

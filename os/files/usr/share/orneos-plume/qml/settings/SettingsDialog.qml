@@ -22,7 +22,10 @@ Popup {
         { key: "privacy", icon: "shield", text: plume.t.settings_tab_privacy }
     ] : calendarShown ? [
         { key: "calendar", icon: "calendar", text: plume.t.calendar }
-    ] : []).concat([{ key: "account", icon: "user", text: plume.t.settings_tab_account }])
+    ] : []).concat((plume.keepRunning || updater.enabled) ? [{ key: "general", icon: "settings", text: plume.t.settings_tab_general }] : [],
+                   [{ key: "notifications", icon: "bell", text: plume.t.settings_tab_notify },
+                    { key: "account", icon: "user", text: plume.t.settings_tab_account },
+                    { key: "about", icon: "info", text: plume.t.settings_tab_about }])
     property string tabKey: ""                 // kept from one opening to the next
     readonly property int tab: Math.max(0, tabs.findIndex(t => t.key === tabKey))
     readonly property string shown: tabs[tab].key
@@ -30,7 +33,7 @@ Popup {
     function openAt(section) {
         if (section === "boxes" || section === "add_box")
             tabKey = "boxes"
-        else if (tabs.some(t => t.key === section))     // « account »: the updates, the start
+        else if (tabs.some(t => t.key === section))     // « general »: the start, the updates; « about »
             tabKey = section
         open()
         if (section === "add_box")
@@ -608,6 +611,76 @@ Popup {
                 }
             }
 
+            // ---- Notifications: what tells you while you look elsewhere (alerts.py, shared with Meet) -----------
+            Page {
+                key: "notifications"
+                ColumnLayout {
+                    spacing: 12
+                    Lead { text: plume.t.notify_lead; Layout.topMargin: 0 }
+                    Heading { text: plume.t.notify_messages }
+                    Group {
+                        Choice {
+                            visible: plume.modules.indexOf("meet") >= 0
+                            label: plume.t.notify_meet
+                            hint: plume.t.notify_meet_hint
+                            value: plume.notifyPrefs.meet
+                            options: [{ text: plume.t.notify_meet_all, value: "all" }, { text: plume.t.notify_meet_direct, value: "direct" },
+                                      { text: plume.t.notify_meet_none, value: "none" }]
+                            onPicked: value => plume.setNotify("meet", value)
+                        }
+                        Line_ { visible: plume.modules.indexOf("meet") >= 0 }
+                        Option {
+                            label: plume.t.pref_notify
+                            hint: plume.t.pref_notify_hint
+                            checked: mail.notifyNew
+                            onToggled: value => mail.notifyNew = value
+                        }
+                    }
+                    Heading { text: plume.t.notify_sound }
+                    Group {
+                        Choice {
+                                label: plume.t.notify_sound_label
+                                hint: plume.t.notify_sound_hint
+                                value: plume.notifyPrefs.sound
+                                options: [{ text: plume.t.notify_sound_plume, value: "plume" }, { text: plume.t.notify_sound_soft, value: "soft" },
+                                          { text: plume.t.notify_sound_none, value: "none" }]
+                                onPicked: value => { plume.setNotify("sound", value); if (value !== "none") plume.testSound(value === "soft" ? "soft" : "message") }
+                        }
+                        RowLayout {
+                            spacing: 8
+                            OButton { height_: 30; iconName: "play"; text: plume.t.notify_try_message; onClicked: plume.testSound(plume.notifyPrefs.sound === "soft" ? "soft" : "message") }
+                            OButton { height_: 30; iconName: "play"; text: plume.t.notify_try_mail; onClicked: plume.testSound(plume.notifyPrefs.sound === "soft" ? "soft" : "mail") }
+                        }
+                    }
+                    Heading { text: plume.t.notify_quiet }
+                    Group {
+                        Option {
+                            label: plume.t.notify_quiet_label
+                            hint: plume.t.notify_quiet_hint
+                            checked: plume.notifyPrefs.quiet
+                            onToggled: value => plume.setNotify("quiet", value)
+                        }
+                        RowLayout {
+                            visible: plume.notifyPrefs.quiet
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text { text: plume.t.notify_quiet_from; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dialog.c.text }
+                            TimeField { value: plume.notifyPrefs.quiet_from; onValueChanged: if (value !== plume.notifyPrefs.quiet_from) plume.setNotify("quiet_from", value) }
+                            Text { text: plume.t.notify_quiet_to; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dialog.c.text }
+                            TimeField { value: plume.notifyPrefs.quiet_to; onValueChanged: if (value !== plume.notifyPrefs.quiet_to) plume.setNotify("quiet_to", value) }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Line_ { visible: plume.notifyPrefs.quiet }
+                        Option {
+                            visible: plume.notifyPrefs.quiet
+                            label: plume.t.notify_quiet_weekend
+                            checked: plume.notifyPrefs.quiet_weekend
+                            onToggled: value => plume.setNotify("quiet_weekend", value)
+                        }
+                    }
+                }
+            }
+
             // ---- the account, and Plume itself ------------------------------------------------------------------
             Page {
                 key: "account"
@@ -635,9 +708,17 @@ Popup {
                             }
                         }
                     }
+                }
+            }
+
+            // ---- Plume itself: its start with the session, its updates ------------------------------------------
+            Page {
+                key: "general"
+                ColumnLayout {
+                    spacing: 12
                     // Windows, macOS, Linux without Orneos OS: Plume in the tray can open with the session (the
                     // tray's entry too); on Orneos OS, the system's apps already do
-                    Heading { visible: plume.keepRunning; text: plume.t.settings_startup }
+                    Heading { visible: plume.keepRunning; text: plume.t.settings_startup; Layout.topMargin: 0 }
                     Group {
                         visible: plume.keepRunning
                         Option {
@@ -648,7 +729,7 @@ Popup {
                         }
                     }
                     // Windows, macOS, AppImage: Plume updates itself (updater.py); the packages of the system follow theirs
-                    Heading { visible: updater.enabled; text: plume.t.updates }
+                    Heading { visible: updater.enabled; text: plume.t.updates; Layout.topMargin: plume.keepRunning ? 14 : 0 }
                     Group {
                         visible: updater.enabled
                         Label_ { label: plume.t.update_current.replace("%1", updater.current); hint: plume.t.update_auto }
@@ -694,6 +775,72 @@ Popup {
                             checked: updater.channel === "unstable"
                             onToggled: value => updater.setChannel(value ? "unstable" : "stable")
                         }
+                    }
+                }
+            }
+
+            // ---- about: the version (and this computer, for support), Orneos's pages, the free software inside ---
+            Page {
+                key: "about"
+                ColumnLayout {
+                    spacing: 12
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 16
+                        Rectangle {
+                            width: 56; height: 56; radius: 14
+                            color: dialog.c.famCommunicate
+                            Icon { anchors.centerIn: parent; name: "plume"; size: 32; color: "#FFFFFF" }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "Plume " + plume.version
+                                font.family: "Schibsted Grotesk"; font.pixelSize: 22; font.weight: Font.Bold
+                                color: dialog.c.text
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText; wrapMode: Text.Wrap
+                                text: plume.t.about_tagline
+                                font.pixelSize: 13; color: dialog.c.muted
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText; wrapMode: Text.Wrap
+                                text: plume.t.about_eu
+                                font.pixelSize: 13; color: dialog.c.muted
+                            }
+                        }
+                    }
+                    Heading { text: plume.t.about_links }
+                    Group {
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            OButton { kind: "secondary"; iconName: "gift"; text: plume.t.about_news; onClicked: plume.openSite("news") }
+                            OButton { kind: "secondary"; iconName: "book"; text: plume.t.about_help; onClicked: plume.openSite("help") }
+                            OButton { kind: "secondary"; iconName: "globe"; text: plume.t.about_sovereignty; onClicked: plume.openSite("sovereignty") }
+                            OButton { kind: "quiet"; iconName: "info"; text: plume.t.about_legal; onClicked: plume.openSite("legal") }
+                        }
+                    }
+                    Heading { text: plume.t.about_system }
+                    Group {
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Label_ { Layout.fillWidth: true; label: plume.aboutInfo; hint: plume.t.about_system_hint }
+                            OButton { kind: "quiet"; iconName: "copy"; text: plume.t.copy; onClicked: plume.copyText(plume.aboutInfo) }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 6
+                        textFormat: Text.PlainText; wrapMode: Text.Wrap
+                        text: plume.t.about_free
+                        font.pixelSize: 12; color: dialog.c.faint
                     }
                 }
             }

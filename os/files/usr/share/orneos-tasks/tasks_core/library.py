@@ -598,7 +598,7 @@ class Library(QObject):
         due, due_state = self._due_label(t)
         kids = [c for c in children]
         return {
-            "key": t["key"], "uid": t.get("uid", ""), "title": t.get("title") or "", "notes": (t.get("notes") or "").split("\n")[0][:140],
+            "key": t["key"], "uid": t.get("uid", ""), "title": t.get("title") or "", "notes": links.split_text(t.get("notes") or "")[0].split("\n")[0][:140],
             "due": due, "dueState": due_state, "dueTs": t.get("due_ts", 0), "allDay": bool(t.get("all_day")),
             "done": bool(t.get("done")), "flagged": bool(t.get("flagged")),
             "priority": {1: 3, 2: 3, 3: 3, 4: 3, 5: 2, 6: 1, 7: 1, 8: 1, 9: 1}.get(t.get("priority") or 0, 0),
@@ -785,7 +785,7 @@ class Library(QObject):
                                                  key=self._sort_key("manual"))]
         parent = next((p for p in self._tasks.values() if t.get("parent") and p.get("uid") == t["parent"]), None)
         due, state = self._due_label(t)
-        return {**self._row(t), "notesFull": t.get("notes") or "", "dueValue": t.get("due") or "", "dueLabel": due,
+        return {**self._row(t), "notesFull": links.split_text(t.get("notes") or "")[0], "dueValue": t.get("due") or "", "dueLabel": due,
                 "dueState": state, "alarmKey": t.get("alarm") or "", "repeatKey": t.get("repeat") or "",
                 "priorityValue": t.get("priority") or 0, "location": t.get("location", ""), "subtasks": subtasks,
                 "parentKey": parent["key"] if parent else "", "parentTitle": parent.get("title", "") if parent else "",
@@ -906,7 +906,10 @@ class Library(QObject):
 
     def _shown_links(self, t):
         out = []
-        for link in t.get("links") or []:
+        # an address written in the notes (a task made by an older Plume): a link too, never shown as text
+        inline = [{"url": u, "title": ""} for u in links.split_text(t.get("notes") or "")[1]
+                  if u not in {l["url"] for l in t.get("links") or []}]
+        for link in list(t.get("links") or []) + inline:
             kind = links.parse(link["url"])[0]
             title = link.get("title") or links.describe(link["url"])["title"] or link["url"]
             out.append({"url": link["url"], "title": title, "kind": kind, "icon": links.ICONS.get(kind, "link")})
@@ -968,7 +971,12 @@ class Library(QObject):
     def removeLink(self, key, url):
         t = self._tasks.get(key)
         if t:
-            self.edit(key, {"links": [l for l in t.get("links") or [] if l["url"] != url]})
+            fields = {"links": [l for l in t.get("links") or [] if l["url"] != url]}
+            notes = t.get("notes") or ""
+            if url in notes:                             # an address written in the notes: taken out of them
+                fields["notes"] = "\n".join(l for l in notes.split("\n") if l.strip() != url).replace(url, "").strip()
+            if self._store is not None and self._store.edit(key, fields):
+                self._changed_here()
 
     @Slot(str, result="QVariantList")
     def newFromLinks(self, payload):
@@ -1108,6 +1116,15 @@ class Library(QObject):
         if self._store is None:
             return
         fields = self._clean(fields)
+        if "notes" in fields and key in self._tasks:
+            # the notes are edited without their orneos:// addresses (shown as links): they stay, as links
+            t = self._tasks[key]
+            inline = links.split_text(t.get("notes") or "")[1]
+            known = {l["url"] for l in (fields.get("links") or t.get("links") or [])}
+            kept = [u for u in inline if u not in known and u not in str(fields["notes"])]
+            if kept:
+                fields["links"] = list(fields.get("links") or t.get("links") or []) + [
+                    {"url": u, "title": links.describe(u)["title"]} for u in kept]
         if "list" in fields:
             self.move([key], fields.pop("list"))
         rule = str(fields.get("repeat") or "")
@@ -1490,7 +1507,8 @@ class Library(QObject):
         return self._store.by_uid(ref) if self._store else ""
 
     def add_from_outside(self, items):
-        """--add-json from Notes or KRunner: [{title, due, note, noteTitle, list}]. Returns the keys made."""
+        """--add-json from Notes, KRunner or Plume: [{title, due, note, noteTitle, notes, list, priority, flagged, links}].
+        Returns the keys made."""
         keys = []
         for item in items:
             if not isinstance(item, dict) or not str(item.get("title") or "").strip():
@@ -1506,6 +1524,15 @@ class Library(QObject):
                 fields["notes"] = str(item["notes"])
             if item.get("url"):
                 fields["url"] = str(item["url"])
+            if item.get("priority") in (1, 5, 9, "1", "5", "9"):
+                fields["priority"] = int(item["priority"])
+            if item.get("flagged"):
+                fields["flagged"] = True
+            # a mail, a note or a task it comes from (Plume's « Créer une tâche »): in its links, a click opens it
+            found = [{"url": str(l["url"]), "title": str(l.get("title") or "") or links.describe(str(l["url"]))["title"]}
+                     for l in (item.get("links") or []) if isinstance(l, dict) and links.is_link(str(l.get("url") or ""))]
+            if found:
+                fields["links"] = found
             fields["list"] = str(item.get("list") or "")
             view, self._view = self._view, "all"
             key = self.add(fields)

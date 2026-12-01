@@ -98,6 +98,23 @@ AbstractButton {
                             height: parent.height; radius: 2; color: card.c.accent
                         }
                     }
+                    AbstractButton {
+                        id: textButton
+                        readonly property bool reading: { voice.textRev; return voice.transcribing("f" + card.file.id) }
+                        readonly property bool done: { voice.textRev; return voice.transcript("f" + card.file.id) !== "" }
+                        visible: !!card.file.id && !done
+                        enabled: !reading
+                        implicitWidth: textLabel.implicitWidth + 14; implicitHeight: 22
+                        onClicked: voice.transcribe("f" + card.file.id, card.file)
+                        ToolTip.visible: hovered; ToolTip.text: app.t.voice_text_tip; ToolTip.delay: 500
+                        background: Rectangle { radius: 11; color: textButton.hovered ? Qt.alpha("white", 0.22) : Qt.alpha("white", 0.12) }
+                        contentItem: Text {
+                            id: textLabel
+                            text: textButton.reading ? app.t.voice_text_working : app.t.voice_text
+                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            font.pixelSize: 11; font.weight: Font.DemiBold; color: "white"
+                        }
+                    }
                     OButton { visible: !!card.file.id; kind: "quiet"; iconName: "download"; height_: 24; tip: app.t.save_as; onClicked: card.saveWanted() }
                     OButton { kind: "quiet"; iconName: "openExternal"; height_: 24; tip: app.t.open; onClicked: card.opened() }
                 }

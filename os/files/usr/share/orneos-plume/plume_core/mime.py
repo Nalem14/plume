@@ -600,7 +600,12 @@ def reply_fields(original, me_addresses, mode, lang):
     if not re.match(rf"(?i)^\s*{prefix}\s*:", subject):
         subject = f"{prefix}: {subject}"
     to, cc = [], []
-    if mode in ("reply", "all"):
+    mine = (original.get("from") or {}).get("email", "").lower() in set(me_addresses)
+    if mode in ("reply", "all") and mine:
+        # a message we sent (a « relance », a second thought): to the same people again, not to ourselves
+        to = [a["email"] for a in original.get("to", []) if a.get("email")]
+        cc = [a["email"] for a in original.get("cc", []) if a.get("email")] if mode == "all" or not to else []
+    elif mode in ("reply", "all"):
         to = [a["email"] for a in (original.get("replyTo") or [original["from"]]) if a.get("email")]
         if mode == "all":
             seen = {e.lower() for e in to} | set(me_addresses)
