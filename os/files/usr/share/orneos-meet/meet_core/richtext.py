@@ -8,6 +8,7 @@ render() returns {html, plain, files, poll, location, mentioned, emojiOnly}. Lin
   https://…              a link in the text (opened in the browser)
 """
 import html
+import json
 import re
 
 URL = re.compile(r"(?<![\w/\"'=])(https?://[^\s<>\"']+[^\s<>\"'.,;:!?)\]])")
@@ -50,22 +51,25 @@ def _cells(line):
     return [c.strip().replace("\x02", "|") for c in line.split("|")]
 
 
-def _table(head, rule, rows, accent, colors):
-    """A Markdown table as Qt draws one: thin lines of the theme, the head on a tint, columns aligned as written."""
+# A table or a rule is never drawn by Qt's rich text (a <table> in a TextEdit sized by its own width froze Plume on
+# Intel Macs, Qt 6.9: the layout and the width answered each other forever). They leave the HTML as blocks, between
+# two BLOCK marks: « \x03{json}\x03 », that MessageRow draws itself (MarkdownBlocks.qml). A message without one keeps
+# the HTML alone, as before.
+BLOCK = "\x03"
+
+
+def _table(head, rule, rows, accent):
+    """A Markdown table as data: the cells' HTML (inline Markdown), their plain text (to measure), the alignment."""
     aligns = []
     for c in _cells(rule):
         left, right = c.startswith(":"), c.endswith(":")
         aligns.append("center" if left and right else "right" if right else "left")
     width = len(aligns)
 
-    def row(cells, tag):
-        cells = (cells + [""] * width)[:width]
-        bg = f' style="background-color:{colors["head"]}"' if tag == "th" else ""
-        return "<tr>" + "".join(f'<{tag} align="{aligns[i]}"{bg}>{_inline(c, accent) or "&nbsp;"}</{tag}>'
-                                for i, c in enumerate(cells)) + "</tr>"
-    return (f'<table border="1" cellspacing="0" cellpadding="6" '
-            f'style="border-collapse:collapse;border-style:solid;border-color:{colors["line"]}">'
-            + row(_cells(head), "th") + "".join(row(_cells(r), "td") for r in rows) + "</table>")
+    def row(cells):
+        return [(cells + [""] * width)[:width][i] for i in range(width)]
+    return {"kind": "table", "aligns": aligns,
+            "rows": [[_inline(c, accent) for c in row(_cells(r))] for r in [head] + rows]}
 
 
 def _list(items, accent):
@@ -93,9 +97,10 @@ def _list(items, accent):
     return "".join(out)
 
 
-def markdown(text, accent="#002FA7", markdown_on=True, colors=None):
-    """Markdown (escaped first) to HTML, as a bot or a person writes it: blocks of code, tables, quotes, nested
-    lists and task lists, headings, rules, then inline."""
+def markdown(text, accent="#002FA7", markdown_on=True, colors=None, blocks=None):
+    """Markdown (escaped first) to HTML, as a bot or a person writes it: blocks of code, quotes, nested lists and
+    task lists, headings, then inline. Tables and rules go to `blocks` (a placeholder « \x04n\x04 » where they
+    stand); without a list for them, a table stays its text."""
     colors = colors or dict(LIGHT, accent=accent)
     text = html.escape(text, quote=False)
     if not markdown_on:
@@ -124,14 +129,15 @@ def markdown(text, accent="#002FA7", markdown_on=True, colors=None):
             block.append(line)
             continue
         # a table: a row of cells, then its rule « |---|:---:| », then its rows
-        if "|" in line and i < len(lines) and TABLE_RULE.match(lines[i]) and "|" in lines[i]:
+        if blocks is not None and "|" in line and i < len(lines) and TABLE_RULE.match(lines[i]) and "|" in lines[i]:
             flush_list()
             rule, rows = lines[i], []
             i += 1
             while i < len(lines) and "|" in lines[i] and lines[i].strip():
                 rows.append(lines[i])
                 i += 1
-            out.append(_table(line, rule, rows, accent, colors))
+            blocks.append(_table(line, rule, rows, accent))
+            out.append(f"\x04{len(blocks) - 1}\x04")
             continue
         m = LIST_ITEM.match(line)
         if m:
@@ -143,8 +149,9 @@ def markdown(text, accent="#002FA7", markdown_on=True, colors=None):
             items[-1] = (indent, tag, start, body + " " + line.strip())
             continue
         flush_list()
-        if RULE.match(line):
-            out.append("<hr>")
+        if RULE.match(line) and blocks is not None:
+            blocks.append({"kind": "rule"})
+            out.append(f"\x04{len(blocks) - 1}\x04")
         elif line.startswith("&gt;"):
             quote = colors["quote"]
             out.append(f'<span style="color:{quote}">▎ {_inline(line[4:].lstrip(), accent)}</span><br>')
@@ -159,8 +166,9 @@ def markdown(text, accent="#002FA7", markdown_on=True, colors=None):
         out.append("<pre>" + "\n".join(block) + "</pre>")
     flush_list()
     result = "".join(out)
-    # a list, a table, a rule or a block already starts on its own line
-    result = re.sub(r"<br>(<(?:ul|ol|pre|table|hr)[\s>])", r"\1", result)
+    # a list or a block already starts on its own line; a table or a rule stands alone
+    result = re.sub(r"<br>(<(?:ul|ol|pre)[\s>])", r"\1", result)
+    result = re.sub(r"(?:<br>)*(\x04\d+\x04)(?:<br>)?", r"\1", result)
     return result[:-4] if result.endswith("<br>") else result
 
 
@@ -228,7 +236,8 @@ def render(message, me="", accent="#002FA7", mention="#002FA7", themed=False):
         marks[key] = params[key]
         return f"\x01{key}\x01"
     marked = TOKEN.sub(mark, text)
-    body = markdown(marked, accent, message.get("markdown", True) is not False, colors)
+    blocks = []
+    body = markdown(marked, accent, message.get("markdown", True) is not False, colors, blocks)
 
     def chip(m):
         p = marks.get(m.group(1), {})
@@ -246,6 +255,12 @@ def render(message, me="", accent="#002FA7", mention="#002FA7", themed=False):
                     f'<span style="color:{fg};background-color:{bg};font-weight:600">&#8239;@{name}&#8239;</span></a>')
         return name
     body = re.sub(r"\x01([a-z0-9-]+)\x01", chip, body)
+    if blocks:
+        for b in blocks:
+            if b["kind"] == "table":
+                b["rows"] = [[re.sub(r"\x01([a-z0-9-]+)\x01", chip, c) for c in r] for r in b["rows"]]
+                b["plain"] = [[html.unescape(re.sub(r"<[^>]+>", "", c)) for c in r] for r in b["rows"]]
+        body = re.sub(r"\x04(\d+)\x04", lambda m: BLOCK + json.dumps(blocks[int(m.group(1))], ensure_ascii=False) + BLOCK, body)
     # a message that is only a file or a poll: its card says it all
     if (files or poll) and TOKEN.fullmatch(text.strip() or "x"):
         body = ""

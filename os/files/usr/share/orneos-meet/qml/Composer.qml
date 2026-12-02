@@ -521,7 +521,19 @@ Rectangle {
     Rectangle {
         id: formatBar
         objectName: "formatBar"
-        readonly property rect at: { field.text; field.width; return field.positionToRectangle(field.selectionStart) }
+        // where the selection begins: read once when the selection changes (never a binding on the field's text or
+        // width, which lays the text out again at each change)
+        property rect at: Qt.rect(0, 0, 0, 0)
+        function place() {
+            if (composer.formatting && field.selectionStart !== field.selectionEnd)
+                at = field.positionToRectangle(field.selectionStart)
+        }
+        Connections {
+            target: field
+            enabled: composer.formatting
+            function onSelectionStartChanged() { Qt.callLater(formatBar.place) }
+            function onSelectionEndChanged() { Qt.callLater(formatBar.place) }
+        }
         visible: composer.formatting && field.activeFocus && field.selectionStart !== field.selectionEnd && !mentions.opened
         z: 10
         width: formatRow.implicitWidth + 8

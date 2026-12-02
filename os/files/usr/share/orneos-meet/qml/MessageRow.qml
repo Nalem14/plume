@@ -31,6 +31,16 @@ Item {
         : { acc: String(c.action), quo: String(c.muted), chf: String(c.tintText), chb: String(c.tint),
             mef: String(theme.dark ? c.text : c.saffronInk), meb: String(Qt.tint(c.card, Qt.alpha(c.saffron, theme.dark ? 0.4 : 0.38))),
             lin: String(c.accentLine), thb: String(c.hover) }
+    // a table or a rule in the message (richtext.BLOCK): its pieces, drawn by MarkdownBlocks; otherwise null and
+    // the text is one rich text, as always
+    readonly property var blocks: {
+        const h = row.m.html || ""
+        if (row.m.deleted || h.indexOf("\x03") < 0) return null
+        try {
+            return row.paint(h).split("\x03").map((p, i) => i % 2 ? JSON.parse(p) : { kind: "html", html: p })
+                .filter(b => b.kind !== "html" || b.html !== "")
+        } catch (e) { return null }
+    }
     function paint(html) { return String(html || "").replace(/~(acc|quo|chf|chb|mef|meb|lin|thb)~/g, (_, k) => row.ink[k]) }
     readonly property bool hovering: hover.hovered || actions.hovered || moreMenu.opened || picker.opened
     property bool compact: false
@@ -499,12 +509,25 @@ Item {
                             }
                         }
 
-                        // the text
+                        // the text: with a table or a rule, its pieces
+                        MarkdownBlocks {
+                            visible: !!row.blocks
+                            Layout.fillWidth: true
+                            maxWidth: bubbleColumn.Layout.maximumWidth - (bubble.flat ? 0 : 24)
+                            blocks: row.blocks || []
+                            fontSize: row.channel ? 14.5 : 14
+                            textColor: row.onRight ? row.c.actionText : row.c.body
+                            lineColor: row.ink.lin
+                            headColor: row.ink.thb
+                            selectionColor: row.onRight ? Qt.alpha("white", 0.35) : row.c.tint
+                            selectedTextColor: row.onRight ? row.c.actionText : row.c.text
+                            onLinkActivated: link => row.openLink(link)
+                        }
                         TextEdit {
-                            visible: text !== "" && row.m.html !== "" && (row.m.gif === "" || gifImage.status === AnimatedImage.Error)
+                            visible: !row.blocks && text !== "" && row.m.html !== "" && (row.m.gif === "" || gifImage.status === AnimatedImage.Error)
                             Layout.fillWidth: true
                             Layout.preferredWidth: Math.min(implicitWidth, bubbleColumn.Layout.maximumWidth - (bubble.flat ? 0 : 24))
-                            text: row.m.deleted ? "<i>" + app.t.deleted_message + "</i>" : row.paint(row.m.html)
+                            text: row.m.deleted ? "<i>" + app.t.deleted_message + "</i>" : row.blocks ? "" : row.paint(row.m.html)
                             textFormat: TextEdit.RichText
                             readOnly: true
                             selectByMouse: true
