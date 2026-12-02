@@ -26,10 +26,12 @@ Item {
     // the message's colours (richtext.THEMED): links and mention chips, read on our Klein bubble as on a row
     readonly property var ink: onRight
         ? { acc: "#FFFFFF", quo: "#D6DEF5", chf: "#FFFFFF", chb: String(Qt.tint(c.action, Qt.rgba(1, 1, 1, 0.24))),
-            mef: "#FFFFFF", meb: String(Qt.tint(c.action, Qt.rgba(1, 1, 1, 0.24))) }
+            mef: "#FFFFFF", meb: String(Qt.tint(c.action, Qt.rgba(1, 1, 1, 0.24))),
+            lin: String(Qt.tint(c.action, Qt.rgba(1, 1, 1, 0.4))), thb: String(Qt.tint(c.action, Qt.rgba(1, 1, 1, 0.16))) }
         : { acc: String(c.action), quo: String(c.muted), chf: String(c.tintText), chb: String(c.tint),
-            mef: String(theme.dark ? c.text : c.saffronInk), meb: String(Qt.tint(c.card, Qt.alpha(c.saffron, theme.dark ? 0.4 : 0.38))) }
-    function paint(html) { return String(html || "").replace(/~(acc|quo|chf|chb|mef|meb)~/g, (_, k) => row.ink[k]) }
+            mef: String(theme.dark ? c.text : c.saffronInk), meb: String(Qt.tint(c.card, Qt.alpha(c.saffron, theme.dark ? 0.4 : 0.38))),
+            lin: String(c.accentLine), thb: String(c.hover) }
+    function paint(html) { return String(html || "").replace(/~(acc|quo|chf|chb|mef|meb|lin|thb)~/g, (_, k) => row.ink[k]) }
     readonly property bool hovering: hover.hovered || actions.hovered || moreMenu.opened || picker.opened
     property bool compact: false
     property bool inThread: false

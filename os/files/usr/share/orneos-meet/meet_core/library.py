@@ -1438,10 +1438,12 @@ class Library(QObject):
                 self.model.remove(i)
 
     @Slot(QObject, "QVariantList", str, str)
-    def markMentions(self, text_document, labels, fg, bg):
-        """The names mentioned in the message being written, shown as chips (meet_core.mentions)."""
+    @Slot(QObject, "QVariantList", str, str, bool, str)
+    def markMentions(self, text_document, labels, fg, bg, markdown=False, faint=""):
+        """The names mentioned in the message being written, shown as chips, and in a group its Markdown as it
+        will read (meet_core.mentions)."""
         from meet_core import mentions  # noqa: PLC0415
-        mentions.mark(text_document, labels, fg, bg)
+        mentions.mark(text_document, labels, fg, bg, markdown, faint)
 
     @Slot(str, int)
     @Slot(str, int, str)
