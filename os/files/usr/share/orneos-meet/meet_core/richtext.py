@@ -34,69 +34,8 @@ def _inline(text, accent):
     return re.sub(r"\x00(\d+)\x00", lambda m: f"<code>{codes[int(m.group(1))]}</code>", text)
 
 
-TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
-LIST_ITEM = re.compile(r"^(\s*)(?:([-*+])|(\d+)[.)])\s+(.*)$")
-RULE = re.compile(r"^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$")
-HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
-
-
-def _cells(line):
-    """The cells of a row of a table: « | a | b | », pipes escaped as « \\| » kept in their cell."""
-    line = line.strip().replace("\\|", "\x02")
-    if line.startswith("|"):
-        line = line[1:]
-    if line.endswith("|"):
-        line = line[:-1]
-    return [c.strip().replace("\x02", "|") for c in line.split("|")]
-
-
-def _table(head, rule, rows, accent, colors):
-    """A Markdown table as Qt draws one: thin lines of the theme, the head on a tint, columns aligned as written."""
-    aligns = []
-    for c in _cells(rule):
-        left, right = c.startswith(":"), c.endswith(":")
-        aligns.append("center" if left and right else "right" if right else "left")
-    width = len(aligns)
-
-    def row(cells, tag):
-        cells = (cells + [""] * width)[:width]
-        bg = f' style="background-color:{colors["head"]}"' if tag == "th" else ""
-        return "<tr>" + "".join(f'<{tag} align="{aligns[i]}"{bg}>{_inline(c, accent) or "&nbsp;"}</{tag}>'
-                                for i, c in enumerate(cells)) + "</tr>"
-    return (f'<table border="1" cellspacing="0" cellpadding="6" '
-            f'style="border-collapse:collapse;border-style:solid;border-color:{colors["line"]}">'
-            + row(_cells(head), "th") + "".join(row(_cells(r), "td") for r in rows) + "</table>")
-
-
-def _list(items, accent):
-    """Items [(indent, tag, start, text)] as nested lists: deeper indentation, a list inside the item above."""
-    out, stack = [], []          # stack: (indent, tag)
-
-    def close_to(indent):
-        while stack and stack[-1][0] > indent:
-            out.append(f"</li></{stack.pop()[1]}>")
-    for indent, tag, start, body in items:
-        close_to(indent)
-        if stack and stack[-1][0] == indent and stack[-1][1] != tag:      # « - » after « 1. » at the same depth
-            out.append(f"</li></{stack.pop()[1]}>")
-        if not stack or stack[-1][0] < indent:
-            first = f' start="{start}"' if tag == "ol" and start not in (None, 1) else ""
-            out.append(f"<{tag}{first}><li>")
-            stack.append((indent, tag))
-        else:
-            out.append("</li><li>")
-        task = re.match(r"^\[([ xX])\]\s+(.*)$", body)
-        if task:
-            body = ("☑ " if task.group(1) != " " else "☐ ") + task.group(2)
-        out.append(_inline(body, accent))
-    close_to(-1)
-    return "".join(out)
-
-
-def markdown(text, accent="#002FA7", markdown_on=True, colors=None):
-    """Markdown (escaped first) to HTML, as a bot or a person writes it: blocks of code, tables, quotes, nested
-    lists and task lists, headings, rules, then inline."""
-    colors = colors or dict(LIGHT, accent=accent)
+def markdown(text, accent="#002FA7", markdown_on=True):
+    """Talk's Markdown (escaped first) to HTML: blocks of code, quotes, lists, headings, then inline."""
     text = html.escape(text, quote=False)
     if not markdown_on:
         return URL.sub(lambda m: f'<a href="{m.group(1)}" style="color:{accent}">{m.group(1)}</a>',
@@ -105,13 +44,10 @@ def markdown(text, accent="#002FA7", markdown_on=True, colors=None):
 
     def flush_list():
         if items:
-            out.append(_list(items, accent))
+            tag = items[0][0]
+            out.append(f"<{tag}>" + "".join(f"<li>{_inline(i[1], accent)}</li>" for i in items) + f"</{tag}>")
             items.clear()
-    lines = text.split("\n")
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        i += 1
+    for line in text.split("\n"):
         if line.strip().startswith("```"):
             if in_code:
                 out.append("<pre>" + "\n".join(block) + "</pre>")
@@ -123,44 +59,24 @@ def markdown(text, accent="#002FA7", markdown_on=True, colors=None):
         if in_code:
             block.append(line)
             continue
-        # a table: a row of cells, then its rule « |---|:---:| », then its rows
-        if "|" in line and i < len(lines) and TABLE_RULE.match(lines[i]) and "|" in lines[i]:
-            flush_list()
-            rule, rows = lines[i], []
-            i += 1
-            while i < len(lines) and "|" in lines[i] and lines[i].strip():
-                rows.append(lines[i])
-                i += 1
-            out.append(_table(line, rule, rows, accent, colors))
-            continue
-        m = LIST_ITEM.match(line)
+        m = re.match(r"^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$", line)
         if m:
-            indent = len(m.group(1).replace("\t", "    "))
-            items.append((indent, "ol" if m.group(3) else "ul", int(m.group(3)) if m.group(3) else None, m.group(4)))
-            continue
-        if items and line.startswith(("  ", "\t")) and line.strip():     # the next line of an item
-            indent, tag, start, body = items[-1]
-            items[-1] = (indent, tag, start, body + " " + line.strip())
+            items.append(("ol" if m.group(1) else "ul", m.group(2)))
             continue
         flush_list()
-        if RULE.match(line):
-            out.append("<hr>")
-        elif line.startswith("&gt;"):
-            quote = colors["quote"]
-            out.append(f'<span style="color:{quote}">▎ {_inline(line[4:].lstrip(), accent)}</span><br>')
-        elif HEADING.match(line):
-            level, title = HEADING.match(line).groups()
-            size = {1: "x-large", 2: "large"}.get(len(level))
-            title = _inline(title, accent)
-            out.append(f'<span style="font-size:{size}"><b>{title}</b></span><br>' if size else f"<b>{title}</b><br>")
+        if line.startswith("&gt; ") or line == "&gt;":
+            quote = THEMED["quote"] if accent == THEMED["accent"] else "#D6DEF5" if accent.upper() == "#FFFFFF" else "#7A8699"
+            out.append(f'<span style="color:{quote}">▎ {_inline(line[5:], accent)}</span><br>')
+        elif re.match(r"^#{1,3} ", line):
+            out.append(f"<b>{_inline(line.lstrip('#').strip(), accent)}</b><br>")
         else:
             out.append(_inline(line, accent) + "<br>")
     if in_code:
         out.append("<pre>" + "\n".join(block) + "</pre>")
     flush_list()
     result = "".join(out)
-    # a list, a table, a rule or a block already starts on its own line
-    result = re.sub(r"<br>(<(?:ul|ol|pre|table|hr)[\s>])", r"\1", result)
+    # a list or a block already starts on its own line
+    result = re.sub(r"<br>(<(?:ul|ol|pre)>)", r"\1", result)
     return result[:-4] if result.endswith("<br>") else result
 
 
@@ -176,10 +92,8 @@ def _file(p):
 # themed=True: the colours are marks the view fills from its theme and the place of the message (MessageRow.paint):
 # our own message is a Klein bubble one to one, a plain row in a group; light or dark. A mention is a chip, as in
 # Slack: the accent's tint, saffron when it names us (or the whole conversation).
-THEMED = {"accent": "~acc~", "quote": "~quo~", "chip": "~chf~", "chipBg": "~chb~", "me": "~mef~", "meBg": "~meb~",
-          "line": "~lin~", "head": "~thb~"}
-LIGHT = {"accent": "#002FA7", "quote": "#7A8699", "chip": "#002FA7", "chipBg": "#DCE3F7", "me": "#7A5200", "meBg": "#FBE3A6",
-         "line": "#D5DBE5", "head": "#EEF1F7"}
+THEMED = {"accent": "~acc~", "quote": "~quo~", "chip": "~chf~", "chipBg": "~chb~", "me": "~mef~", "meBg": "~meb~"}
+LIGHT = {"accent": "#002FA7", "quote": "#7A8699", "chip": "#002FA7", "chipBg": "#DCE3F7", "me": "#7A5200", "meBg": "#FBE3A6"}
 
 
 def render(message, me="", accent="#002FA7", mention="#002FA7", themed=False):
@@ -228,7 +142,7 @@ def render(message, me="", accent="#002FA7", mention="#002FA7", themed=False):
         marks[key] = params[key]
         return f"\x01{key}\x01"
     marked = TOKEN.sub(mark, text)
-    body = markdown(marked, accent, message.get("markdown", True) is not False, colors)
+    body = markdown(marked, accent, message.get("markdown", True) is not False)
 
     def chip(m):
         p = marks.get(m.group(1), {})

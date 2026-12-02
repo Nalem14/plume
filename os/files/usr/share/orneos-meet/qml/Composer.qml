@@ -6,9 +6,7 @@
 // « Envoyer plus tard », « Envoyer sans notifier » (for the next message); « Répondre » and « Modifier » show
 // above the field. The others see that we write. « :) », « <3 »… become their emoji when the message leaves.
 // The draft stays with each conversation (offline too). Entrée sends (Maj+Entrée: a new line), or Ctrl+Entrée
-// in the settings. In a group (not between two people), the text selected shows a bar of formatting as in Slack
-// (bold, italic, struck, code, link, quote, list: the Markdown marks around it), and the field shows the Markdown
-// as it will read.
+// in the settings.
 import QtCore as Std               // StandardPaths only: its Settings would hide ours
 import QtQuick
 import QtQuick.Controls
@@ -74,57 +72,12 @@ Rectangle {
         const text = items.filter(i => i && i.url).map(i => "[" + (i.title || i.url) + "](" + i.url + ")").join("\n")
         if (text) { field.insert(field.cursorPosition, (field.text && !field.text.endsWith("\n") ? " " : "") + text); focusText() }
     }
-    // a group or a public conversation: formatting at hand (the bar on the selection, the Markdown shown)
-    readonly property bool formatting: meet.room.type === 2 || meet.room.type === 3
-    // the marks around the selection; again on a text already marked: they leave (as in Slack)
     function wrap(mark) {
-        let a = field.selectionStart, b = field.selectionEnd
-        const t = field.text
-        // the spaces selected stay outside: « **mot **» would not read as bold
-        while (a < b && /\s/.test(t[a])) a++
-        while (b > a && /\s/.test(t[b - 1])) b--
-        const n = mark.length
-        if (a !== b && t.slice(a - n, a) === mark && t.slice(b, b + n) === mark) {
-            field.remove(b, b + n); field.remove(a - n, a)
-            field.select(a - n, b - n); return
-        }
-        const inside = t.slice(a, b)
-        if (inside.startsWith(mark) && inside.endsWith(mark) && inside.length >= 2 * n) {
-            field.remove(a, b); field.insert(a, inside.slice(n, inside.length - n))
-            field.select(a, b - 2 * n); return
-        }
-        field.remove(a, b)
-        field.insert(a, mark + inside + mark)
-        if (a === b) field.cursorPosition = a + n
-        else field.select(a + n, b + n)
-    }
-    // code: in a line, between backticks; over several lines, a block
-    function code() {
-        const inside = field.text.slice(field.selectionStart, field.selectionEnd)
-        if (inside.indexOf("\n") < 0) { wrap("`"); return }
-        const a = field.selectionStart
-        const block = (a > 0 && field.text[a - 1] !== "\n" ? "\n" : "") + "```\n" + inside + "\n```\n"
-        field.remove(a, field.selectionEnd); field.insert(a, block)
-    }
-    // a link on the words selected: « [mots](https://) », the address chosen, to type or paste over
-    function link() {
         const a = field.selectionStart, b = field.selectionEnd
         const inside = field.text.slice(a, b)
-        if (/^https?:\/\/\S+$/.test(inside)) { field.remove(a, b); field.insert(a, "[" + inside + "](" + inside + ")"); return }
-        field.remove(a, b); field.insert(a, "[" + inside + "](https://)")
-        field.select(a + inside.length + 3, a + inside.length + 11)
-    }
-    // each line of the selection begins with `prefix` (« > », « - »); all begin with it: it leaves
-    function prefixLines(prefix) {
-        const t = field.text
-        const a = t.lastIndexOf("\n", field.selectionStart - 1) + 1
-        let b = t.indexOf("\n", Math.max(field.selectionEnd - (field.selectionEnd > field.selectionStart && t[field.selectionEnd - 1] === "\n" ? 1 : 0), a))
-        if (b < 0) b = t.length
-        const lines = t.slice(a, b).split("\n")
-        const all = lines.every(l => l.startsWith(prefix) || l === "")
-        const out = lines.map(l => l === "" ? l : all ? l.slice(prefix.length) : prefix + l).join("\n")
-        field.remove(a, b); field.insert(a, out)
-        field.select(a, a + out.length)
+        field.remove(a, b)
+        field.insert(a, mark + inside + mark)
+        if (a === b) field.cursorPosition = a + mark.length
     }
     // mentions as in Slack: the field shows « @Johnny Bucaille » in a chip, Talk receives « @johnny » (or « @"id" »)
     function mentionToken(p) {
@@ -150,8 +103,7 @@ Rectangle {
         return out
     }
     function markMentions() {
-        meet.markMentions(field.textDocument, mentionables().map(p => "@" + p.name), String(c.tintText), String(c.tint),
-                          formatting, String(c.faint))
+        meet.markMentions(field.textDocument, mentionables().map(p => "@" + p.name), String(c.tintText), String(c.tint))
     }
     Connections { target: meet; function onRoomChanged() { composer.markMentions() } }
     Connections { target: theme; function onChanged() { composer.markMentions() } }
@@ -377,7 +329,6 @@ Rectangle {
                     anchors.margins: 2
                     TextArea {
                         id: field
-                        objectName: "composerField"
                         placeholderText: meet.room.name ? app.t.write_to.replace("%1", meet.room.name) : app.t.write
                         placeholderTextColor: composer.c.faint
                         wrapMode: TextArea.Wrap
@@ -404,10 +355,6 @@ Rectangle {
                             }
                             if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_B) { composer.wrap("**"); event.accepted = true; return }
                             if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_I) { composer.wrap("_"); event.accepted = true; return }
-                            if (composer.formatting && (event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier)) {
-                                if (event.key === Qt.Key_X) { composer.wrap("~~"); event.accepted = true; return }
-                                if (event.key === Qt.Key_C) { composer.code(); event.accepted = true; return }
-                            }
                             if (mentions.opened && (event.key === Qt.Key_Down || event.key === Qt.Key_Up)) {
                                 mentions.move(event.key === Qt.Key_Down ? 1 : -1); event.accepted = true; return
                             }
@@ -516,45 +463,6 @@ Rectangle {
     }
 
     PollDialog { id: pollDialog }
-
-    // the formatting of the text selected, above it (a group only): it never takes the focus from the field
-    Rectangle {
-        id: formatBar
-        objectName: "formatBar"
-        readonly property rect at: { field.text; field.width; return field.positionToRectangle(field.selectionStart) }
-        visible: composer.formatting && field.activeFocus && field.selectionStart !== field.selectionEnd && !mentions.opened
-        z: 10
-        width: formatRow.implicitWidth + 8
-        height: formatRow.implicitHeight + 8
-        radius: 10
-        color: composer.c.card
-        border.width: 1; border.color: composer.c.line
-        x: { const p = field.mapToItem(composer, at.x, 0); return Math.max(8, Math.min(p.x - width / 2, composer.width - width - 8)) }
-        y: field.mapToItem(composer, 0, at.y).y - height - 6
-        Row {
-            id: formatRow
-            anchors.centerIn: parent
-            spacing: 2
-            Repeater {
-                model: [
-                    { icon: "bold", tip: app.t.fmt_bold, run: () => composer.wrap("**") },
-                    { icon: "italic", tip: app.t.fmt_italic, run: () => composer.wrap("_") },
-                    { icon: "strike", tip: app.t.fmt_strike, run: () => composer.wrap("~~") },
-                    { icon: "code", tip: app.t.fmt_code, run: () => composer.code() },
-                    { icon: "link", tip: app.t.fmt_link, run: () => composer.link() },
-                    { icon: "quote", tip: app.t.fmt_quote, run: () => composer.prefixLines("> ") },
-                    { icon: "list", tip: app.t.fmt_list, run: () => composer.prefixLines("- ") }
-                ]
-                delegate: OButton {
-                    required property var modelData
-                    kind: "quiet"; iconName: modelData.icon; tip: modelData.tip
-                    height_: 30; iconSize: 16
-                    focusPolicy: Qt.NoFocus
-                    onClicked: modelData.run()
-                }
-            }
-        }
-    }
 
     GifPicker {
         id: gifs
