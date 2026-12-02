@@ -131,6 +131,10 @@ def self_test(engine, suite, report):
     results["chromium"] = view is not None and view.property("loadProgress") == 100
     results["keychain"] = system._keyring() is not None or not (system.WINDOWS or system.MACOS)
     results["fonts"] = any(system.fonts_dir().glob("*.ttf"))
+    # the computer's idle time (Meet stays in the open conversation while someone is there, like Slack)
+    idle = system.idle_seconds()
+    results["idle time " + ("unknown" if idle is None else f"{idle:.0f} s")] = (
+        idle is not None and idle >= 0 or not (system.WINDOWS or system.MACOS))
     # the global shortcut of Ornis (Alt+Space), on Windows and macOS: said, never blocking (a CI runner may refuse it)
     results["shortcut " + (HOTKEY[0] or "none (not registered)")] = True
     lines = [("ok   " if ok else "FAIL ") + name for name, ok in results.items()]
@@ -270,6 +274,7 @@ def main():
     def front(*_):
         # the module someone looks at: Plume in front and that module shown (Meet marks read only then)
         shown = app.applicationState() == Qt.ApplicationState.ApplicationActive
+        suite.shown(plume.module)
         suite.focus(plume.module if shown else "")
     app.applicationStateChanged.connect(front)
     plume.changed.connect(front)

@@ -58,6 +58,7 @@ class Suite(QObject):
         self._engine = None
         self._bundles = {}
         self._front = ""                  # the module in front ("" : Plume behind), see focus
+        self._shown = ""                  # the module shown in the window, in front or not (see shown)
         self._servers = {}
         self._views = {}
         self._elsewhere = set()          # running in their own window: the module offers to bring it up
@@ -173,6 +174,7 @@ class Suite(QObject):
         if kind == "tasks":
             built.context["tasks"].set_interval(5)
         elif kind == "meet":
+            built.context["meet"].module_shown = lambda: self._shown == "meet"
             built.context["meet"].set_active(self._front == "meet")
             self._watch_call(built)
         elif kind == "ornis":
@@ -291,6 +293,16 @@ class Suite(QObject):
             return
         current = built.context["chat"].current
         self.handle("ornis", [f"--session={current}"] if current else ["--new"])
+
+    def shown(self, kind):
+        """The module shown in the window, even behind another app (a second screen): Meet stays in the
+        conversation it shows while someone is at the computer, so their phone stays quiet (like Slack)."""
+        if kind == self._shown:
+            return
+        self._shown = kind
+        built = self._bundles.get("meet")
+        if built is not None:
+            built.context["meet"]._update_presence()
 
     def focus(self, kind):
         """The module in front, "" while Plume is behind or minimised. Meet reads a conversation only when

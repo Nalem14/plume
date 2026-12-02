@@ -21,8 +21,9 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject, Property, Qt, QTimer, QUrl,
-                            Signal, Slot)
+from PySide6.QtCore import (QAbstractListModel, QByteArray, QCoreApplication, QEvent, QModelIndex, QObject, Property,
+                            Qt, QTimer, QUrl, Signal, Slot)
+from PySide6.QtGui import QGuiApplication, QWindow
 
 import cloud
 import system
@@ -183,6 +184,25 @@ class MessageModel(QAbstractListModel):
         return int(self.rows[i].get("id") or 0) if 0 <= i < len(self.rows) else 0
 
 
+IDLE = 120                    # no key, click or mouse move on this computer for that long: away from it
+
+_INPUT = {QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.Wheel,
+          QEvent.Type.TouchBegin, QEvent.Type.TabletPress}
+
+
+class _InputWatch(QObject):
+    """Every key, click or move in one of our windows: the person is at this computer (seen, not consumed)."""
+
+    def __init__(self, on_input, parent=None):
+        super().__init__(parent)
+        self._on_input = on_input
+
+    def eventFilter(self, obj, event):
+        if event.type() in _INPUT:
+            self._on_input()
+        return False
+
+
 class Library(QObject):
     changed = Signal()                # rooms, counts
     roomChanged = Signal()            # the open conversation (details, participants)
@@ -286,6 +306,21 @@ class Library(QObject):
         self._sending = set()             # conversations with a message on its way (one at a time: in order, never twice)
         # the signaling server: rings at once, who is writing (presence.py)
         self.presence = Presence(self)
+        # Like Slack: the phone is notified only once this computer is left. Talk notifies no one who is in the
+        # conversation; we are in the one open while someone is at the computer (a key, a click or a move in
+        # any app within IDLE, the screen not locked: system.idle_seconds) and Meet is shown in a window that is
+        # not minimised, even behind another app (a second screen). Where the system does not tell, the old
+        # rule with our own windows: in front, and an input in them within IDLE.
+        self.module_shown = lambda: True   # Plume: Meet is the module shown (suite.py)
+        self._input = time.monotonic()
+        self._here = False                 # in the open conversation for Talk
+        self._at_computer = True           # someone at this computer (our status: online / away)
+        self._watch = _InputWatch(self._touched, self)
+        QCoreApplication.instance().installEventFilter(self._watch)
+        self._idle_timer = QTimer(self)
+        self._idle_timer.setInterval(5000)
+        self._idle_timer.timeout.connect(self._update_presence)
+        self._idle_timer.start()
         self.presence.roomsChanged.connect(self._pushed)
         self.presence.typingChanged.connect(self.typingChanged)
         app.accountChanged.connect(self._account_changed)
@@ -352,17 +387,51 @@ class Library(QObject):
         """The window is in front (15 s between two reads of the list) or not (20 s: a call must ring soon)."""
         was = self._active
         self._active = active
+        if active:
+            self._input = time.monotonic()
         if active or was:
             self._last_front = time.time()
         self._timer.start(15000 if active else 20000)
         if active and self._beaten != "online":
             self._beat()
-        self.presence.follow(self._current if active else "")
+        self._update_presence()
         if active:
             if time.time() - self._last_refresh > 10:
                 self.refresh()
             if self._current:
                 self._mark_read(self._current)
+
+    def _touched(self):
+        self._input = time.monotonic()
+        if not self._here or not self._at_computer:
+            self._update_presence()
+
+    def _window_shown(self):
+        hidden = (QWindow.Visibility.Hidden, QWindow.Visibility.Minimized)
+        return any(w.isVisible() and w.visibility() not in hidden and w.flags() & Qt.WindowType.Popup != Qt.WindowType.Popup
+                   for w in QGuiApplication.topLevelWindows())
+
+    def _update_presence(self):
+        idle = system.idle_seconds()
+        known = idle is not None
+        if not known:                      # not told: our own windows, in front
+            idle = time.monotonic() - self._input if self._active else IDLE
+            at_computer = self._active and idle < IDLE
+            shown = self._active
+        else:
+            at_computer = idle < IDLE
+            shown = self._window_shown()
+        here = at_computer and shown and bool(self.module_shown())
+        if here != self._here:
+            self._here = here
+            self.presence.follow(self._current if here else "")
+        if at_computer != self._at_computer:
+            self._at_computer = at_computer
+            if at_computer:
+                self._last_front = time.time()
+            elif known or self._active:
+                self._last_front = time.time() - 300   # idle: « away » at once, not 5 minutes later
+            self._beat()
 
     def _beat(self):
         """Our heartbeat: « online » if a window was in front in the last 5 minutes, else « away ». The cloud
@@ -370,7 +439,7 @@ class Library(QObject):
         talk = self._talk
         if talk is None:
             return
-        status = "online" if self._active or time.time() - self._last_front < 300 else "away"
+        status = "online" if self._at_computer or time.time() - self._last_front < 300 else "away"
         self._beaten = status
         self._bg(lambda: (talk.heartbeat(status), talk.my_status())[1], self._read_my_status)
 
@@ -877,7 +946,7 @@ class Library(QObject):
         self._gen += 1
         gen = self._gen
         self._current = token
-        if self._active:
+        if self._here:
             self.presence.follow(token)
         self._room = next((r for r in self._rooms if r["token"] == token), None) or (self._store.room(token) or {"token": token})
         self._missed = {"from": int(self._room.get("lastReadMessage") or 0), "count": int(self._room.get("unreadMessages") or 0)}

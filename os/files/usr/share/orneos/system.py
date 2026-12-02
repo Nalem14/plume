@@ -137,6 +137,69 @@ def reveal(path: str) -> None:
     open_url(str(target.parent))
 
 
+_IDLE_SOURCE = [None]       # the way that answered last on Linux ("kde", "gnome") or "none": not asked again
+
+
+def idle_seconds():
+    """Seconds since the last key, click or move on this computer, in any app (a locked screen: a long time);
+    None when the system does not tell (another session, no D-Bus). Like Slack: someone at the computer reads
+    there, the phone stays quiet."""
+    try:
+        if WINDOWS:
+            import ctypes  # noqa: PLC0415
+            from ctypes import wintypes  # noqa: PLC0415
+
+            class LastInput(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+            info = LastInput()
+            info.cbSize = ctypes.sizeof(info)
+            if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+                return None
+            # both on the 32-bit tick counter: the difference survives its wrap (49 days)
+            return ((ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
+        if MACOS:
+            import ctypes  # noqa: PLC0415
+            quartz = ctypes.cdll.LoadLibrary(
+                "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+            since = quartz.CGEventSourceSecondsSinceLastEventType
+            since.restype = ctypes.c_double
+            since.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+            return float(since(0, 0xFFFFFFFF))   # combined session state, any input event
+        if _IDLE_SOURCE[0] == "none":
+            return None
+        from PySide6.QtDBus import QDBusConnection, QDBusMessage  # noqa: PLC0415
+        bus = QDBusConnection.sessionBus()
+        if not bus.isConnected():
+            _IDLE_SOURCE[0] = "none"
+            return None
+
+        def ask(service, path, iface, method):
+            reply = bus.call(QDBusMessage.createMethodCall(service, path, iface, method), timeout=500)
+            if reply.type() != QDBusMessage.MessageType.ReplyMessage or not reply.arguments():
+                return None
+            return reply.arguments()[0]
+        if _IDLE_SOURCE[0] in (None, "kde"):
+            # KDE (Orneos OS): the screen locker answers both, the idle time in milliseconds
+            locked = ask("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver",
+                         "org.freedesktop.ScreenSaver", "GetActive")
+            ms = ask("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver",
+                     "org.freedesktop.ScreenSaver", "GetSessionIdleTime")
+            if isinstance(ms, int):
+                _IDLE_SOURCE[0] = "kde"
+                return 86400.0 if locked is True else ms / 1000.0
+        if _IDLE_SOURCE[0] in (None, "gnome"):
+            ms = ask("org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core",
+                     "org.gnome.Mutter.IdleMonitor", "GetIdletime")
+            if isinstance(ms, int):
+                _IDLE_SOURCE[0] = "gnome"
+                return ms / 1000.0
+        if _IDLE_SOURCE[0] is None:
+            _IDLE_SOURCE[0] = "none"
+    except Exception:  # noqa: BLE001 - not told: the app's own windows decide
+        pass
+    return None
+
+
 def native_dialogs() -> None:
     """The system's own file picker for « Joindre », « Enregistrer sous », « Importer »… Before the QGuiApplication.
     Windows and macOS always have it. On Linux, Qt finds it through its theme plugin for the desktop (KDE's, GTK's),
