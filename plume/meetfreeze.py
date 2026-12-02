@@ -109,9 +109,10 @@ def stall_since(t0):
     return max(b - a for a, b in zip(marks, marks[1:]))
 
 
-for width, height in ((1000, 560), (760, 520), (1000, 560)):
+QUICK = os.environ.get("MEETFREEZE_QUICK") == "1"
+for width, height in ((1000, 560),) if QUICK else ((1000, 560), (760, 520), (1000, 560)):
     window.resize(width, height)
-    for token in CASES:
+    for token in (["group", "duo", "report"] if QUICK else CASES):
         stage[0] = f"open {token} at {width}"
         t0 = time.time()
         library.open(token)

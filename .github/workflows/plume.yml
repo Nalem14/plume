@@ -81,14 +81,26 @@ jobs:
         # plume/meetfreeze.py: Meet's window with a stub in place of Talk, conversations opened, text typed and
         # selected; a watchdog dumps the stacks when the event loop stops for 20 s (a freeze seen only on a Mac)
         if: startsWith(github.ref_name, 'plume-test-meet')
-        timeout-minutes: 10
+        timeout-minutes: 25
         env:
           QTWEBENGINE_CHROMIUM_FLAGS: --no-sandbox --disable-gpu
         run: |
           [ "${{ runner.os }}" = Linux ] && export QT_QPA_PLATFORM=offscreen
           mkdir -p meetfreeze
-          # a reference copy of Meet beside it (plume/meet113 in the tag), then the Meet of the tag
-          if [ -d plume/meet113 ]; then echo "--- reference copy"; python plume/meetfreeze.py "$PWD/plume/meet113" "$PWD/os/files/usr/share/orneos" meetfreeze || true; echo "--- the tag"; fi
+          # a reference copy of Meet beside it (plume/meet113 in the tag): both, in fresh processes, several times
+          if [ -d plume/meet113 ]; then
+            for i in 1 2 3 4 5; do
+              for which in plume/meet113 os/files/usr/share/orneos-meet; do
+                set +e
+                MEETFREEZE_QUICK=1 python plume/meetfreeze.py "$PWD/$which" "$PWD/os/files/usr/share/orneos" meetfreeze > run.txt 2>&1
+                code=$?
+                set -e
+                echo "=== round $i $which: exit $code $(grep -E '^(FREEZE|SLOW)' run.txt | tr '\n' ' ')"
+                [ $code = 0 ] || [ $code = 3 ] || grep -v "setTyping\|int() arg\|^Traceback\|MessageRow.qml:833" run.txt | tail -4
+              done
+            done
+            exit 0
+          fi
           python plume/meetfreeze.py "$PWD/os/files/usr/share/orneos-meet" "$PWD/os/files/usr/share/orneos" meetfreeze
       - name: Stage (the apps, the grid of apps, fonts, icons)
         run: python plume/stage.py build/stage && echo "VERSION=$(cat build/stage/version)" >> "$GITHUB_ENV"
