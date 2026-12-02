@@ -150,6 +150,8 @@ Rectangle {
             allFiles = false
             head.contentY = 0
             ornisPanel.reset()
+            if (shownId && Qt.styleHints.reduceMotion !== true)
+                arrival.restart()
         }
         if (m.mid)
             shownMid = m.mid
@@ -181,12 +183,37 @@ Rectangle {
             reader.replyRequested(a.action, a.id)
     }
 
-    Text {
+    // nothing opened: an envelope tile, the invitation and how to move with the keyboard
+    Column {
         anchors.centerIn: parent
         visible: !reader.m.messageId
-        text: plume.t.pick_message
-        font.family: "Schibsted Grotesk"; font.pixelSize: 16
-        color: reader.c.muted
+        spacing: 0
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 72; height: 72; radius: 20
+            color: reader.c.card
+            border.width: 1; border.color: reader.c.line
+            Rectangle {
+                anchors.centerIn: parent
+                width: 48; height: 48; radius: 14
+                color: reader.c.tint
+                Icon { anchors.centerIn: parent; name: "mail"; size: 24; color: reader.c.tintText }
+            }
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            topPadding: 18
+            text: plume.t.pick_message
+            font.family: "Schibsted Grotesk"; font.pixelSize: 18; font.weight: Font.DemiBold
+            color: reader.c.text
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            topPadding: 6
+            text: plume.t.pick_message_hint
+            font.family: "Schibsted Grotesk"; font.pixelSize: 13
+            color: reader.c.muted
+        }
     }
 
     ColumnLayout {
@@ -328,6 +355,13 @@ Rectangle {
         ColumnLayout {
             id: heading
             x: head.side; y: 20
+            // another message comes up a little as it appears (not when the same one changes)
+            transform: Translate { id: lift }
+            ParallelAnimation {
+                id: arrival
+                NumberAnimation { target: heading; property: "opacity"; from: 0; to: 1; duration: 200; easing.type: Easing.OutQuad }
+                NumberAnimation { target: lift; property: "y"; from: 8; to: 0; duration: 260; easing.type: Easing.OutCubic }
+            }
             width: head.width - 2 * head.side
             spacing: 14
             Selectable {
@@ -392,7 +426,7 @@ Rectangle {
                 Avatar {
                     Layout.alignment: Qt.AlignTop
                     initials: ((reader.m.from || {}).name || (reader.m.from || {}).email || "?").split(/[\s@.]+/).filter(x => x).slice(0, 2).map(x => x[0].toUpperCase()).join("")
-                    tint: 1
+                    tint: reader.m.tint || 0
                     size: 40
                 }
                 // who wrote it, to whom (To, Cc, and Bcc in my own copies) and where answers go when it is not the sender

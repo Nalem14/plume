@@ -36,6 +36,10 @@ LOCK = threading.RLock()
 
 _depth = 0
 
+
+class ExchangeLimit(ValueError):
+    """Too many hops between bots without the person: the bot asks them in its own chat (their answer resets it)."""
+
 @contextlib.contextmanager
 def _locked():
     """Serialize app, HTTP MCP and fallback CLI read/modify/write transactions."""
@@ -1259,7 +1263,7 @@ def append_exchange(sender: str, target: str, message: str, *, kind: str = "mess
         raise ValueError("message is empty")
     depth = int((get(sender) or {}).get("peer_depth") or 0) + 1
     if depth > 3:
-        raise ValueError("Automatic exchange limit reached; wait for a human message")
+        raise ExchangeLimit("Automatic exchange limit reached; wait for a human message")
     row = {
         "burst": max(float((get(sender) or {}).get("human_turn") or 0),
                      float((get(target) or {}).get("human_turn") or 0)),

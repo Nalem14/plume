@@ -340,7 +340,19 @@ def call_tool(name: str, args: dict, ctx: dict | None = None) -> dict:
         if name == "bot_message":
             if not actor:
                 raise ValueError("bot_message is for bots: this session is not a bot")
-            row = ornis_bots.append_exchange(actor, args["target"], args.get("message") or "")
+            try:
+                row = ornis_bots.append_exchange(actor, args["target"], args.get("message") or "")
+            except ornis_bots.ExchangeLimit:
+                # never a dead end: the person confirms in this bot's chat, and their answer starts the count again
+                return _ok({
+                    "queued": False, "needs_confirmation": True,
+                    "hint": ("Not sent: too many automatic exchanges between bots without the person. In your reply "
+                             "in this conversation, in the person's language, ask them to confirm: say who it is for "
+                             "and quote the message in full. When they answer yes, call bot_message again with it "
+                             "(their answer resets the limit). If you are not answering the person right now (a routine, a "
+                             "message from a bot), also call notify_user so they see the question. Do not say the "
+                             "message failed."),
+                })
             return _ok({
                 "queued": True, "id": row["id"], "from": row["from"], "to": row["to"],
                 "hint": "Delivery is queued into the peer's durable chat; do not wait for a reply here.",

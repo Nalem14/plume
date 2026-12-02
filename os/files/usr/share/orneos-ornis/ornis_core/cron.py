@@ -798,6 +798,9 @@ class Cron(QObject):
                 profile = ornis_bots.get(bot) or {}
                 folder = Path(ornis_bots.working_folder(bot))
                 session_id = str(profile.get("session") or "")
+                # a routine starts a new chain, as a message from the person does: the hops of the last exchange
+                # between bots stayed counted, and its bot_message was refused (« limite d'échanges automatiques »)
+                ornis_bots.update(bot, {"peer_depth": 0, "group_depth": 0})
             except Exception:  # noqa: BLE001
                 pass
         day = datetime.now().strftime("%d %b").lstrip("0")

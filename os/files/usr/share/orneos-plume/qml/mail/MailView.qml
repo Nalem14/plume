@@ -624,6 +624,9 @@ Rectangle {
                             text: (parent.shownFolder.unseen === 1 ? plume.t.unread_one + " · "
                                    : parent.shownFolder.unseen > 1 ? plume.t.unread.replace("%1", parent.shownFolder.unseen) + " · " : "")
                                   + plume.t.messages_count.replace("%1", parent.shownFolder.total || mail.count)
+                            // nothing counted yet while the first lines arrive (never « 0 messages » over the skeleton)
+                            opacity: mail.busy && mail.count === 0 && !parent.shownFolder.total ? 0 : 1
+                            Behavior on opacity { NumberAnimation { duration: 160 } }
                             elide: Text.ElideRight
                             font.family: "JetBrains Mono"; font.pixelSize: 12
                             color: view.c.muted
@@ -661,8 +664,23 @@ Rectangle {
                         tip: plume.t.refresh + "  (F5)"
                         onClicked: mail.refresh()
                     }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.margins: 12; Layout.leftMargin: 14; Layout.rightMargin: 14
+                    spacing: 8
+                    OTextField {
+                        id: filter
+                        Layout.fillWidth: true
+                        iconName: "search"
+                        placeholderText: plume.t.search_short
+                        onTextChanged: debounce.restart()
+                        onCleared: { debounce.stop(); mail.search("") }
+                        Keys.onDownPressed: { list.forceActiveFocus(); list.currentIndex = 0 }
+                        Timer { id: debounce; interval: 220; onTriggered: mail.search(filter.text) }
+                    }
                     Rectangle {
-                        implicitWidth: segs.implicitWidth + 4; implicitHeight: 30; radius: 7
+                        implicitWidth: segs.implicitWidth + 4; implicitHeight: 34; radius: 9
                         color: view.c.bg; border.width: 1; border.color: view.c.line
                         Row {
                             id: segs
@@ -673,10 +691,14 @@ Rectangle {
                                     id: seg
                                     required property var modelData
                                     readonly property bool active: mail.unreadOnly === modelData[0]
-                                    width: segLabel.implicitWidth + 20; height: 26
+                                    width: segLabel.implicitWidth + 20; height: 30
                                     hoverEnabled: true
                                     onClicked: mail.setUnreadOnly(modelData[0])
-                                    background: Rectangle { radius: 5; color: seg.active ? view.c.card : "transparent"; border.width: seg.active ? 1 : 0; border.color: view.c.line }
+                                    background: Rectangle {
+                                        radius: 7; color: seg.active ? view.c.card : seg.hovered ? view.c.hover : "transparent"
+                                        border.width: seg.active ? 1 : 0; border.color: view.c.line
+                                        Behavior on color { ColorAnimation { duration: 120 } }
+                                    }
                                     contentItem: Text {
                                         id: segLabel
                                         text: seg.modelData[1]
@@ -688,17 +710,6 @@ Rectangle {
                             }
                         }
                     }
-                }
-                OTextField {
-                    id: filter
-                    Layout.fillWidth: true
-                    Layout.margins: 12; Layout.leftMargin: 14; Layout.rightMargin: 14
-                    iconName: "search"
-                    placeholderText: plume.t.search_short
-                    onTextChanged: debounce.restart()
-                    onCleared: { debounce.stop(); mail.search("") }
-                    Keys.onDownPressed: { list.forceActiveFocus(); list.currentIndex = 0 }
-                    Timer { id: debounce; interval: 220; onTriggered: mail.search(filter.text) }
                 }
                 // while searching: here or everywhere; before typing, the filters the field understands
                 RowLayout {
@@ -781,21 +792,44 @@ Rectangle {
                             event.accepted = true
                         }
                     }
+                    // a day heading stays at the top while its lines scroll under it
                     section.property: "section"
-                    section.delegate: Item {
+                    section.labelPositioning: ViewSection.InlineLabels | ViewSection.CurrentLabelAtStart
+                    section.delegate: Rectangle {
                         required property string section
                         width: ListView.view.width; height: 32
+                        z: 3
+                        color: view.c.card
                         Text {
-                            x: 30; anchors.bottom: parent.bottom; anchors.bottomMargin: 6
-                            text: plume.t["head_" + parent.section] || ""
-                            font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.8
+                            x: 20; anchors.bottom: parent.bottom; anchors.bottomMargin: 7
+                            text: (plume.t["head_" + parent.section] || "").toUpperCase()
+                            font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.Bold; font.letterSpacing: 1.1
                             color: view.c.muted
                         }
+                    }
+                    // a line archived or deleted fades away and the others close up; a new folder fades in
+                    remove: Transition {
+                        enabled: list.motion
+                        NumberAnimation { property: "opacity"; to: 0; duration: 140; easing.type: Easing.OutQuad }
+                    }
+                    displaced: Transition {
+                        enabled: list.motion
+                        NumberAnimation { property: "y"; duration: 200; easing.type: Easing.OutCubic }
+                    }
+                    readonly property bool motion: Qt.styleHints.reduceMotion !== true
+                    readonly property string shown: mail.folderId + "/" + mail.unreadOnly
+                    onShownChanged: if (motion) arrival.restart()
+                    ParallelAnimation {
+                        id: arrival
+                        NumberAnimation { target: list; property: "opacity"; from: 0.35; to: 1; duration: 200; easing.type: Easing.OutQuad }
+                        NumberAnimation { target: list; property: "contentY"; from: list.originY + 10; to: list.originY; duration: 240; easing.type: Easing.OutCubic }
                     }
                     delegate: AbstractButton {
                         id: row
                         required property int messageId
                         required property string fromName
+                        required property string initials
+                        required property int tint
                         required property string subject
                         required property string preview
                         required property int date
@@ -812,11 +846,18 @@ Rectangle {
                         required property int index
                         readonly property bool active: view.currentId === messageId
                         readonly property bool chosen: view.selection.length > 0 && view.picked(messageId)
+                        readonly property bool picking: row.hovered || view.selection.length > 0
+                        // the colour of the line's card, also under the quick actions that cover its end
+                        readonly property color tone: row.active || row.chosen
+                                                      ? Qt.tint(view.c.card, Qt.alpha(view.c.famCommunicate, theme.dark ? 0.16 : 0.08))
+                                                      : row.hovered ? view.c.bg : view.c.card
                         width: ListView.view.width
-                        height: 82
+                        height: 84
                         hoverEnabled: true
                         Accessible.name: fromName + ", " + subject
                         onClicked: view.clickLine(messageId, index, plume.modifier())
+                        // a line taken back from the pool (removed with its fade) shows again
+                        ListView.onReused: opacity = 1
                         // dragged into a note or onto a task (Notes, Tâches): a link to the message (or to each
                         // line picked), with its subject; the data is ready from the moment the line is hovered
                         DragHandler { id: dragger; target: null }
@@ -837,24 +878,46 @@ Rectangle {
                                                         row, point.position.x, point.position.y)
                             }
                         }
-                        // the opened line: a light wash of the family colour and its band (picked lines: the wash only)
-                        background: Rectangle {
-                            color: row.active || row.chosen ? Qt.tint(view.c.card, Qt.alpha(view.c.famCommunicate, theme.dark ? 0.14 : 0.07))
-                                 : row.hovered ? view.c.bg : "transparent"
-                            Rectangle { anchors.bottom: parent.bottom; x: 30; width: parent.width - 30; height: 1; color: view.c.hairline }
-                            Band { visible: row.active; height: parent.height; color: view.c.famCommunicate }
+                        // each line is a card inside the column: the opened one washed with the family colour and
+                        // its band, picked ones washed only, the hovered one on the page tone
+                        background: Item {
+                            Rectangle {
+                                id: card
+                                anchors.fill: parent
+                                anchors.leftMargin: 6; anchors.rightMargin: 6; anchors.topMargin: 2; anchors.bottomMargin: 2
+                                radius: 10
+                                color: row.tone
+                                Behavior on color { enabled: list.motion; ColorAnimation { duration: 110 } }
+                                Rectangle {
+                                    visible: row.active
+                                    x: 0; y: 14; width: 3; height: parent.height - 28; radius: 1.5
+                                    color: view.c.famCommunicate
+                                }
+                            }
                         }
                         contentItem: Item {
+                            // not read yet: a dot before the sender's initials
                             Rectangle {
-                                visible: !row.seen && !pick.visible
-                                x: 12; y: 19; width: 8; height: 8; radius: 4
+                                visible: !row.seen
+                                x: 8; y: 30; width: 7; height: 7; radius: 3.5
                                 color: view.c.action
                             }
-                            // the round box to pick the line (on hover, or while lines are picked)
+                            // the sender's initials; on hover (or while lines are picked) the round box to pick it
+                            Avatar {
+                                x: 18; y: 16
+                                size: 36
+                                initials: row.initials
+                                tint: row.tint
+                                selected: row.active
+                                opacity: row.picking ? 0 : 1
+                                Behavior on opacity { enabled: list.motion; NumberAnimation { duration: 120 } }
+                            }
                             AbstractButton {
                                 id: pick
-                                visible: row.hovered || view.selection.length > 0
-                                x: 5; y: 12; width: 22; height: 22
+                                visible: opacity > 0
+                                opacity: row.picking ? 1 : 0
+                                Behavior on opacity { enabled: list.motion; NumberAnimation { duration: 120 } }
+                                x: 18; y: 16; width: 36; height: 36
                                 hoverEnabled: true
                                 Accessible.name: plume.t.select
                                 ToolTip.text: plume.t.select
@@ -862,18 +925,22 @@ Rectangle {
                                 ToolTip.delay: 500
                                 onClicked: view.clickLine(row.messageId, row.index, "ctrl")
                                 background: Rectangle {
-                                    anchors.centerIn: parent
-                                    width: 16; height: 16; radius: 8
-                                    color: row.chosen ? view.c.action : "transparent"
+                                    radius: 18
+                                    color: row.chosen ? view.c.action : pick.hovered ? view.c.hover : view.c.card
                                     border.width: row.chosen ? 0 : 1.5
-                                    border.color: pick.hovered ? view.c.action : (!row.seen ? view.c.action : view.c.muted)
-                                    Icon { anchors.centerIn: parent; visible: row.chosen; name: "check"; size: 12; color: view.c.actionText }
+                                    border.color: pick.hovered ? view.c.action : view.c.line
+                                    Icon {
+                                        anchors.centerIn: parent
+                                        visible: row.chosen || pick.hovered
+                                        name: "check"; size: 16
+                                        color: row.chosen ? view.c.actionText : view.c.action
+                                    }
                                 }
                             }
                             ColumnLayout {
-                                x: 30; y: 12
-                                width: parent.width - 30 - 16
-                                spacing: 2
+                                x: 66; y: 13
+                                width: parent.width - 66 - 18
+                                spacing: 3
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: 6
@@ -887,24 +954,48 @@ Rectangle {
                                     // the number of messages of the conversation
                                     Rectangle {
                                         visible: row.count > 1
-                                        implicitWidth: countLabel.implicitWidth + 10; implicitHeight: 18; radius: 9
-                                        color: row.active ? view.c.card : view.c.hover
+                                        implicitWidth: countLabel.implicitWidth + 12; implicitHeight: 18; radius: 9
+                                        color: row.seen ? (row.active ? view.c.card : view.c.hover) : view.c.tint
                                         Text {
                                             id: countLabel
                                             anchors.centerIn: parent
                                             text: row.count
-                                            font.family: "JetBrains Mono"; font.pixelSize: 11
-                                            color: view.c.muted
+                                            font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold
+                                            color: row.seen ? view.c.muted : view.c.tintText
                                         }
                                     }
                                     // the unified inbox says which mailbox a message came to
-                                    Text {
+                                    Rectangle {
                                         visible: row.boxLabel !== ""
-                                        Layout.maximumWidth: 110
-                                        text: row.boxLabel
+                                        Layout.maximumWidth: 120
+                                        implicitWidth: boxText.implicitWidth + 12; implicitHeight: 18; radius: 5
+                                        color: "transparent"
+                                        border.width: 1; border.color: view.c.line
+                                        Text {
+                                            id: boxText
+                                            anchors.centerIn: parent
+                                            width: Math.min(implicitWidth, parent.width - 12)
+                                            text: row.boxLabel
+                                            elide: Text.ElideRight
+                                            font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.Medium
+                                            color: view.c.muted
+                                        }
+                                    }
+                                    Text {
+                                        text: view.when(row.date)
+                                        font.family: "JetBrains Mono"; font.pixelSize: 12; font.weight: row.seen ? Font.Normal : Font.DemiBold
+                                        color: row.seen ? view.c.muted : view.c.action
+                                    }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: row.subject || plume.t.subject_empty
                                         elide: Text.ElideRight
-                                        font.family: "Schibsted Grotesk"; font.pixelSize: 12
-                                        color: view.c.muted
+                                        font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: row.seen ? Font.Normal : Font.DemiBold
+                                        color: view.c.text
                                     }
                                     Row {
                                         visible: row.tags && row.tags.length > 0
@@ -921,18 +1012,6 @@ Rectangle {
                                     Icon { visible: row.answered; name: "reply"; size: 14; color: view.c.muted }
                                     Icon { visible: row.attachments; name: "clip"; size: 14; color: view.c.muted }
                                     Icon { visible: row.flagged; name: "star"; size: 14; color: view.c.saffron }
-                                    Text {
-                                        text: view.when(row.date)
-                                        font.family: "JetBrains Mono"; font.pixelSize: 12
-                                        color: row.seen ? view.c.muted : view.c.text
-                                    }
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: row.subject || plume.t.subject_empty
-                                    elide: Text.ElideRight
-                                    font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: row.seen ? Font.Normal : Font.DemiBold
-                                    color: view.c.text
                                 }
                                 // sent with « Me rappeler sans réponse »: when, or since when no answer came
                                 RowLayout {
@@ -954,23 +1033,33 @@ Rectangle {
                                     text: row.preview
                                     elide: Text.ElideRight
                                     maximumLineCount: 1
-                                    font.family: "Schibsted Grotesk"; font.pixelSize: 14
+                                    font.family: "Schibsted Grotesk"; font.pixelSize: 13
                                     color: view.c.muted
                                 }
                             }
-                            // quick actions on hover (the opened line too), on a background that hides the preview
+                            // quick actions on hover, over the end of the subject and the preview, on the card's colour
                             Rectangle {
-                                visible: row.hovered
-                                anchors.right: parent.right; anchors.rightMargin: 8; anchors.bottom: parent.bottom; anchors.bottomMargin: 7
-                                width: quick.implicitWidth + 8; height: quick.implicitHeight + 6; radius: 8
-                                color: row.active ? Qt.tint(view.c.card, Qt.alpha(view.c.famCommunicate, theme.dark ? 0.14 : 0.07)) : view.c.bg
+                                visible: row.hovered && view.selection.length === 0
+                                anchors.right: parent.right; anchors.rightMargin: 14; anchors.bottom: parent.bottom; anchors.bottomMargin: 10
+                                width: quick.implicitWidth + 14; height: quick.implicitHeight + 6; radius: 8
+                                color: row.tone
+                                // a short fade on its left, so the text under it does not stop on a hard edge
+                                Rectangle {
+                                    anchors.right: parent.left; width: 18; height: parent.height
+                                    gradient: Gradient {
+                                        orientation: Gradient.Horizontal
+                                        GradientStop { position: 0; color: Qt.alpha(row.tone, 0) }
+                                        GradientStop { position: 1; color: row.tone }
+                                    }
+                                }
                                 Row {
                                     id: quick
                                     anchors.centerIn: parent
-                                    spacing: 4
-                                    OButton { kind: "secondary"; iconName: "archive"; iconSize: 15; height_: 26; implicitWidth: 28; tip: plume.t.archive; onClicked: view.act(row.messageId, "archive") }
-                                    OButton { kind: "secondary"; iconName: "trash"; iconSize: 15; height_: 26; implicitWidth: 28; danger: true; tip: plume.t.delete; onClicked: view.act(row.messageId, "trash") }
-                                    OButton { kind: "secondary"; iconName: "mail"; iconSize: 15; height_: 26; implicitWidth: 28; tip: row.seen ? plume.t.mark_unread : plume.t.mark_read; onClicked: mail.setSeen(row.messageId, !row.seen) }
+                                    spacing: 2
+                                    OButton { kind: "quiet"; iconName: "archive"; iconSize: 15; height_: 28; implicitWidth: 30; tip: plume.t.archive; onClicked: view.act(row.messageId, "archive") }
+                                    OButton { kind: "quiet"; iconName: "trash"; iconSize: 15; height_: 28; implicitWidth: 30; danger: true; tip: plume.t.delete; onClicked: view.act(row.messageId, "trash") }
+                                    OButton { kind: "quiet"; iconName: "mail"; iconSize: 15; height_: 28; implicitWidth: 30; tip: row.seen ? plume.t.mark_unread : plume.t.mark_read; onClicked: mail.setSeen(row.messageId, !row.seen) }
+                                    OButton { kind: "quiet"; iconName: "star"; iconSize: 15; height_: 28; implicitWidth: 30; tip: row.flagged ? plume.t.unstar : plume.t.star; onClicked: mail.setFlagged(row.messageId, !row.flagged) }
                                 }
                             }
                         }
@@ -986,13 +1075,34 @@ Rectangle {
                             onClicked: mail.loadMore()
                         }
                     }
-                    Skeleton { anchors.fill: parent; anchors.margins: 20; visible: list.count === 0 && mail.busy; tone: view.c.line; rows: 8; Accessible.name: plume.t.loading }
-                    Text {
+                    MailSkeleton {
+                        anchors.fill: parent
+                        visible: list.count === 0 && mail.busy
+                        Accessible.name: plume.t.loading
+                    }
+                    // nothing here: a quiet tile and one line (all read, nothing found, an empty folder)
+                    Column {
                         anchors.centerIn: parent
+                        width: Math.min(280, parent.width - 40)
                         visible: list.count === 0 && !mail.busy
-                        text: plume.t.empty_folder
-                        font.family: "Schibsted Grotesk"; font.pixelSize: 15
-                        color: view.c.muted
+                        spacing: 14
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 52; height: 52; radius: 14
+                            color: view.c.tint
+                            Icon {
+                                anchors.centerIn: parent; size: 24; color: view.c.tintText
+                                name: filter.text.trim() !== "" ? "search" : mail.unreadOnly ? "check" : "inbox"
+                            }
+                        }
+                        Text {
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            text: filter.text.trim() !== "" ? plume.t.search_none : mail.unreadOnly ? plume.t.empty_unread : plume.t.empty_folder
+                            font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.Medium
+                            color: view.c.muted
+                        }
                     }
                 }
             }

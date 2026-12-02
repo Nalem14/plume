@@ -1970,7 +1970,9 @@ class Mail(QObject):
         members = self._thread_members(row) if self._conversations() and row["role"] != "drafts" else []
         self._current = {"messageId": message_id, "loading": True, "subject": row["subject"],
                          "from": {"name": row["from_name"], "email": row["from_email"]}, "flagged": bool(row["flagged"]),
-                         "role": row["role"], "box": row["box"], "wasUnseen": not row["seen"], "count": len(members) or 1}
+                         "role": row["role"], "box": row["box"], "wasUnseen": not row["seen"], "count": len(members) or 1,
+                         # the tone of the sender's initials, the same as on its line of the list
+                         "tint": zlib.crc32((row["from_email"] or row["from_name"] or "").encode()) % 4}
         self._current_thread = None
         self.currentChanged.emit()
         unread = {m["id"] for m in members if not m["seen"]}
