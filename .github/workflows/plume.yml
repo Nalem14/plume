@@ -87,6 +87,8 @@ jobs:
         run: |
           [ "${{ runner.os }}" = Linux ] && export QT_QPA_PLATFORM=offscreen
           mkdir -p meetfreeze
+          # a reference copy of Meet beside it (plume/meet113 in the tag), then the Meet of the tag
+          if [ -d plume/meet113 ]; then echo "--- reference copy"; python plume/meetfreeze.py "$PWD/plume/meet113" "$PWD/os/files/usr/share/orneos" meetfreeze || true; echo "--- the tag"; fi
           python plume/meetfreeze.py "$PWD/os/files/usr/share/orneos-meet" "$PWD/os/files/usr/share/orneos" meetfreeze
       - name: Stage (the apps, the grid of apps, fonts, icons)
         run: python plume/stage.py build/stage && echo "VERSION=$(cat build/stage/version)" >> "$GITHUB_ENV"

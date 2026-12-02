@@ -70,6 +70,7 @@ app._account = ("https://cloud.invalid", "me", "")
 library._talk = StubTalk()
 library._store = None
 CASES = {
+    "group": None, "duo": None,
     "plain": "Bonjour, un message tout simple.\nSur deux lignes avec **gras** et `code`.",
     "lists": "Points :\n- un\n  - deux\n    - [x] trois\n- quatre\n1. un\n2. deux\n\n3. trois",
     "heads": "# Grand\n## Moyen\n### Petit\n---\n> citation\ntexte",
@@ -77,12 +78,15 @@ CASES = {
     "wide": "| Service | État |\n|---|---|\n| Client — support | livré (09:17) |\n| Projet — `suivi.csv` | **figé depuis le 20/11, et une cellule assez longue pour devoir passer à la ligne dans une fenêtre étroite** |",
     "report": REPORT,
 }
-rooms = [{"token": k, "type": 2, "name": k, "displayName": k, "canPost": True, "participantType": 1, "permissions": 254}
-         for k in CASES] + [{"token": "duo", "type": 1, "name": "johnny", "displayName": "Johnny", "canPost": True,
-                             "participantType": 1, "permissions": 254}]
+rooms = [{"token": k, "type": 1 if k == "duo" else 2, "name": k, "displayName": k, "canPost": True, "participantType": 1, "permissions": 254}
+         for k in CASES]
 library._rooms = rooms
 messages = {k: [msg(i + 1, "orla", v)] for i, (k, v) in enumerate(CASES.items())}
-messages["duo"] = [msg(50, "johnny", "https://www.prepmymeal.fr/produits/plats_cuisines?x=1"), msg(51, "me", "ok _top_ ~~non~~ `code`")]
+messages["group"] = [msg(11, "orla", REPORT), msg(12, "me", "Merci **Orla**, et le tableau ?\n- un\n  - deux\n1. trois"),
+                     msg(13, "johnny", "Hello {mention-user1} https://www.prepmymeal.fr/produit_test",
+                         {"mention-user1": {"type": "user", "id": "me", "name": "Me"}})]
+messages["duo"] = [msg(14, "johnny", "https://www.prepmymeal.fr/produits/plats_cuisines?x=1"), msg(15, "me", "ok _top_ ~~non~~ `code`"),
+                   msg(16, "johnny", "---\n> cité\n### titre")]
 engine = QQmlApplicationEngine()
 warnings = []
 engine.warnings.connect(lambda ws: warnings.extend(w.toString() for w in ws))
@@ -105,9 +109,9 @@ def stall_since(t0):
     return max(b - a for a, b in zip(marks, marks[1:]))
 
 
-for width, height in ((1000, 560), (760, 520)):
+for width, height in ((1000, 560), (760, 520), (1000, 560)):
     window.resize(width, height)
-    for token in ["plain", "duo"] + [k for k in CASES if k != "plain"]:
+    for token in CASES:
         stage[0] = f"open {token} at {width}"
         t0 = time.time()
         library.open(token)
