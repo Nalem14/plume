@@ -29,6 +29,10 @@ def q(ns, tag):
 
 
 class Client:
+    # Collections that refused sync-collection (subscriptions, Deck boards, recent contacts):
+    # asked once per run, then the caller compares etags without logging an error on the server each time
+    _no_sync = set()
+
     def __init__(self, root, user, password, timeout=30):
         """root: the DAV root, https://app.orneos.eu/remote.php/dav/ on the cloud."""
         self.root = root if root.endswith("/") else root + "/"
@@ -200,11 +204,15 @@ class Client:
         """RFC 6578 sync-collection. (new token, {href: etag} changed, [deleted hrefs]).
         Raises DavError(409/403) when the token is no longer valid: start again with token ""."""
         changed, deleted = {}, []
+        if self.path(href) in Client._no_sync:
+            raise DavError(403, "sync-collection")
         while True:
             body = (f'<d:sync-collection {XMLNS}><d:sync-token>{escape(token or "")}</d:sync-token>'
                     '<d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>')
             status, doc = self._xml("REPORT", href, body)
             if doc is None:
+                if status in (403, 501) and not token:
+                    Client._no_sync.add(self.path(href))
                 raise DavError(status, "sync-collection")
             truncated = False
             for resp in doc.findall(q(D, "response")):

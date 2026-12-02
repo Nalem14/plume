@@ -137,5 +137,7 @@ var paths = {
     "grid": "M3 4h8v7H3z M13 4h8v7h-8z M3 13h8v7H3z M13 13h8v7h-8z",
     "speaker": "M3 4h18v11H3z M3 18h5 M10 18h4 M16 18h5",
     "volume": "M4 9.5h3.5L12 5.5v13l-4.5-4H4z M15.5 9a4 4 0 0 1 0 6 M18 6.5a7.5 7.5 0 0 1 0 11",
-    "stop": "M7 7h10v10H7z"
+    "stop": "M7 7h10v10H7z",
+    "volumeOff": "M4 9.5h3.5L12 5.5v13l-4.5-4H4z M16 9.5l5 5 M21 9.5l-5 5",
+    "pauseBars": "M6 5h4.5v14H6z M13.5 5H18v14h-4.5z"
 };

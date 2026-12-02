@@ -16,6 +16,8 @@ microphone button is not shown: nothing else changes.
 import array
 import json
 import math
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -31,12 +33,43 @@ BARS = 36
 SPEEDS = (1.0, 1.5, 2.0)
 
 
+def _all_dark(image):
+    """A grab the system refused comes back black (macOS without the permission, Wayland): no picture then."""
+    if image.isNull():
+        return True
+    w, h = image.width(), image.height()
+    for x, y in ((w // 4, h // 4), (w // 2, h // 2), (3 * w // 4, h // 4), (w // 4, 3 * h // 4), (3 * w // 4, 3 * h // 4), (w // 2, h // 8)):
+        c = image.pixelColor(x, y)
+        if c.red() + c.green() + c.blue() > 24:
+            return False
+    return True
+
+
+def system_screen_access(request=False):
+    """macOS asks for « Enregistrement de l'écran » apart from the camera: without it, a capture shows nothing (or
+    only the wallpaper) and Chromium lists no screen. CoreGraphics says whether it is granted, and asks once."""
+    if sys.platform != "darwin":
+        return True
+    try:
+        import ctypes  # noqa: PLC0415
+        cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+        if cg.CGPreflightScreenCaptureAccess():
+            return True
+        if request:
+            cg.CGRequestScreenCaptureAccess.restype = ctypes.c_bool
+            return bool(cg.CGRequestScreenCaptureAccess())
+        return False
+    except Exception:  # noqa: BLE001 - an older macOS (before 10.15): nothing to ask
+        return True
+
+
 class Voice(QObject):
     changed = Signal()
     tick = Signal()
     recorded = Signal(str)          # the file of a finished recording, to send
     recordedVideo = Signal(str)     # async video capsule file, to attach
-    videoReady = Signal(str, str)   # file_id, local file:// URL for inline playback
+    videoPrepared = Signal(str, str, str, "QVariantMap")   # key, file:// of the video ("" = failed), of its poster, {w, h, ms}
     failed = Signal(str)
     _fetched = Signal(str, str)     # key, local path ("" = failed)
     _videoFetched = Signal(str, str)
@@ -70,6 +103,9 @@ class Voice(QObject):
         self._text_busy = set()
         self._text_error = {}
         self._videoFetched.connect(self._on_video_fetched, Qt.ConnectionType.QueuedConnection)
+        self._video_fetching = set()
+        self._poster_wanted = []         # [(key, path)] posters still to take, one at a time
+        self._poster_busy = ""
         self._recording = False
         self._recording_video = False
         self._pending_video = None
@@ -782,13 +818,19 @@ class Voice(QObject):
                 return
         start_cam()
 
-    @Slot()
-    def recordScreen(self):
+    @Slot(int)
+    def recordScreen(self, index=-1):
+        """Record the screen chosen (ScreenPicker: always asked and confirmed); -1 = the main one."""
         from PySide6.QtGui import QGuiApplication
         from PySide6.QtMultimedia import QScreenCapture
-        screen = QGuiApplication.primaryScreen()
+        screens = QGuiApplication.screens()
+        screen = screens[index] if 0 <= index < len(screens) else QGuiApplication.primaryScreen()
         if not hasattr(QScreenCapture, "setScreen") or screen is None:
             return
+        if not system_screen_access(request=True):
+            self.failed.emit(self.library.app.t["screen_denied"])
+            return
+
         def setup(session):
             self._screen = QScreenCapture(self)
             self._screen.setScreen(screen)
@@ -815,30 +857,154 @@ class Voice(QObject):
         else:
             self._finish_video()
 
-    @Slot(str, str, str)
-    def fetchVideo(self, file_id, remote_path, name):
-        """Download a shared video file to cache for inline playback, emitting videoReady(file_id, file://)."""
-        if not file_id or not remote_path:
-            self.videoReady.emit(str(file_id or ""), "")
+    # ---- videos of the conversation: fetched once (cache), a poster frame and the size read here ------------
+    # The cloud makes no preview of a video (no ffmpeg there): the first real frame is taken here, by a silent
+    # QMediaPlayer into a QVideoSink, saved beside the file (vid-<id>.jpg + .json {w, h, ms}). A card asks as soon as
+    # it is shown (prepareVideo): the poster comes in a moment, and a click plays at once.
+    @Slot(str, str, str, str, str)
+    def prepareVideo(self, key, file_id, remote_path, name, local):
+        """videoPrepared(key, url, poster, info) once the video is here, with its poster; url "" = failed."""
+        if not key:
+            return
+        if local:
+            path = Path(QUrl(local).toLocalFile() if local.startswith("file:") else local)
+            self._video_here(key, path)
             return
         ext = Path(name or "video.mp4").suffix or ".mp4"
-        local = DIR / f"vid-{file_id}{ext}"
-        if local.is_file() and local.stat().st_size > 0:
-            self.videoReady.emit(str(file_id), QUrl.fromLocalFile(str(local)).toString())
+        path = DIR / f"vid-{file_id}{ext}"
+        if path.is_file() and path.stat().st_size > 0:
+            self._video_here(key, path)
             return
         talk = self.library.talk()
-        if talk is None:
-            self.videoReady.emit(str(file_id), "")
+        if talk is None or not file_id or not remote_path:
+            self.videoPrepared.emit(key, "", "", {})
             return
+        if key in self._video_fetching:
+            return
+        self._video_fetching.add(key)
+
         def work():
             url = f"/remote.php/dav/files/{urllib.parse.quote(talk.user)}/{urllib.parse.quote(remote_path.lstrip('/'))}"
             status, data = cloud.dav(talk.server, talk.user, talk.password, url, "GET")
             if status != 200 or not data:
                 return ""
             DIR.mkdir(parents=True, exist_ok=True)
-            local.write_bytes(data)
-            return QUrl.fromLocalFile(str(local)).toString()
-        threading.Thread(target=lambda: self._videoFetched.emit(str(file_id), work()), daemon=True).start()
+            part = path.with_suffix(path.suffix + ".part")
+            part.write_bytes(data)
+            part.replace(path)
+            return str(path)
+        threading.Thread(target=lambda: self._videoFetched.emit(key, work()), daemon=True).start()
 
-    def _on_video_fetched(self, file_id, url):
-        self.videoReady.emit(file_id, url)
+    def _on_video_fetched(self, key, path):
+        self._video_fetching.discard(key)
+        if not path:
+            self.videoPrepared.emit(key, "", "", {})
+            return
+        self._video_here(key, Path(path))
+
+    def _video_here(self, key, path):
+        if not path.is_file():
+            self.videoPrepared.emit(key, "", "", {})
+            return
+        url = QUrl.fromLocalFile(str(path)).toString()
+        poster, meta = path.with_suffix(".jpg"), path.with_suffix(".json")
+        if poster.is_file() and meta.is_file():
+            try:
+                info = json.loads(meta.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                info = {}
+            self.videoPrepared.emit(key, url, QUrl.fromLocalFile(str(poster)).toString(), info)
+            return
+        self.videoPrepared.emit(key, url, "", {})        # playable now; the poster follows
+        if not self._available:
+            return
+        if (key, path) not in self._poster_wanted and self._poster_busy != key:
+            self._poster_wanted.append((key, path))
+        if not self._poster_busy:
+            self._poster_next()
+
+    def _poster_next(self):
+        if self._poster_busy or not self._poster_wanted:
+            return
+        key, path = self._poster_wanted.pop(0)
+        from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
+        self._poster_busy = key
+        player = QMediaPlayer(self)
+        sink = QVideoSink(self)
+        player.setVideoSink(sink)          # no audio output: silent
+        done = [False]
+
+        def finish(image=None):
+            if done[0]:
+                return
+            done[0] = True
+            info = {}
+            if image is not None and not image.isNull():
+                info = {"w": image.width(), "h": image.height(), "ms": max(0, int(player.duration()))}
+                small = image.scaled(960, 960, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation) \
+                    if max(image.width(), image.height()) > 960 else image
+                try:
+                    small.save(str(path.with_suffix(".jpg")), "JPG", 82)
+                    path.with_suffix(".json").write_text(json.dumps(info), encoding="utf-8")
+                except OSError:
+                    pass
+            player.stop()
+            player.deleteLater()
+            sink.deleteLater()
+            self._poster_busy = ""
+            if info:
+                self.videoPrepared.emit(key, QUrl.fromLocalFile(str(path)).toString(),
+                                        QUrl.fromLocalFile(str(path.with_suffix(".jpg"))).toString(), info)
+            QTimer.singleShot(0, self._poster_next)
+
+        def frame(f):
+            if done[0] or not f.isValid():
+                return
+            # not the very first frame: a camera starts dark; half a second in (or what there is of a short clip)
+            if player.position() < min(500, max(0, player.duration() // 3)):
+                return
+            image = f.toImage()
+            if not image.isNull():
+                finish(image)
+
+        sink.videoFrameChanged.connect(frame)
+        player.errorOccurred.connect(lambda *_: finish())
+        player.mediaStatusChanged.connect(lambda st: finish() if st in (QMediaPlayer.MediaStatus.InvalidMedia, QMediaPlayer.MediaStatus.EndOfMedia) else None)
+        QTimer.singleShot(8000, finish)
+        player.setSource(QUrl.fromLocalFile(str(path)))
+        player.play()
+
+    # ---- the screen to record (a capsule): chosen and confirmed, never the first one silently ---------------
+    @Slot(result="QVariantList")
+    def screens(self):
+        """The screens of this computer: name, size, a picture of each (when the system lets us take one)."""
+        from PySide6.QtGui import QGuiApplication
+        out = []
+        DIR.mkdir(parents=True, exist_ok=True)
+        for i, screen in enumerate(QGuiApplication.screens()):
+            g = screen.geometry()
+            ratio = screen.devicePixelRatio()
+            thumb = ""
+            try:
+                shot = screen.grabWindow(0)
+                if not shot.isNull() and not _all_dark(shot.toImage()):
+                    f = DIR / f"screen-{i}.jpg"
+                    shot.scaled(480, 300, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation).save(str(f), "JPG", 80)
+                    thumb = QUrl.fromLocalFile(str(f)).toString() + f"?t={int(time.time() * 1000)}"
+            except Exception:  # noqa: BLE001 - Wayland or a refusal: the screen without its picture
+                pass
+            out.append({"index": i, "name": screen.name() or "", "model": screen.model() or "",
+                        "w": int(g.width() * ratio), "h": int(g.height() * ratio),
+                        "primary": screen == QGuiApplication.primaryScreen(), "thumb": thumb})
+        return out
+
+    @Slot(result=bool)
+    def screenAccess(self):
+        """macOS: may this app capture the screen (Réglages › Confidentialité › Enregistrement de l'écran)?
+        Asks the system once when not yet (it adds Plume to that list). Elsewhere: always yes."""
+        return system_screen_access(request=True)
+
+    @Slot()
+    def openScreenSettings(self):
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"])

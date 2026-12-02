@@ -460,7 +460,7 @@ Rectangle {
                     if (voice.videoAvailable && voice.screenAvailable)
                         capsuleMenu.open()
                     else if (voice.screenAvailable)
-                        voice.recordScreen()
+                        screenPicker.askCapsule()
                     else
                         voice.recordVideo()
                 }
@@ -468,7 +468,7 @@ Rectangle {
                     id: capsuleMenu
                     y: -implicitHeight - 6
                     OMenuItem { visible: voice.videoAvailable; text: app.t.capsule_camera; iconName: "video"; onTriggered: voice.recordVideo() }
-                    OMenuItem { visible: voice.screenAvailable; text: app.t.capsule_screen; iconName: "screen"; onTriggered: voice.recordScreen() }
+                    OMenuItem { visible: voice.screenAvailable; text: app.t.capsule_screen; iconName: "screen"; onTriggered: screenPicker.askCapsule() }
                 }
             }
             OButton {
@@ -752,4 +752,6 @@ Rectangle {
             }
         }
     }
+    // the screen of a screen capsule: chosen and confirmed before anything is recorded
+    ScreenPicker { id: screenPicker }
 }

@@ -87,7 +87,7 @@ Rectangle {
                 if (media.indexOf(permission.permissionType) >= 0 && String(permission.origin).startsWith("file://")) permission.grant()
                 else permission.deny()
             }
-            onDesktopMediaRequested: request => screenPicker.ask(request)
+            onDesktopMediaRequested: request => screenPicker.askCall(request)
             onNewWindowRequested: request => app.openUrl(String(request.requestedUrl))
             onJavaScriptConsoleMessage: (level, message) => { if (level === WebEngineView.ErrorMessageLevel) console.warn("call:", message) }
             Connections {
@@ -677,43 +677,6 @@ Rectangle {
 
     BreakoutDialog { id: breakout }
 
-    // the screen or window to share (Chromium asks; on Wayland, the portal of Plasma asks itself)
-    ODialog {
-        id: screenPicker
-        title: app.t.share_screen
-        property var request: null
-        property var options: []
-        function ask(req) {
-            const list = []
-            for (let i = 0; i < req.screensModel.rowCount(); i++)
-                list.push({ kind: "screen", index: req.screensModel.index(i, 0), name: req.screensModel.data(req.screensModel.index(i, 0)) || (app.t.screen + " " + (i + 1)) })
-            for (let i = 0; i < req.windowsModel.rowCount(); i++)
-                list.push({ kind: "window", index: req.windowsModel.index(i, 0), name: req.windowsModel.data(req.windowsModel.index(i, 0)) })
-            if (list.length === 1) { req.selectScreen(list[0].index); return }
-            if (!list.length) { req.cancel(); return }
-            request = req
-            options = list
-            open()
-        }
-        onClosed: if (request) { request.cancel(); request = null }
-        ListView {
-            Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(320, contentHeight)
-            clip: true
-            model: screenPicker.options
-            delegate: OMenuItem {
-                required property var modelData
-                width: ListView.view.width
-                text: modelData.name
-                iconName: modelData.kind === "screen" ? "screen" : "apps"
-                onTriggered: {
-                    const req = screenPicker.request
-                    screenPicker.request = null
-                    if (modelData.kind === "screen") req.selectScreen(modelData.index); else req.selectWindow(modelData.index)
-                    screenPicker.close()
-                }
-            }
-        }
-        footer: [OButton { text: app.t.cancel; onClicked: screenPicker.close() }]
-    }
+    // the screen or window to share: always chosen and confirmed (ScreenPicker)
+    ScreenPicker { id: screenPicker }
 }

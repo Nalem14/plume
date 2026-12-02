@@ -15,6 +15,7 @@ Item {
     property string name
     property real size: 20
     property color color: theme.c.text
+    property bool filled: false          // a solid shape (play, pause on a video): the line icon filled in its colour
 
     readonly property bool bird: isMascot || (isAi && (hovered || pointer.hovered))
     readonly property bool motion: Qt.styleHints.reduceMotion !== true
@@ -84,10 +85,10 @@ Item {
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
             strokeColor: icon.color
-            strokeWidth: Math.max(1.25, 1.5 * icon.size / 24) * 24 / icon.size
-            fillColor: "transparent"
+            strokeWidth: icon.filled ? -1 : Math.max(1.25, 1.5 * icon.size / 24) * 24 / icon.size
+            fillColor: icon.filled ? icon.color : "transparent"
             capStyle: ShapePath.SquareCap
-            joinStyle: ShapePath.MiterJoin
+            joinStyle: icon.filled ? ShapePath.RoundJoin : ShapePath.MiterJoin
             scale: Qt.size(icon.size / 24, icon.size / 24)
             PathSvg { path: icon.isAi || icon.isMascot ? "" : (Icons.paths[icon.name] || "") }
         }

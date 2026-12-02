@@ -485,6 +485,8 @@ Item {
                             delegate: FileCard {
                                 required property var modelData
                                 Layout.fillWidth: true
+                                Layout.maximumWidth: video ? implicitWidth : Number.POSITIVE_INFINITY
+                                Layout.alignment: row.onRight ? Qt.AlignRight : Qt.AlignLeft
                                 file: modelData
                                 mine: row.onRight
                                 onOpened: row.openFile(modelData)
