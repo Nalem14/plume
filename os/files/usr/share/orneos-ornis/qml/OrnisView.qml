@@ -85,6 +85,11 @@ Item {
     // ---- the Work mode's projects (instructions, folder, conversations), as in ChatGPT and Claude -----------------
     function openProject(pid) { peek = false; mode = "chats"; view = "project"; projects.open(pid); projectView.focusInput() }
     function createProject(session) { projectDialog.create(session || "") }
+    function removeSection(id, name) {
+        workDialog.ask(app.t.section_delete_title.replace("%1", name), app.t.section_delete_text,
+                       [{ id: "cancel", text: app.t.cancel }, { id: "delete", text: app.t.section_delete, kind: "danger" }],
+                       () => projects.removeSection(id))
+    }
     function editProject(p) { projectDialog.edit(p) }
     function deleteProject(p) {
         workDialog.ask(app.t.project_delete_title.replace("%1", p.name), app.t.project_delete_text,
@@ -335,6 +340,9 @@ Item {
             onSettingsRequested: settings.open()
             onUsageRequested: settings.showUsage()
             onHideRequested: win.toggleSidebar()
+            onSectionCreateRequested: session => sectionDialog.openNew(session)
+            onSectionRenameRequested: (id, name) => sectionDialog.openRename(id, name)
+            onSectionDeleteRequested: (id, name) => win.removeSection(id, name)
         }
         Rectangle { visible: win.sidebarShown; Layout.fillHeight: true; Layout.preferredWidth: 1; color: win.c.hairline }
         StackLayout {
@@ -443,6 +451,12 @@ Item {
             visible: (sessionMenu.session.project || "") !== ""
             text: app.t.menu_no_project; iconName: "close"
             onTriggered: projects.assign(sessionMenu.session.id, "")
+        }
+        // its section of the list: one more menu (one of them, a new one, or back to the days)
+        OMenuItem {
+            text: (sessionMenu.session.section || "") ? app.t.menu_section_change : app.t.menu_section_put
+            iconName: "list"
+            onTriggered: sectionPick.openFor(sessionMenu.session, sessionMenu.x, sessionMenu.y)
         }
         Rectangle { width: parent ? parent.width : 0; height: 1; color: win.c.hairline }
         OMenuItem { text: app.t.copy_chat; iconName: "copy"; onTriggered: chat.export(sessionMenu.session.id, "copy") }
@@ -666,6 +680,67 @@ Item {
         onClosed: if (cron.waiting) cron.answerConsent("reject")
     }
     Toast { id: toast }
+    OMenu {                                  // « Ranger dans une section… »: where the conversation goes
+        id: sectionPick
+        property var session: ({})
+        parent: Overlay.overlay
+        heading: app.t.menu_section
+        subheading: session.label || session.title || ""
+        function openFor(s, px, py) {
+            session = s
+            x = Math.min(px, Overlay.overlay.width - implicitWidth - 8)
+            y = Math.min(py, Overlay.overlay.height - implicitHeight - 8)
+            open()
+        }
+        Repeater {
+            model: projects.sections
+            OMenuItem {
+                required property var modelData
+                readonly property bool here: (sectionPick.session.section || "") === modelData.id
+                text: modelData.name
+                iconName: here ? "check" : ""
+                leftPadding: here ? 10 : 38
+                onTriggered: if (!here) { projects.place(sectionPick.session.id, modelData.id); toast.show(app.t.section_moved.replace("%1", modelData.name)) }
+            }
+        }
+        Rectangle { visible: projects.sections.length > 0; width: parent ? parent.width : 0; height: 1; color: win.c.hairline }
+        OMenuItem { text: app.t.section_new_in; iconName: "plus"; onTriggered: sectionDialog.openNew(sectionPick.session.id) }
+        OMenuItem {
+            visible: (sectionPick.session.section || "") !== ""
+            text: app.t.menu_no_section; iconName: "close"
+            onTriggered: projects.place(sectionPick.session.id, "")
+        }
+    }
+    ODialog {                                // a section of the list: a new one (with the conversation it came from), or renamed
+        id: sectionDialog
+        property string sectionId            // "" : a new one
+        property string sessionId
+        title: sectionId ? app.t.section_rename : app.t.section_new_title
+        width: Math.min(420, win.width - 48)
+        function openNew(session) { sectionId = ""; sessionId = session || ""; sectionField.text = ""; open(); sectionField.forceActiveFocus() }
+        function openRename(id, name) { sectionId = id; sessionId = ""; sectionField.text = name; open(); sectionField.selectAll(); sectionField.forceActiveFocus() }
+        function done() {
+            const name = sectionField.text.trim()
+            if (!name) return
+            if (sectionId) projects.renameSection(sectionId, name)
+            else projects.createSection(name, sessionId)
+            close()
+        }
+        OTextField {
+            id: sectionField
+            Layout.fillWidth: true
+            placeholderText: app.t.section_name_hint
+            Accessible.name: app.t.section_name
+            maximumLength: 60
+            onAccepted: sectionDialog.done()
+        }
+        footer: [
+            Item { Layout.fillWidth: true },
+            OButton { text: app.t.cancel; onClicked: sectionDialog.close() },
+            OButton { kind: "primary"; text: sectionDialog.sectionId ? app.t.ok : app.t.section_create
+                      enabled: sectionField.text.trim() !== ""; onClicked: sectionDialog.done() }
+        ]
+    }
     ODialog {
         id: renameDialog
         property string sessionId

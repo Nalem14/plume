@@ -775,12 +775,16 @@ class Chat:
         return [str(i) for i in ids if str(i).isdigit()] if isinstance(ids, list) else []
 
     def projects(self) -> dict:
-        """The Work mode's projects, the same on every device: {projects: [...], sessions: {session id: project id}}."""
+        """The Work mode's projects, the same on every device: {projects: [...], sessions: {session id: project id}},
+        with the sections of the conversation list: {sections: [{id, name}], placed: {session id: section id}}."""
         status, body = self._ocs(f"{PROJECTS}?format=json")
         return self._project_data(status, body)
 
-    def set_projects(self, projects: list, sessions: dict) -> dict:
-        status, body = self._ocs(f"{PROJECTS}?format=json", "PUT", {"projects": projects, "sessions": sessions})
+    def set_projects(self, projects: list, sessions: dict, sections: list | None = None, placed: dict | None = None) -> dict:
+        payload = {"projects": projects, "sessions": sessions}
+        if sections is not None:                 # without them, the cloud keeps the saved sections
+            payload.update(sections=sections, placed=placed or {})
+        status, body = self._ocs(f"{PROJECTS}?format=json", "PUT", payload)
         return self._project_data(status, body)
 
     @staticmethod
@@ -790,8 +794,11 @@ class Chat:
         data = _data(body)
         data = data if isinstance(data, dict) else {}
         sessions = data.get("sessions") if isinstance(data.get("sessions"), dict) else {}
+        placed = data.get("placed") if isinstance(data.get("placed"), dict) else {}
         return {"projects": [p for p in data.get("projects") or [] if isinstance(p, dict)],
-                "sessions": {str(k): str(v) for k, v in sessions.items()}}
+                "sessions": {str(k): str(v) for k, v in sessions.items()},
+                "sections": [s for s in data.get("sections") or [] if isinstance(s, dict) and s.get("id") and s.get("name")],
+                "placed": {str(k): str(v) for k, v in placed.items()}}
 
     @staticmethod
     def _pin_list(status, body) -> list[str]:

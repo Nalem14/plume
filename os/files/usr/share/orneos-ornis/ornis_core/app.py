@@ -58,6 +58,7 @@ PREFS = {
     "ephemeral": [],             # ephemeral conversations, deleted in the cloud once left (or at the next start)
     "list_filter": "all",        # the conversations shown: all | unread | pinned | projects | loose | pending | remembered | jobs
     "list_group": "date",        # how they are grouped: date | project | status
+    "sections_folded": [],       # the sections of the Chat list folded on this computer (their ids; the sections: Projects)
     "projects_folded": [],       # project folders whose conversations are folded in the Projects list
     "bench_tab": "",             # the Code panel on the right: files | changes | plan | terminal, "" when closed
     "bench_width": 440,          # its width (dragged)

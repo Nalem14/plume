@@ -42,7 +42,34 @@ Rectangle {
     signal settingsRequested()
     signal usageRequested()            // the gauge: Settings › Utilisation
     signal hideRequested()
+    signal sectionCreateRequested(string session)       // the section dialog (OrnisView), the conversation going in
+    signal sectionRenameRequested(string id, string name)
+    signal sectionDeleteRequested(string id, string name)
     readonly property var c: theme.c
+
+    // a conversation dragged into a section, or out of one (ChatRow's DragHandler; dropped on a DropArea of the list)
+    readonly property bool dropReady: projects.sections.length > 0 && !side.query && !viewButton.custom
+    property bool dragging: false
+    property string dragSession
+    property string dragFrom             // its section ("" : in the days)
+    property string dragLabel
+    property string dropTarget           // a section's id, or "out"
+    function startDrag(row, pos) {
+        dragSession = row.id; dragFrom = row.section || ""; dragLabel = row.label || ""; dropTarget = ""
+        moveDrag(pos)
+        dragging = true
+    }
+    function moveDrag(pos) {
+        const p = side.mapFromItem(null, pos.x, pos.y)
+        ghost.x = Math.max(4, Math.min(p.x - 14, side.width - ghost.width - 4))     // inside the column
+        ghost.y = p.y - ghost.height / 2
+        ghost.Drag.hotSpot.x = p.x - ghost.x            // the drop is where the pointer is
+    }
+    function endDrag() {
+        if (dragging)
+            ghost.Drag.drop()            // the DropArea moves it later (Qt.callLater): the list is rebuilt by it
+        dragging = false; dropTarget = ""
+    }
     color: c.chrome
 
     function focusSearch() { searchOpen = true; search.forceActiveFocus(); search.selectAll() }
@@ -420,6 +447,9 @@ Rectangle {
                 }
             }
             Keys.onUpPressed: event => { if (currentIndex <= 0) search.forceActiveFocus(); else decrementCurrentIndex() }
+            // the header (projects, sections) grows upwards when it changes: kept in view when the user was at the top
+            property bool atTop: true
+            onMovementEnded: atTop = contentY - originY < 4
 
             // the Work mode's projects first, as in ChatGPT: a new one, then the most recent ones (their conversations
             // are under them, not in the list below; a search still finds them)
@@ -428,6 +458,7 @@ Rectangle {
                 spacing: 1
                 visible: !side.query
                 height: visible ? implicitHeight : 0
+                onHeightChanged: Qt.callLater(() => { if (list.atTop) list.contentY = list.originY })
                 property bool showAll: false
                 readonly property var shown: projects.items.slice(0, showAll ? 50 : 5)
                 Text {
@@ -510,6 +541,147 @@ Rectangle {
                         color: side.c.muted
                     }
                 }
+
+                // the sections: the user's own groups of conversations, each folds (its conversations leave the days)
+                RowLayout {
+                    visible: !viewButton.custom
+                    Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    spacing: 4
+                    Text {
+                        Layout.fillWidth: true
+                        topPadding: 6; bottomPadding: 4; leftPadding: 10
+                        text: app.t.sections_title
+                        font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
+                        color: side.c.muted
+                    }
+                    OButton {
+                        kind: "quiet"; iconName: "plus"; iconSize: 14; height_: 24
+                        tip: app.t.section_new
+                        onClicked: side.sectionCreateRequested("")
+                    }
+                }
+                Repeater {
+                    model: viewButton.custom ? [] : projects.sections
+                    ColumnLayout {
+                        id: secBlock
+                        required property var modelData
+                        property bool showAll: false
+                        readonly property bool dropHere: side.dropTarget === modelData.id
+                        Layout.fillWidth: true
+                        spacing: 1
+                        AbstractButton {         // the heading: a click folds or unfolds it; a conversation dropped here goes in
+                            id: secHead
+                            Layout.fillWidth: true
+                            implicitHeight: 32
+                            hoverEnabled: true
+                            onClicked: projects.toggleSection(secBlock.modelData.id)
+                            Accessible.name: secBlock.modelData.name + ", " + app.plural("section_count", secBlock.modelData.count)
+                                             + ", " + (secBlock.modelData.folded ? app.t.section_unfold : app.t.section_fold)
+                            background: Rectangle {
+                                radius: 7
+                                color: secBlock.dropHere ? side.c.tint : secHead.hovered || secMenu.opened ? side.c.hover : "transparent"
+                                border.width: secBlock.dropHere || secHead.visualFocus ? 1.5 : 0
+                                border.color: secBlock.dropHere ? side.c.famCommunicate : side.c.saffron
+                            }
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                onTapped: event => { secMenu.x = Math.min(event.position.x, secHead.width - secMenu.implicitWidth); secMenu.y = event.position.y; secMenu.open() }
+                            }
+                            DropArea {
+                                anchors.fill: parent
+                                keys: ["ornis-chat"]
+                                onEntered: drag => { drag.accepted = side.dragFrom !== secBlock.modelData.id; if (drag.accepted) side.dropTarget = secBlock.modelData.id }
+                                onExited: if (side.dropTarget === secBlock.modelData.id) side.dropTarget = ""
+                                // later: the list is rebuilt by the move, this heading with it
+                                onDropped: drop => { const sid = side.dragSession, sec = secBlock.modelData.id; side.dropTarget = ""
+                                                     Qt.callLater(() => projects.place(sid, sec)) }
+                            }
+                            contentItem: RowLayout {
+                                spacing: 7
+                                Item { implicitWidth: 2 }
+                                Icon {
+                                    name: "chevronDown"; size: 12; color: side.c.faint
+                                    rotation: secBlock.modelData.folded ? -90 : 0
+                                    Behavior on rotation { enabled: Qt.styleHints.reduceMotion !== true; NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: secBlock.modelData.name
+                                    elide: Text.ElideRight
+                                    font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
+                                    color: side.c.text
+                                }
+                                Rectangle {          // folded with answers not read: the dot stays seen
+                                    visible: secBlock.modelData.folded && secBlock.modelData.unread > 0 && !secHead.hovered
+                                    implicitWidth: 7; implicitHeight: 7; radius: 3.5
+                                    color: side.c.action
+                                }
+                                Text {
+                                    visible: secBlock.modelData.count > 0 && !secHead.hovered && !secMenu.opened
+                                    rightPadding: 8
+                                    text: secBlock.modelData.count
+                                    font.family: "Schibsted Grotesk"; font.pixelSize: 12
+                                    color: side.c.muted
+                                }
+                                OButton {
+                                    visible: secHead.hovered || secMenu.opened
+                                    kind: "quiet"; iconName: "more"; iconSize: 15; height_: 24
+                                    tip: app.t.more
+                                    onClicked: { secMenu.x = secHead.width - secMenu.implicitWidth; secMenu.y = secHead.height + 2; secMenu.open() }
+                                }
+                            }
+                            OMenu {
+                                id: secMenu
+                                OMenuItem { text: app.t.section_rename; iconName: "edit"
+                                            onTriggered: side.sectionRenameRequested(secBlock.modelData.id, secBlock.modelData.name) }
+                                OMenuItem { text: secBlock.modelData.folded ? app.t.section_unfold : app.t.section_fold
+                                            iconName: secBlock.modelData.folded ? "expand" : "collapse"
+                                            onTriggered: projects.toggleSection(secBlock.modelData.id) }
+                                OMenuItem { text: app.t.section_up; iconName: ""; leftPadding: 38; visible: !!projects.sections[0] && projects.sections[0].id !== secBlock.modelData.id
+                                            onTriggered: projects.moveSection(secBlock.modelData.id, -1) }
+                                OMenuItem { text: app.t.section_down; iconName: ""; leftPadding: 38
+                                            visible: projects.sections.length > 0 && projects.sections[projects.sections.length - 1].id !== secBlock.modelData.id
+                                            onTriggered: projects.moveSection(secBlock.modelData.id, 1) }
+                                Rectangle { width: parent ? parent.width : 0; height: 1; color: side.c.hairline }
+                                OMenuItem { text: app.t.section_delete; iconName: "trash"; danger: true
+                                            onTriggered: side.sectionDeleteRequested(secBlock.modelData.id, secBlock.modelData.name) }
+                            }
+                        }
+                        Repeater {
+                            model: secBlock.modelData.folded ? [] : secBlock.modelData.sessions.slice(0, secBlock.showAll ? 500 : 8)
+                            ChatRow {
+                                bar: side
+                                indent: 18
+                                Layout.fillWidth: true
+                                onClicked: side.chosen(modelData.id)
+                                onMenuRequested: (item, x, y) => side.menuRequested(modelData, item, x, y)
+                            }
+                        }
+                        AbstractButton {
+                            visible: !secBlock.modelData.folded && secBlock.modelData.count > 8
+                            Layout.fillWidth: true
+                            implicitHeight: 28
+                            onClicked: secBlock.showAll = !secBlock.showAll
+                            background: null
+                            contentItem: Text {
+                                leftPadding: 39
+                                text: secBlock.showAll ? app.t.project_show_less : app.t.project_show_more.replace("%1", secBlock.modelData.count - 8)
+                                font.family: "Schibsted Grotesk"; font.pixelSize: 13
+                                color: side.c.muted
+                            }
+                        }
+                        Text {
+                            visible: !secBlock.modelData.folded && secBlock.modelData.count === 0
+                            Layout.fillWidth: true
+                            leftPadding: 39; rightPadding: 8; topPadding: 2; bottomPadding: 6
+                            wrapMode: Text.Wrap
+                            text: app.t.section_empty
+                            font.family: "Schibsted Grotesk"; font.pixelSize: 12
+                            color: side.c.faint
+                        }
+                    }
+                }
             }
 
             section.property: "group"
@@ -521,90 +693,24 @@ Rectangle {
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
                 color: side.c.muted
             }
-            delegate: AbstractButton {
-                id: row
-                required property var modelData
+            delegate: ChatRow {
                 required property int index
-                readonly property bool active: side.view === "chat" && modelData.id === chat.current
-                readonly property bool unread: (modelData.unread || 0) > 0     // answers not read yet (every device)
-                readonly property bool keyed: row.Window.activeFocusItem === list && list.currentIndex === index
+                bar: side
                 width: ListView.view.width
-                implicitHeight: 38
-                hoverEnabled: true
+                keyed: Window.activeFocusItem === list && list.currentIndex === index
                 onClicked: { list.currentIndex = index; side.chosen(modelData.id) }
-                Accessible.name: unread ? modelData.label + ", " + app.t.unread : modelData.label
-                background: Rectangle {
-                    radius: 7
-                    color: row.active ? side.c.card : row.hovered || moreButton.down ? side.c.hover : "transparent"
-                    Behavior on color { ColorAnimation { duration: 120 } }
-                    border.width: row.keyed ? 2 : 0
-                    border.color: side.c.saffron
-                    Band {
-                        visible: row.active
-                        anchors { left: parent.left; top: parent.top; bottom: parent.bottom; topMargin: 8; bottomMargin: 8 }
-                        radius: 1.5
-                        color: side.c.famCommunicate
-                    }
-                }
-                TapHandler {
-                    acceptedButtons: Qt.RightButton
-                    onTapped: event => side.menuRequested(row.modelData, row, event.position.x, event.position.y)
-                }
-                contentItem: RowLayout {
-                    spacing: 8
-                    Item { implicitWidth: 2 }
-                    Icon {
-                        visible: row.modelData.scheduled || row.modelData.pending || row.modelData.pinned
-                        name: row.modelData.pending ? "warning" : row.modelData.scheduled ? "repeat" : "pushpin"
-                        size: 15
-                        color: row.modelData.pending ? side.c.saffronInk : side.c.muted
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: row.modelData.label
-                        elide: Text.ElideRight
-                        font.family: "Schibsted Grotesk"; font.pixelSize: 14
-                        font.weight: row.active || row.unread ? Font.DemiBold : Font.Normal
-                        color: side.c.text
-                    }
-                    Rectangle {
-                        visible: (row.modelData.projectName || "") !== "" && !moreButton.visible && chat.listGroup !== "project"
-                        implicitWidth: Math.min(78, wsTagRow.implicitWidth + 10)
-                        implicitHeight: 19
-                        radius: 6
-                        color: side.c.tint
-                        Row {
-                            id: wsTagRow
-                            anchors.centerIn: parent
-                            spacing: 3
-                            Icon {
-                                anchors.verticalCenter: parent.verticalCenter
-                                name: "folder"; size: 10
-                                color: side.c.tintText
-                            }
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: Math.min(54, implicitWidth)
-                                text: row.modelData.projectName || ""
-                                elide: Text.ElideRight
-                                font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.Medium
-                                color: side.c.tintText
-                            }
-                        }
-                    }
-                    Rectangle {                  // a dot, as in every messenger
-                        visible: row.unread && !moreButton.visible
-                        implicitWidth: 8; implicitHeight: 8; radius: 4
-                        color: side.c.action
-                    }
-                    OButton {
-                        id: moreButton
-                        visible: row.hovered || row.active || row.keyed
-                        kind: "quiet"; iconName: "more"; iconSize: 16; height_: 26
-                        tip: app.t.more
-                        onClicked: side.menuRequested(row.modelData, moreButton, 0, moreButton.height + 4)
-                    }
-                }
+                onMenuRequested: (item, x, y) => side.menuRequested(modelData, item, x, y)
+            }
+
+            DropArea {                       // dropped on the days: out of its section
+                parent: list
+                anchors.fill: parent
+                z: -1
+                keys: ["ornis-chat"]
+                onEntered: drag => { drag.accepted = side.dragFrom !== ""; side.dropTarget = drag.accepted ? "out" : "" }
+                onExited: if (side.dropTarget === "out") side.dropTarget = ""
+                onDropped: drop => { const sid = side.dragSession, from = side.dragFrom; side.dropTarget = ""
+                                     if (from) Qt.callLater(() => projects.place(sid, "")) }
             }
 
             Column {
@@ -1440,6 +1546,33 @@ Rectangle {
             text: parent.count > 9 ? "9+" : parent.count
             font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
             color: "white"
+        }
+    }
+
+    Rectangle {                              // the conversation being dragged, under the pointer
+        id: ghost
+        visible: side.dragging
+        z: 100
+        width: Math.min(side.width - 24, ghostText.implicitWidth + 40); height: 30; radius: 8
+        color: side.c.card
+        border.width: 1; border.color: side.dropTarget ? side.c.famCommunicate : side.c.line
+        Drag.active: side.dragging
+        Drag.keys: ["ornis-chat"]
+        Drag.hotSpot.y: 15
+        Row {
+            anchors.verticalCenter: parent.verticalCenter
+            x: 10
+            spacing: 7
+            Icon { anchors.verticalCenter: parent.verticalCenter; name: "chat"; size: 14; color: side.c.famCommunicate }
+            Text {
+                id: ghostText
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, side.width - 70)
+                elide: Text.ElideRight
+                text: side.dropTarget === "out" ? app.t.section_drop_out : side.dragLabel
+                font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium
+                color: side.c.text
+            }
         }
     }
 }

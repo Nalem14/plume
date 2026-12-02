@@ -3292,6 +3292,50 @@ for _lang, _t in {
 }.items():
     TEXT[_lang].update(_t)
 
+# ---- 02/12: sections of the Chat list (a name, conversations sorted in, folding; ornis_core/projects.py) ---------------
+for _lang, _t in {
+    "fr": dict(
+        sections_title="Sections", section_new="Nouvelle section", section_new_title="Nouvelle section",
+        section_name="Nom de la section", section_name_hint="Ex. : Travail, Vacances, Recettes…",
+        section_untitled="Section sans nom", section_create="Créer", section_rename="Renommer la section",
+        section_delete="Supprimer la section", section_delete_title="Supprimer « %1 » ?",
+        section_delete_text="Ses discussions ne sont pas supprimées : elles retournent dans la liste.",
+        section_fold="Replier", section_unfold="Déplier", section_up="Monter", section_down="Descendre",
+        section_empty="Aucune discussion. Glissez-en une ici, ou choisissez « Section » dans son menu.",
+        section_count="%1 discussion|%1 discussions", menu_section="Section", menu_no_section="Retirer de la section",
+        menu_section_put="Ranger dans une section…", menu_section_change="Changer de section…",
+        section_new_in="Nouvelle section…", section_drop="Déposer dans « %1 »", section_drop_out="Sortir de la section",
+        section_moved="Déplacée dans « %1 »",
+    ),
+    "en": dict(
+        sections_title="Sections", section_new="New section", section_new_title="New section",
+        section_name="Section name", section_name_hint="E.g. Work, Holidays, Recipes…",
+        section_untitled="Untitled section", section_create="Create", section_rename="Rename section",
+        section_delete="Delete section", section_delete_title="Delete “%1”?",
+        section_delete_text="Its chats are not deleted: they go back to the list.",
+        section_fold="Collapse", section_unfold="Expand", section_up="Move up", section_down="Move down",
+        section_empty="No chat yet. Drag one here, or pick “Section” in its menu.",
+        section_count="%1 chat|%1 chats", menu_section="Section", menu_no_section="Remove from section",
+        menu_section_put="Move to a section…", menu_section_change="Change section…",
+        section_new_in="New section…", section_drop="Drop into “%1”", section_drop_out="Out of the section",
+        section_moved="Moved to “%1”",
+    ),
+    "de": dict(
+        sections_title="Bereiche", section_new="Neuer Bereich", section_new_title="Neuer Bereich",
+        section_name="Name des Bereichs", section_name_hint="Z. B. Arbeit, Urlaub, Rezepte…",
+        section_untitled="Unbenannter Bereich", section_create="Erstellen", section_rename="Bereich umbenennen",
+        section_delete="Bereich löschen", section_delete_title="„%1“ löschen?",
+        section_delete_text="Seine Unterhaltungen werden nicht gelöscht: Sie kommen zurück in die Liste.",
+        section_fold="Einklappen", section_unfold="Ausklappen", section_up="Nach oben", section_down="Nach unten",
+        section_empty="Noch keine Unterhaltung. Ziehen Sie eine hierher oder wählen Sie „Bereich“ in ihrem Menü.",
+        section_count="%1 Unterhaltung|%1 Unterhaltungen", menu_section="Bereich", menu_no_section="Aus dem Bereich nehmen",
+        menu_section_put="In einen Bereich legen…", menu_section_change="Bereich wechseln…",
+        section_new_in="Neuer Bereich…", section_drop="In „%1“ ablegen", section_drop_out="Aus dem Bereich nehmen",
+        section_moved="Verschoben nach „%1“",
+    ),
+}.items():
+    TEXT[_lang].update(_t)
+
 def language():
     lang = QLocale().name()[:2]
     return lang if lang in TEXT else "fr"

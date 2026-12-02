@@ -264,10 +264,16 @@ class Chat(QObject):
         """Every conversation, newest first, whatever the filter (the projects' cards)."""
         return self._rows("all", "date", query=False)
 
+    @property
+    def placedRows(self):
+        """The conversations put in a section of the list (Projects.sections), pinned first then newest first."""
+        return [r for r in self._rows("all", "date", query=False) if r["section"]]
+
     def _rows(self, kind, group, query=True):
         words = [w for w in self._query.lower().split() if w] if query else []
         proj = self.projects
         pname = (lambda sid: proj.name(proj.projectOf(sid))) if proj else (lambda sid: "")
+        section_of = proj.sectionOf if proj else (lambda sid: "")
         ephemeral = set(self._app.pref("ephemeral") or [])        # never listed: forgotten once left
         archived = set(self._app.pref("archived") or [])          # listed only under « Archivées »
         rows = [s for s in self._sessions if s["id"] not in ephemeral and (s["id"] in archived) == (kind == "archived")
@@ -289,9 +295,12 @@ class Chat(QObject):
                 when=_when(s["timestamp"], self._app.lang),
                 plan=self._app.sessionMode(s["id"]) == "plan",
                 job=s["id"] in jobs,
+                section=section_of(s["id"]),
             )
             if query and pid and not words and kind != "projects":
                 continue                     # a conversation of a project lives under its project (a search finds it)
+            if query and row["section"] and not words and kind == "all" and group == "date":
+                continue                     # and one put in a section under its section
             if kind == "unread" and not row["unread"] or kind == "pinned" and not row["pinned"] \
                     or kind == "projects" and not ws or kind == "loose" and ws or kind == "pending" and not s.get("pending") \
                     or kind == "remembered" and not s.get("remembered") or kind == "jobs" and not row["job"]:

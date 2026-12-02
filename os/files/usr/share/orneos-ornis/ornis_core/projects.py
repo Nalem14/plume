@@ -4,6 +4,10 @@ grouped under it. Kept by the cloud (orneos app, OrnisProjects: the same in ever
 a copy here for offline use. A question asked in a project ends with « (Projet: <id>) »: the agent reads the project
 at each question (its instructions, its folder, what its other conversations were about). Nothing waits for the cloud:
 a change shows at once, a refusal comes back as a toast.
+
+With them, the sections of the Chat list: a name and nothing more (never read by the agent), to sort conversations
+into groups that fold (sections, placed: {session id: section id}). A conversation lives in one place: a project,
+a section or the days. Folded or not is this computer's choice (pref sections_folded).
 """
 import json
 import platform
@@ -48,7 +52,7 @@ class Projects(QObject):
         self._chat = chat
         self._t = app.t
         self._host = _host()
-        self._data = {"projects": [], "sessions": {}}
+        self._data = {"projects": [], "sessions": {}, "sections": [], "placed": {}}
         self._account = ""
         self._dirty = False
         self._opened = ""
@@ -94,7 +98,9 @@ class Projects(QObject):
         except (OSError, ValueError, AttributeError):
             data = {}
         return {"projects": [p for p in data.get("projects") or [] if isinstance(p, dict)],
-                "sessions": {str(k): str(v) for k, v in (data.get("sessions") or {}).items()}}
+                "sessions": {str(k): str(v) for k, v in (data.get("sessions") or {}).items()},
+                "sections": [s for s in data.get("sections") or [] if isinstance(s, dict) and s.get("id")],
+                "placed": {str(k): str(v) for k, v in (data.get("placed") or {}).items()}}
 
     def _write_cache(self):
         try:
@@ -153,7 +159,7 @@ class Projects(QObject):
 
         def work():
             try:
-                saved = client.set_projects(data["projects"], data["sessions"])
+                saved = client.set_projects(data["projects"], data["sessions"], data["sections"], data["placed"])
                 self._loaded.emit(saved, key) if data == self._data else None
             except Error as error:
                 if error.code:                       # offline: sent again at the next change or start
@@ -314,6 +320,7 @@ class Projects(QObject):
             if self._data["sessions"].get(sid) == pid:
                 return
             self._data["sessions"][sid] = pid
+            self._data["placed"].pop(sid, None)          # one place: a project or a section
         elif sid in self._data["sessions"]:
             del self._data["sessions"][sid]
         else:
@@ -321,6 +328,95 @@ class Projects(QObject):
         self._changed_here()
         self._chat.changed.emit()
         if sid == self._chat.current:
+            self._chat.projectFolderChanged()
+
+    # ---- the sections of the Chat list -------------------------------------------------------------------------
+    def _section(self, sec_id):
+        return next((s for s in self._data["sections"] if s.get("id") == sec_id), None)
+
+    def sectionOf(self, session_id) -> str:
+        sid = str(session_id)
+        sec = self._data["placed"].get(sid, "")
+        return sec if sec and self._section(sec) and not self._find(self._data["sessions"].get(sid, "")) else ""
+
+    @Property("QVariantList", notify=changed)
+    def sections(self):
+        """In the user's order: {id, name, folded, count, unread, sessions: the list's rows placed there}."""
+        folded = set(self._app.pref("sections_folded") or [])
+        rows = self._chat.placedRows
+        out = []
+        for sec in self._data["sections"]:
+            mine = [r for r in rows if r.get("section") == sec["id"]]
+            out.append({"id": sec["id"], "name": sec.get("name") or "", "folded": sec["id"] in folded,
+                        "count": len(mine), "unread": sum(1 for r in mine if r.get("unread")), "sessions": mine})
+        return out
+
+    @Slot(str, str, result=str)
+    def createSection(self, name, session_id=""):
+        """A new section, last in the list; the conversation the menu was opened on goes into it."""
+        name = " ".join(str(name or "").split())[:60] or self._t["section_untitled"]
+        sec_id = uuid.uuid4().hex[:12]
+        self._data["sections"].append({"id": sec_id, "name": name})
+        if session_id:
+            self._place(str(session_id), sec_id)
+        self._changed_here()
+        self._chat.changed.emit()
+        return sec_id
+
+    @Slot(str, str)
+    def renameSection(self, sec_id, name):
+        sec, name = self._section(sec_id), " ".join(str(name or "").split())[:60]
+        if not sec or not name or sec.get("name") == name:
+            return
+        sec["name"] = name
+        self._changed_here()
+
+    @Slot(str)
+    def removeSection(self, sec_id):
+        """The section goes; its conversations go back to the days (none is deleted)."""
+        if not self._section(sec_id):
+            return
+        self._data["sections"] = [s for s in self._data["sections"] if s.get("id") != sec_id]
+        self._data["placed"] = {k: v for k, v in self._data["placed"].items() if v != sec_id}
+        self._changed_here()
+        self._chat.changed.emit()
+
+    @Slot(str, int)
+    def moveSection(self, sec_id, delta):
+        """Up (-1) or down (+1) among the sections."""
+        secs = self._data["sections"]
+        i = next((n for n, s in enumerate(secs) if s.get("id") == sec_id), -1)
+        j = i + int(delta)
+        if i < 0 or not 0 <= j < len(secs):
+            return
+        secs[i], secs[j] = secs[j], secs[i]
+        self._changed_here()
+
+    @Slot(str)
+    def toggleSection(self, sec_id):
+        folded = [f for f in (self._app.pref("sections_folded") or []) if self._section(f)]
+        folded = [f for f in folded if f != sec_id] if sec_id in folded else folded + [sec_id]
+        self._app.setPref("sections_folded", folded)
+        self.changed.emit()
+
+    def _place(self, sid, sec_id):
+        if sec_id and self._section(sec_id):
+            self._data["placed"][sid] = sec_id
+            self._data["sessions"].pop(sid, None)        # one place: out of its project
+        else:
+            self._data["placed"].pop(sid, None)
+
+    @Slot(str, str)
+    def place(self, session_id, sec_id):
+        """A conversation into a section ("": back to the days)."""
+        sid = str(session_id or "")
+        if not sid or self._data["placed"].get(sid, "") == (sec_id if self._section(sec_id) else ""):
+            return
+        was_project = sid in self._data["sessions"]
+        self._place(sid, sec_id)
+        self._changed_here()
+        self._chat.changed.emit()
+        if was_project and sid == self._chat.current:
             self._chat.projectFolderChanged()
 
     # ---- the project's page ----------------------------------------------------------------------------------
