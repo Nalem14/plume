@@ -1,0 +1,29 @@
+Bonjour Johnny. Voici la matinée du 02/12, en clair.
+
+**En un mot**
+Trois services ont livré, trois n'ont rien déposé. Et quatre de vos réponses d'hier soir restent à préciser pour que j'avance.
+
+**Votre message de cette nuit (n° 2158)**
+Reçu à 21:55 hier, sept réponses. Ce que j'ai clos :
+
+- 4 → le dossier `pub-story-2026-11-24-k3m9/` est **conservé** : il héberge les visuels des stories, la condition « si plus besoin » n'était pas remplie.
+- 5 → SaaSHub : **refusé**, rien de payé.
+- 7 → relevé de reels : tranché en interne, Camille dépose avant 9 h.
+
+**Contrôle des livrables (11:55)**
+| Service | État |
+|---|---|
+| Client — support | livré (09:17) |
+| Commercial — prospection | livré (09:11) |
+| Marketing — présence | livré (11:37) |
+| Marketing — contenus | **vide**, 3e jour |
+| Projet — `suivi.csv` | **figé depuis le 20/11** |
+| Client — rétention | **muet depuis le 16/11** |
+
+Onboarding non dû (cadence du mardi), comptabilité et conversion rien de dû.
+
+**Deux points pour vous**
+- `reels-2026-12-02.md` est absent pour la **cinquième fois** ; c'est du ressort de Camille, pas de Cloé. Je le porte au bilan de 18 h.
+- Correction : le post du 01/12 **a bien été publié** à 18:09 (permalien `Dgaep-GCDx_`), alors que le bilan d'hier le disait non déposé.
+
+Le détail complet est dans `direction/suivi/2026-12-02.md`.
