@@ -32,6 +32,8 @@ ODialog {
         kindBox.select(t.kind === "script" ? "script" : "chat")
         promptField.text = t.prompt || ""
         commandField.text = t.command || ""
+        contextBox.select(t.context === "thread" ? "thread" : "isolated")
+        precheckField.text = t.precheck || ""
         scheduleField.text = t.schedule || "0 8 * * *"
         pausedSwitch.checked = !!t.paused
         plainKind = "daily"; hours = "8"; minute = 0; weekday = 1; everyMin = 15
@@ -134,6 +136,51 @@ ODialog {
             visible: kindBox.currentIndex === 1
             Layout.fillWidth: true
             placeholderText: app.t.cron_command_ph
+        }
+
+        // a bot's conversation routine: in a session of its own (default), or inside its thread
+        ColumnLayout {
+            visible: sheet.botId !== "" && kindBox.currentIndex === 0
+            Layout.fillWidth: true
+            spacing: 6
+            Text {
+                text: app.t.cron_context
+                font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
+                color: theme.c.muted
+            }
+            OComboBox {
+                id: contextBox
+                Layout.fillWidth: true
+                model: [
+                    { text: app.t.cron_context_isolated, value: "isolated" },
+                    { text: app.t.cron_context_thread, value: "thread" }
+                ]
+            }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: contextBox.currentIndex === 1 ? app.t.cron_context_thread_hint : app.t.cron_context_isolated_hint
+                font.family: "Schibsted Grotesk"; font.pixelSize: 11
+                color: theme.c.faint
+            }
+            Text {
+                text: app.t.cron_precheck
+                font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
+                color: theme.c.muted
+            }
+            OTextField {
+                id: precheckField
+                Layout.fillWidth: true
+                placeholderText: app.t.cron_precheck_ph
+                font.family: "JetBrains Mono"
+            }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: app.t.cron_precheck_hint
+                font.family: "Schibsted Grotesk"; font.pixelSize: 11
+                color: theme.c.faint
+            }
         }
 
         RowLayout {
@@ -284,7 +331,8 @@ ODialog {
                     Layout.fillWidth: true
                     Text {
                         Layout.fillWidth: true
-                        text: (modelData.when || "") + " · " + (modelData.status || "") + (modelData.summary ? " — " + modelData.summary : "")
+                        text: (modelData.when || "") + " · " + (app.t["cron_status_" + modelData.status] || modelData.status || "")
+                              + (modelData.summary ? " — " + modelData.summary : "")
                         elide: Text.ElideRight
                         font.family: "Schibsted Grotesk"; font.pixelSize: 12
                         color: theme.c.muted
@@ -323,7 +371,9 @@ ODialog {
                     paused: pausedSwitch.checked,
                     folder: existing.folder || code.folder,
                     // open bot chat: new routines attach to that bot (Sessions crons stay folder-only)
-                    bot: sheet.botId
+                    bot: sheet.botId,
+                    context: sheet.botId ? ((contextBox.model[contextBox.currentIndex] || {}).value || "isolated") : "",
+                    precheck: sheet.botId ? precheckField.text.trim() : ""
                 })
                 if (err) { sheet.scheduleError = err; return }
                 sheet.close()

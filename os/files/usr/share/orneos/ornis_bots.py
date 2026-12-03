@@ -1089,16 +1089,20 @@ def turn_source(text: str) -> str:
     return "person"
 
 
-def record_turn(bot_id: str, asked: str, answer: str, started: float = 0) -> None:
+def record_turn(bot_id: str, asked: str, answer: str, started: float = 0, *, source: str = "",
+                task: str = "") -> None:
     """One finished turn of the bot's thread, on this computer only (as the conversation itself). Its times (asked,
-    answered) are the hours shown on the thread's messages: the agent's own replay has none."""
+    answered) are the hours shown on the thread's messages: the agent's own replay has none. `source` « post »: a
+    routine that ran in its own session and posted its answer (not a turn of the thread: no hours to take from it)."""
     asked = str(asked or "").strip()
     answer = strip_silent(answer)
     if not get(bot_id) or not (asked or answer) or asked.startswith("/"):
         return
-    row = {"at": time.time(), "source": turn_source(asked), "asked": asked[:4000], "answer": answer[:8000]}
+    row = {"at": time.time(), "source": source or turn_source(asked), "asked": asked[:4000], "answer": answer[:8000]}
     if started:
         row["started"] = float(started)
+    if task:
+        row["task"] = str(task)
     path = history_file(bot_id)
     try:
         with _locked():
@@ -1127,6 +1131,163 @@ def read_history(bot_id: str, limit: int = 400) -> list[dict]:
         if isinstance(row, dict):
             out.append(row)
     return out
+
+
+# ---- routines in their own session (context « isolated », 03/12) ------------------------------------------------
+# Hermes Agent's cron: a fresh session per run, its continuity in files and in its own last report, and only its final
+# answer posted to the bot's thread. Posting takes no model turn (Vibe 3.0.4 has no way to add a message to a session
+# without one): the answer is kept in posts.jsonl, shown in the thread at its hour (CodeChat.syncBotExchanges), and
+# joined once to the next message the thread's agent receives (posts_block), so the bot knows what it said there.
+POSTS_MAX = 400
+LAST_OUTPUT_MAX = 8000         # the routine's previous report, joined to its next run
+RECENT_MAX = 2000              # the thread's last exchanges, joined to a run (a decision taken this morning)
+RECENT_TURNS = 5
+POSTS_BLOCK_MAX = 12000        # what goes to the thread at once; older posts stay in history_search
+
+ISOLATED_NOTE = (
+    "[Scheduled routine « {name} » of this bot, in a session of its own: this is not your thread with the person, "
+    "and nobody is watching. Do not ask questions (decline any ask_user_question): pick the reasonable option "
+    "yourself. Your memory (MEMORY.md, memory/), your files and the reports below are your only continuity: read "
+    "what you need, and save in memory/ what the next run must know. Your final answer is posted to your thread as "
+    "one message from you: a few short lines (what is new, the full path of a file you wrote), no headings, unless "
+    "your SOUL.md or this routine's prompt asks for another form. Write nothing between tool calls. Never repeat "
+    "what your last report already said. If nothing is new or worth telling, reply exactly [SILENT].]\n\n"
+)
+
+
+def _clip(text: str, limit: int) -> str:
+    text = str(text or "").strip()
+    return text if len(text) <= limit else text[:limit].rsplit("\n", 1)[0].rstrip() + "\n[… cut]"
+
+
+def recent_exchanges(bot_id: str, *, turns: int = RECENT_TURNS, limit: int = RECENT_MAX) -> str:
+    """The thread's last exchanges in short (person, other bots, groups; not the routines' posts), oldest first."""
+    rows = [r for r in read_history(bot_id, limit=60) if r.get("source") not in ("post", "routine")][-turns:]
+    if not rows:
+        return ""
+    per = max(120, limit // max(1, len(rows)) - 40)      # the date and the names take ~40 of each line
+    lines = []
+    for r in rows:
+        when = time.strftime("%d/%m %H:%M", time.localtime(float(r.get("at") or 0)))
+        who = {"bot": "a bot", "group": "a group"}.get(str(r.get("source") or ""), "the person")
+        asked = " ".join(_strip_hidden(str(r.get("asked") or "")).split())
+        answer = " ".join(str(r.get("answer") or "").split())
+        line = f"- {when}, {who}: {asked[:per // 2]}" + (f" → you: {answer[:per // 2]}" if answer else "")
+        lines.append(line)
+    while len(lines) > 1 and len("\n".join(lines)) > limit:
+        lines.pop(0)                                       # the oldest goes first: this morning's decision stays
+    return "\n".join(lines)[:limit]
+
+
+def _strip_hidden(text: str) -> str:
+    """A turn's text without the hidden blocks joined to it (identity, memory note, routine posts)."""
+    for _ in range(6):
+        if text.startswith("[") and "\n]\n\n" in text[:20000] and text.startswith(
+                ("[Bot identity for", "[Bot memory note", "[Routine posts", "[Project notebook")):
+            text = text[text.find("\n]\n\n") + 4:]
+        else:
+            break
+    return text
+
+
+def isolated_prompt(bot_id: str, task: dict, *, bots_cli: str = "ornis-bots", recent: bool = True,
+                    precheck: str = "", project: str = "") -> str:
+    """The first (and only) message of a routine's own session: the notebook of its working folder (`project`:
+    ornis_code.project_context, as the thread's first message has it: rules, .ornis memory, plans), who the bot is,
+    the note above, its last report, the thread's last exchanges, what its guard found (precheck), then the
+    routine's prompt."""
+    name = re.sub(r"[«»\]\[]", "", str(task.get("title") or task.get("id") or ""))[:80]
+    parts = [str(project or ""), identity_block(bot_id, bots_cli=bots_cli), ISOLATED_NOTE.replace("{name}", name)]
+    last = task.get("last_output") if isinstance(task.get("last_output"), dict) else {}
+    if str(last.get("text") or "").strip():
+        when = time.strftime("%d/%m/%Y %H:%M", time.localtime(float(last.get("at") or 0)))
+        parts.append(f"[Your last report from this routine ({when}), already posted in your thread: do not say it "
+                     f"again, only what changed since.\n{_clip(last['text'], LAST_OUTPUT_MAX)}\n]\n\n")
+    if recent:
+        lines = recent_exchanges(bot_id)
+        if lines:
+            parts.append(f"[Your thread's last exchanges, in short (for decisions taken there; "
+                         f"`history_search` for more):\n{lines}\n]\n\n")
+    if str(precheck or "").strip():
+        parts.append(f"[What this routine's check found just now:\n{_clip(precheck, LAST_OUTPUT_MAX)}\n]\n\n")
+    parts.append(str(task.get("prompt") or ""))
+    return "".join(parts)
+
+
+def posts_file(bot_id: str) -> Path:
+    return bot_dir(bot_id) / "posts.jsonl"
+
+
+def read_posts(bot_id: str, limit: int = 200) -> list[dict]:
+    """The routines' posts in the thread, oldest first."""
+    try:
+        lines = posts_file(bot_id).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines[-max(1, limit):]:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("id") and str(row.get("text") or "").strip():
+            out.append(row)
+    return out
+
+
+def _write_posts(bot_id: str, rows: list[dict]) -> None:
+    path = posts_file(bot_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    system.private_write(path, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows[-POSTS_MAX:]))
+
+
+def post_routine(bot_id: str, task_id: str, name: str, text: str, *, run_id: str = "", session: str = "",
+                 at: float = 0) -> dict | None:
+    """A routine's answer, posted to its bot's thread without a model turn. None when there is nothing to post."""
+    text = strip_silent(text)
+    if not text or not get(bot_id):
+        return None
+    row = {"id": uuid.uuid4().hex[:16], "at": float(at or time.time()), "task": str(task_id or ""),
+           "name": str(name or "")[:120], "text": text[:LAST_OUTPUT_MAX * 2], "run": str(run_id or ""),
+           "session": str(session or ""), "delivered": False}
+    with _locked():
+        rows = read_posts(bot_id, limit=POSTS_MAX)
+        rows.append(row)
+        _write_posts(bot_id, rows)
+    try:
+        update(bot_id, {"preview": " ".join(text.split())[:120]})
+    except (ValueError, OSError):
+        pass
+    return row
+
+
+def take_posts_block(bot_id: str) -> str:
+    """The posts the thread's agent has not seen yet, as a hidden block for the next message it receives; marked as
+    delivered (once). Empty when there is none."""
+    with _locked():
+        rows = read_posts(bot_id, limit=POSTS_MAX)
+        fresh = [r for r in rows if not r.get("delivered")]
+        if not fresh:
+            return ""
+        for r in fresh:
+            r["delivered"] = True
+        try:
+            _write_posts(bot_id, rows)
+        except OSError:
+            return ""
+    lines, size = [], 0
+    for r in reversed(fresh):                          # the newest first while it fits, then back in order
+        when = time.strftime("%d/%m %H:%M", time.localtime(float(r.get("at") or 0)))
+        body = str(r.get("text") or "").replace("\n]", "\n ]")    # never closes the block early
+        line = f"- {when}, routine « {r.get('name') or r.get('task')} »:\n{body}"
+        if size + len(line) > POSTS_BLOCK_MAX and lines:
+            lines.append(f"- (and {len(fresh) - len(lines)} older: `history_search`)")
+            break
+        lines.append(line)
+        size += len(line)
+    lines.reverse()
+    return ("[Routine posts since your last turn: your routines ran in sessions of their own and posted these "
+            "messages in this thread, as yours (the person has seen them):\n" + "\n".join(lines) + "\n]\n\n")
 
 
 def _fold(text: str) -> str:
@@ -1506,7 +1667,11 @@ def identity_block(bot_id: str, *, bots_cli: str = "ornis-bots") -> str:
         f"`{bot_dir(bot_id) / 'skills'}`.\n"
         "- Keep memory tidy; never store secrets.\n"
         "- **Routines** = local cron tasks (`cron_create`, or the `ornis-cron` CLI when MCP is missing): they attach "
-        "to this bot and run **in this thread**. When the person asks for routines, create them now (a schedule that "
+        "to this bot. Each run is a **fresh session** (`context: isolated`, the default): it does not see this thread, "
+        "only your memory, files and its own last report, and its final answer is posted here. So write in its prompt "
+        "everything it needs (what to do, where to read and write, what to compare with). `context: thread` (inside "
+        "this thread, far costlier) only when it truly needs the conversation. When the person asks for routines, "
+        "create them now (a schedule that "
         "fits each recurring job, a prompt that says exactly what to do and where to write), then list them; never "
         "answer that you will remember. Preparing content is not publishing: a routine may draft and report, and "
         "anything public waits for the person's go.\n"
@@ -1711,8 +1876,8 @@ def export_bot(bot_id: str, dest, *, kind: str = "template", history: bool = Fal
     for t in _bot_routines(tid):
         if t.get("kind") == "script" and not backup:
             continue                       # a command for this computer: only in one's own backup
-        routines.append({k: t.get(k) for k in ("title", "description", "kind", "schedule", "prompt", "command")
-                         if t.get(k)})
+        routines.append({k: t.get(k) for k in ("title", "description", "kind", "schedule", "prompt", "command",
+                                                "context", *(("precheck",) if backup else ())) if t.get(k)})
     face = profile.get("face") or {}
     manifest = {
         "format": EXPORT_FORMAT,
@@ -1969,6 +2134,8 @@ def _import_routines(bot_id: str, rows: list, lang: str) -> int:
                 "prompt": str(r.get("prompt") or "") if kind == "chat" else "",
                 "command": str(r.get("command") or "") if kind == "script" else "",
                 "folder": folder, "bot": bot_id, "lang": lang[:2], "paused": True,   # the person turns them on
+                **({"context": r["context"]} if kind == "chat" and r.get("context") in ornis_cron.CONTEXTS else {}),
+                **({"precheck": str(r["precheck"])[:2000]} if kind == "chat" and r.get("precheck") else {}),
             }, create=True)
             count += 1
         except ValueError:

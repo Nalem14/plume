@@ -135,9 +135,13 @@ class Bots(QObject):
 
     def _routine_done(self, task_id, status, _summary):
         """A bot's routine ended on its own agent: a badge on the bot, unless its conversation is in front."""
-        bid = str((ornis_cron.get(task_id) or {}).get("bot") or "")
-        if bid and status == "ok" and not self._watching(bid):
-            ornis_bots.bump_unread(bid)
+        task = ornis_cron.get(task_id) or {}
+        bid = str(task.get("bot") or "")
+        last = (task.get("runs") or [{}])[0]
+        if bid and status == "ok" and not last.get("silent") and not self._watching(bid):
+            ornis_bots.bump_unread(bid)          # [SILENT] in a session of its own: nothing was posted
+        if bid and ornis_cron.context_of(task) == "isolated" and self._code.bot == bid:
+            self._code.syncBotExchanges()        # its post, in the thread open in front
         self.changed.emit()
 
     def _watching(self, bid: str) -> bool:

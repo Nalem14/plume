@@ -247,6 +247,16 @@ def _bot_turn_note(bot: str) -> str:
         return ""
 
 
+def _bot_posts(bot: str) -> str:
+    """What the bot's routines posted in its thread since its last turn (ornis_bots.take_posts_block), joined once to
+    the next message its thread's agent receives; never a reason for a turn to fail."""
+    try:
+        import ornis_bots  # noqa: PLC0415
+        return ornis_bots.take_posts_block(bot)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _forget_reads(bot: str, session: str):
     """After a summary, the hook must not point to reads that left the context (ornis_code_hook.forget_reads)."""
     try:
@@ -324,8 +334,8 @@ _TURN_SOURCE = {"bots_silent": "bot", "bots_group_turn": "group", "bots_routine_
 
 def _turn_source(row: dict) -> str:
     """Who began this turn of a bot's thread (as ornis_bots.turn_source), or "" for a row that begins none."""
-    if not row.get("ask"):
-        return ""
+    if not row.get("ask") or row.get("post"):
+        return ""                                  # a routine's post (posts.jsonl) is not a turn of the thread
     if row.get("kind") == "user":
         return "" if str(row.get("content") or "").startswith("/") else "person"
     return _TURN_SOURCE.get(str(row.get("key") or ""), "")
@@ -434,6 +444,7 @@ class CodeChat(QObject):
         self._cron_job = None            # {task_id, title, prev_mode} while a scheduled Code task runs here
         self._last_status = None         # bot: what its status bubble shows (_status_tick)
         self._bg_bots: dict[str, dict] = {}  # bot_id -> stashed live state while another conversation is viewed
+        self._home_bot = ""                  # the bot whose agent home holds the open conversation (an isolated routine run)
         self._bot_starts: dict[str, int] = {}  # bot_id -> its latest agent start (see _start)
         self._handed: dict[str, "CodeChat"] = {}   # session -> the window its live turn was handed to (adopt)
         # scheduled turns (a group or bot message) that ended because they were stopped (by the person, or by the
@@ -806,7 +817,7 @@ class CodeChat(QObject):
     def sessionsOf(self, folder):
         """The conversations of a project, most recent first: {id, title, when, updated}."""
         rows = sorted(self._index.get(str(folder), []), key=lambda s: (not s.get("pinned"), -float(s.get("updated") or 0)))
-        return [dict(s, when=_when(float(s.get("updated") or 0), self._app.lang)) for s in rows if not s.get("bot")]
+        return [dict(s, when=_when(float(s.get("updated") or 0), self._app.lang)) for s in rows if not (s.get("bot") or s.get("isolated"))]
 
     @Property("QVariantList", notify=changed)
     def recent(self):
@@ -816,7 +827,7 @@ class CodeChat(QObject):
         out = []
         for folder, rows in self._index.items():
             for s in rows:
-                if s.get("bot"):
+                if s.get("bot") or s.get("isolated"):     # a bot's isolated routine run: under its routine
                     continue
                 out.append(dict(s, folder=folder, folderName=self._display_name(folder),
                                 when=_when(float(s.get("updated") or 0), self._app.lang),
@@ -834,7 +845,7 @@ class CodeChat(QObject):
         """The Code tab's folders: where Ornis has worked (and the one open), most recent first."""
         last = {}
         for folder, rows in self._index.items():
-            rows = [r for r in rows if not r.get("bot")]
+            rows = [r for r in rows if not (r.get("bot") or r.get("isolated"))]
             if not rows:
                 continue
             last[folder] = max([float(r.get("updated") or 0) for r in rows] + [0])
@@ -1090,6 +1101,7 @@ class CodeChat(QObject):
             self._bot_brief = False
         if self._bot and not text.startswith("/"):
             head += _bot_turn_note(self._bot)    # keep memory as it goes; save it before a summary
+            head += _bot_posts(self._bot)        # its routines' posts since its last turn (shown, not yet seen by it)
         elif (not text.startswith("/") and not self._flushed and folder and ornis_code.ornis_dir(folder).is_dir()
               and int(self._usage.get("used") or 0) >= ornis_code.compact_at(self._bot) * FLUSH_AT):
             self._flushed = True                 # once until the next summary (lot 2 of the harness plan)
@@ -1580,8 +1592,12 @@ class CodeChat(QObject):
             self.attachmentsChanged.emit()
         if session_id:
             self._title = next((s.get("title", "") for s in self._index.get(folder, []) if s.get("id") == session_id), "")
+        # a bot's routine run in a session of its own (cron « isolated »): it lives in that bot's agent home, opened
+        # as a plain conversation (not the bot's thread)
+        self._home_bot = "" if self._bot or not session_id else str(next(
+            (s.get("isolated") or "" for s in self._index.get(folder, []) if s.get("id") == session_id), "") or "")
         same = (self._agent is not None and self._agent.alive() and self._folder == folder
-                and getattr(self._agent, "bot", "") == self._bot)
+                and getattr(self._agent, "bot", "") == (self._bot or self._home_bot))
         self._folder = folder
         self._later, self._retract, self._git, self._forced = [], False, {}, None
         self.laterChanged.emit()
@@ -1643,6 +1659,7 @@ class CodeChat(QObject):
         self._error, self._progress_pc = "", -1
         self.changed.emit()
         folder, bot = self._folder, self._bot
+        home_bot = bot or getattr(self, "_home_bot", "")
         # one agent at a time: a start overtaken by another (two conversations opened quickly) is closed when ready;
         # two agents on the same conversation each wrote the answer, mixed in one bubble (« Je reprends… » twice, 05/11)
         self._starts = getattr(self, "_starts", 0) + 1
@@ -1659,13 +1676,13 @@ class CodeChat(QObject):
                 ornis_code.prepare_project(folder, getattr(self._app, "_lang", "fr"))   # its skills/ for skill_paths
                 ornis_code.fetch_context(creds["url"], creds["token"])   # the offer's context (64K, 128K, 256K)
                 ornis_code.write_home(creds["url"], getattr(self._app, "_lang", "fr"), folder,
-                                      "high", bot=bot)   # never a setting: DeepSeek reasons « high » (11/11)
+                                      "high", bot=home_bot)   # never a setting: DeepSeek reasons « high » (11/11)
                 agent = ornis_code.Agent(exe, Path(folder), creds["token"],
                                          on_update=lambda sid, u: _emit_safe(self._update, holder[0] if holder else None, sid, u),
                                          on_permission=lambda rid, sid, tool, opts: self._permission.emit(rid, sid, tool, opts),
                                          on_exit=lambda code, err: self._exited.emit(code, err),
                                          on_question=lambda rid, sid, qs: self._question.emit(rid, sid, qs),
-                                         gateway_url=str(creds.get("url") or ""), bot=bot)
+                                         gateway_url=str(creds.get("url") or ""), bot=home_bot)
                 holder.append(agent)
                 agent.start()
                 # Overtaken by another start: closed — unless it is still the latest start of its bot. That bot may
@@ -1696,7 +1713,7 @@ class CodeChat(QObject):
             self._fail(problem)
             return
         bot = getattr(agent, "bot", "") or ""
-        if bot and bot in self._bg_bots and self._bot != bot:
+        if bot and bot in self._bg_bots and self._bot != bot and bot != self._home_bot:
             bg = self._bg_bots[bot]
             if bg.get("agent") is not None and bg["agent"] is not agent:    # it has one already: never two
                 threading.Thread(target=agent.close, daemon=True).start()
@@ -1706,7 +1723,8 @@ class CodeChat(QObject):
             self._bg_attach(bg)
             self.changed.emit()
             return
-        if self._folder != str(agent.folder) or bot != self._bot or self._agent is not None:   # another folder, or another agent, meanwhile
+        if (self._folder != str(agent.folder) or bot != (self._bot or self._home_bot)
+                or self._agent is not None):   # another folder, or another agent, meanwhile
             if agent is not self._agent:
                 threading.Thread(target=agent.close, daemon=True).start()
             return
@@ -1770,7 +1788,7 @@ class CodeChat(QObject):
                     except Exception:  # noqa: BLE001
                         pass
                 if bot and not text.startswith("/"):
-                    head += _bot_turn_note(bot)
+                    head += _bot_turn_note(bot) + _bot_posts(bot)
                 blocks = [ornis_code.text_block(head + text)]
                 if not session:
                     created = agent.new_session()
@@ -2690,6 +2708,7 @@ class CodeChat(QObject):
             history = ornis_bots.read_history(self._bot)
         except Exception:  # noqa: BLE001
             return
+        history = [h for h in history if h.get("source") != "post"]    # a routine's own session: not this thread
         rows = [r for r in self._items.rows if r.get("kind") != "day"]
         turns = [i for i, r in enumerate(rows) if _turn_source(r)]
         j = len(history) - 1
@@ -2747,6 +2766,7 @@ class CodeChat(QObject):
     def syncBotExchanges(self):
         if not self._bot or self._replaying:
             return
+        self._sync_routine_posts()
         import ornis_bots
         profile = ornis_bots.get(self._bot) or {}
         seen = profile.get("exchange_seen") or {}
@@ -2774,6 +2794,28 @@ class CodeChat(QObject):
                 self._items.rows[at].update(group)
                 self._items.touch(at)
 
+    def _sync_routine_posts(self):
+        """The answers of the bot's routines that ran in sessions of their own (posts.jsonl): in the thread at their
+        hour, each as « Routine « name » » then the bot's message, as a routine of the thread shows."""
+        if self._busy:
+            return                                 # after the turn: rows inserted mid-turn shift the streamed ones
+        try:
+            import ornis_bots  # noqa: PLC0415
+            posts = ornis_bots.read_posts(self._bot)
+        except Exception:  # noqa: BLE001
+            return
+        have = {r.get("id") for r in self._items.rows}
+        for post in posts:
+            pid = "post-" + str(post["id"])
+            if pid in have:
+                continue
+            ts = float(post.get("at") or 0) or time.time()
+            name = str(post.get("name") or "")
+            self._place_dated({"kind": "notice", "id": pid + "-head", "key": "bots_routine_turn" if name else "bots_routine_any",
+                               "content": name, "ask": True, "post": True, "at": ts, "when": _clock(ts)})
+            self._place_dated({"kind": "agent", "id": pid, "content": str(post.get("text") or ""), "post": True,
+                               "at": ts, "when": _clock(ts)})
+
     @staticmethod
     def _clean_row_text(row: dict, is_bot: bool = False):
         if row.get("kind") == "user":
@@ -2789,12 +2831,15 @@ class CodeChat(QObject):
         if row.get("kind") == "user":
             for _ in range(6):
                 body = row["content"]
-                if body.startswith(("[Project notebook", "[Bot identity for", "[Bot memory note", "[Project memory note")):
+                if body.startswith(("[Project notebook", "[Bot identity for", "[Bot memory note", "[Project memory note",
+                                    "[Routine posts", "[Your last report", "[Your thread's last",
+                                    "[What this routine's check")):
                     cut = body.find("\n]\n\n")
                     if cut < 0:
                         break
                     row["content"] = body[cut + 4:]
-                elif body.startswith(("[Files of the working folder", "[The working folder is empty.]")):
+                elif body.startswith(("[Files of the working folder", "[The working folder is empty.]",
+                                      "[Scheduled routine")):
                     cut = body.find("]\n\n")
                     if cut < 0:
                         break

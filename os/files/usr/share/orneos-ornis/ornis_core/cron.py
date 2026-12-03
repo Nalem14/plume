@@ -38,9 +38,13 @@ BOT_CRON_NOTE = (
     "Write nothing between tool calls. If nothing is new or worth telling, reply exactly [SILENT].]\n\n"
 )
 SCRIPT_TIMEOUT = 600
+PRECHECK_TIMEOUT = 60
 BG_SILENT = 15 * 60       # a routine in the background with no sign of life this long is stuck: stopped
 BG_MAX = 60 * 60          # and none runs longer: it holds its conversation (and its bot) meanwhile
 BG_PARALLEL = 3           # conversation routines on their own agent at once (each bot's routines still one by one)
+ISO_PARALLEL = 3          # bots' routines in a session of their own at once (one per bot: its browser and files)
+ISO_KEEP = 30 * 86400     # their sessions are deleted after this (the runs list keeps its line)
+ISO_PRUNE_EVERY = 6 * 3600
 MAX_SCRIPT_OUT = 12000
 
 
@@ -54,6 +58,7 @@ class Cron(QObject):
     finished = Signal(str, str, str)        # task_id, status, summary — for notifications
     _done = Signal(str, str, str, str, str)  # task_id, status, summary, folder, session
     _register = Signal(str, str, str, str)  # folder, session, title, task_id — from a worker, applied on the GUI thread
+    _checked = Signal(str, bool, str, bool)  # task_id, passed, output, manual — a routine's guard (precheck) done
 
     def __init__(self, app, code):
         super().__init__()
@@ -73,9 +78,15 @@ class Cron(QObject):
         self._bg_runs: dict[str, dict] = {}           # run id -> live chat on its own agent: {task, run, session, agent, ctl}
         self._ui_run: dict | None = None              # cron running inside the window's CodeChat
         self._worker_runs: dict[str, dict] = {}       # task id -> a bot's routine in a worker: {run, folder, title, started, bot, ctl}
+        # a bot's routine in a session of its own (context « isolated »): never waits for the bot's thread, but one at a
+        # time per bot (they share its browser profile and its files). Not in running_bots: the thread stays free.
+        self._iso_runs: dict[str, dict] = {}          # run id -> {task, run, session, agent, bot, ctl}
+        self._pruned_at = 0.0
+        self._prechecking: set[str] = set()           # task ids whose guard command runs now
         self._dirty = False                           # cron.json written by the tick's bookkeeping
         self._done.connect(self._on_done)
         self._register.connect(self._register_session)
+        self._checked.connect(self._on_checked)
         self._code.cronDone.connect(self._on_code_cron_done)
         self._code.cronSession.connect(self._on_code_cron_session)
         QTimer.singleShot(0, self._hook_workers)
@@ -138,7 +149,12 @@ class Cron(QObject):
         return bool(bot) and any(r.get("bot") == bot for r in list(self._bg_runs.values()))
 
     def _bg_of_session(self, session: str):
-        return next((r for r in self._bg_runs.values() if session and r.get("session") == session), None)
+        return next((r for r in [*self._bg_runs.values(), *self._iso_runs.values()]
+                     if session and r.get("session") == session), None)
+
+    def _iso_busy(self, bot: str) -> bool:
+        """A routine of this bot runs in a session of its own now."""
+        return bool(bot) and any(r.get("bot") == bot for r in list(self._iso_runs.values()))
 
     @Slot(str)
     def toggleExpand(self, task_id):
@@ -156,6 +172,11 @@ class Cron(QObject):
     @Slot(str, str)
     def openRun(self, folder, session_id):
         folder, session_id = str(folder or ""), str(session_id or "")
+        if session_id:
+            # where it was registered (a bot's routine runs in the bot's working folder, not the task's)
+            index = system.read_json(ornis_code.ROOT / "sessions.json", {})
+            folder = next((f for f, rows in index.items() if isinstance(rows, list)
+                           and any(isinstance(r, dict) and r.get("id") == session_id for r in rows)), folder)
         if not folder or not session_id:
             return
         # Already the live Code conversation (cron running in the UI): just show it
@@ -208,7 +229,12 @@ class Cron(QObject):
             except ValueError:
                 pass
             bot = str(task.get("bot") or "")
-            if bot and bot in self._bot_busy_now():
+            if ornis_cron.context_of(task) == "isolated" and self._iso_busy(bot):
+                import ornis_bots  # noqa: PLC0415
+                name = (ornis_bots.get(bot) or {}).get("title") or bot
+                self.toast.emit(self._t("cron_after_routine", "Une autre routine de %1 tourne : celle-ci part juste après")
+                                .replace("%1", name))
+            elif bot and bot in self._bot_busy_now():
                 import ornis_bots  # noqa: PLC0415
                 name = (ornis_bots.get(bot) or {}).get("title") or bot
                 self.toast.emit(self._t("cron_after_bot", "%1 finit ce qu’il fait : la routine part juste après")
@@ -553,7 +579,7 @@ class Cron(QObject):
             if now - beat >= BG_SILENT or now - ctl["started"] >= BG_MAX:
                 ctl["stopped"] = True
                 runner.stop_task(tid)        # in front or set aside, also one whose agent never came
-        for bg in list(self._bg_runs.values()):
+        for bg in [*self._bg_runs.values(), *self._iso_runs.values()]:
             self._stop_one(bg, now)
 
     def _runner_of_job(self, task_id: str):
@@ -599,7 +625,8 @@ class Cron(QObject):
                 rid = r.get("id")
                 if self._ui_run and self._ui_run.get("run") == rid:
                     continue
-                if rid in self._bg_runs or any(w.get("run") == rid for w in self._worker_runs.values()):
+                if (rid in self._bg_runs or rid in self._iso_runs
+                        or any(w.get("run") == rid for w in self._worker_runs.values())):
                     continue
                 age = now - float(r.get("started") or 0)
                 # chat turns can be long; scripts use SCRIPT_TIMEOUT. Still unblock after 15 min orphan.
@@ -621,6 +648,9 @@ class Cron(QObject):
     def _on_tick(self):
         self._reap_stale()
         now = time.time()
+        if now - self._pruned_at > ISO_PRUNE_EVERY:
+            self._pruned_at = now
+            threading.Thread(target=prune_isolated, daemon=True, name="ornis-cron-prune").start()
         for t in list(self._tasks):
             if t.get("paused") or t.get("pending"):
                 continue
@@ -653,7 +683,7 @@ class Cron(QObject):
         age = now - prev
         period = ornis_cron.period_seconds(t["schedule"])
         last = next((r for r in (t.get("runs") or [])
-                     if r.get("status") in ("ok", "error", "deferred", "missed")), None)
+                     if r.get("status") in ("ok", "error", "deferred", "missed", "skipped")), None)
         try:
             if float((last or {}).get("started") or 0) >= prev - 30:
                 ornis_cron.bump_next(t["id"], now)        # that slot already ran (or was marked missed)
@@ -690,11 +720,14 @@ class Cron(QObject):
         self._dirty = False
         self._reload()
 
-    def _start(self, task: dict, manual: bool = False) -> bool:
-        """Begin a run. Returns True once work has started (or a defer was recorded)."""
+    def _start(self, task: dict, manual: bool = False, checked: str | None = None) -> bool:
+        """Begin a run. Returns True once work has started (or a defer was recorded). `checked`: what the routine's
+        guard printed (it passed), joined to its prompt."""
         if not task:
             return False
         tid = task["id"]
+        if tid in self._prechecking:
+            return False
         task = ornis_cron.get(tid) or task
         if any(r.get("status") == "running" for r in task.get("runs") or []):
             return False
@@ -716,7 +749,10 @@ class Cron(QObject):
             task = dict(task, folder=ornis_bots.working_folder(bot))
             # a conversation routine runs in the bot's own thread: it waits for the bot's turn to end. A script does
             # not use the thread: it never waits (09/11: a bot's test script « queued » while the bot was talking)
-            if task.get("kind") == "chat" and bot in self._bot_busy_now():
+            # a routine in a session of its own (isolated) does not wait for the thread: only for its bot's other
+            # isolated run (they share its browser and files)
+            isolated = ornis_cron.context_of(task) == "isolated"
+            if task.get("kind") == "chat" and (self._iso_busy(bot) if isolated else bot in self._bot_busy_now()):
                 if manual:
                     ornis_cron.patch(tid, {"force_run": True}, self._lang())
                 return False
@@ -748,10 +784,23 @@ class Cron(QObject):
                 pass
             self._reload()
             return True
+        if task.get("kind") == "chat" and checked is None and str(task.get("precheck") or "").strip():
+            self._begin_run(tid, manual)
+            self._precheck(task, manual)
+            return True
+        if task.get("kind") == "chat" and ornis_cron.context_of(task) == "isolated":
+            if len(self._iso_runs) >= ISO_PARALLEL:
+                return False  # keep force_run / due next_run for the next tick
+            self._begin_run(tid, manual)
+            self._run_isolated(task, precheck=checked or "")
+            return True
         if task.get("kind") == "chat":
             if not self._chat_room(bot):
                 return False  # keep force_run / due next_run for the next tick
             self._begin_run(tid, manual)
+            if checked:
+                task = dict(task, prompt=str(task.get("prompt") or "")
+                            + f"\n\n[What this routine's check found just now:\n{checked[:8000]}\n]")
             self._run_chat(task)
             return True
         if self._script_n >= 2:
@@ -1014,7 +1063,8 @@ class Cron(QObject):
                         import ornis_bots  # noqa: PLC0415
                         bots_cli = str((ornis_code.ROOT / "bin" / "ornis-bots").resolve())
                         body = (ornis_bots.identity_block(bot, bots_cli=bots_cli)
-                                + ornis_bots.turn_note(bot, ornis_code.compact_at(bot)) + prompt)
+                                + ornis_bots.turn_note(bot, ornis_code.compact_at(bot))
+                                + ornis_bots.take_posts_block(bot) + prompt)
                     except Exception:  # noqa: BLE001
                         pass
                 said.clear()                     # a resumed thread replays its past: only this turn's answer
@@ -1057,16 +1107,238 @@ class Cron(QObject):
 
         threading.Thread(target=work, daemon=True, name=f"ornis-cron-{task['id']}").start()
 
+    def _precheck(self, task: dict, manual: bool) -> None:
+        """A routine's guard (Hermes' monitor_script): its command runs first, off the window's thread; the routine
+        goes on (_on_checked) only when it exits 0 with some output. No model call otherwise."""
+        tid = task["id"]
+        command = str(task.get("precheck") or "").strip()
+        folder = str(task.get("folder") or "")
+        if task.get("bot"):
+            try:
+                import ornis_bots  # noqa: PLC0415
+                folder = ornis_bots.working_folder(str(task["bot"]))
+            except Exception:  # noqa: BLE001
+                pass
+        info = ornis_shell.classify(command)
+        if info.get("blocked") or ornis_code._against_itself(command, {}) or info.get("sensitive") \
+                or info.get("level") == "admin":
+            self._skip(tid, self._t("cron_blocked", "Commande refusée"), "error")
+            return
+        self._prechecking.add(tid)
+
+        def work():
+            passed, out = False, ""
+            try:
+                flags = subprocess.CREATE_NO_WINDOW if system.WINDOWS else 0
+                proc = subprocess.run(command, shell=True, cwd=folder or None, capture_output=True, text=True,
+                                      timeout=PRECHECK_TIMEOUT, creationflags=flags)
+                out = (proc.stdout or "").strip()[-MAX_SCRIPT_OUT:]
+                passed = proc.returncode == 0 and bool(out)
+            except (subprocess.TimeoutExpired, OSError, ValueError) as err:
+                out = str(err)[:200]
+            self._checked.emit(tid, passed, out, manual)
+
+        threading.Thread(target=work, daemon=True, name=f"ornis-cron-check-{tid}").start()
+
+    def _skip(self, tid: str, summary: str, status: str = "skipped") -> None:
+        now = time.time()
+        try:
+            ornis_cron.add_run(tid, {"id": str(uuid.uuid4()), "started": now, "ended": now, "status": status,
+                                     "summary": summary[:300]})
+        except ValueError:
+            pass
+        self._reload()
+
+    def _on_checked(self, tid, passed, out, manual):
+        self._prechecking.discard(tid)
+        if not passed:
+            self._skip(tid, self._t("cron_skipped", "Rien à faire"))
+            return
+        task = ornis_cron.get(tid)
+        if not task or not self._start(task, manual=manual, checked=out):
+            try:
+                ornis_cron.patch(tid, {"force_run": True}, self._lang())   # its bot is busy: checked again soon
+            except ValueError:
+                pass
+
+    def _run_isolated(self, task: dict, precheck: str = ""):
+        """A bot's routine in a session of its own (Hermes' « cron sessions are fresh per fire »): its first call
+        weighs the bot's identity, its last report and the routine, not the whole thread. Its final answer is posted
+        to the thread without a model turn (ornis_bots.post_routine); [SILENT] posts nothing. The bot's thread
+        (profile « session ») is never touched."""
+        import ornis_bots  # noqa: PLC0415
+        tid = task["id"]
+        bot = str(task.get("bot") or "").strip()
+        run_id = str(uuid.uuid4())
+        started = time.time()
+        ornis_cron.add_run(tid, {"id": run_id, "started": started, "status": "running", "context": "isolated",
+                                 "summary": self._t("cron_starting", "Démarrage…")})
+        folder = Path(ornis_bots.working_folder(bot))
+        name = re.sub(r"[«»\]\[]", "", str(task.get("title") or tid))[:80]
+        day = datetime.now().strftime("%d %b").lstrip("0")
+        title = f"{task.get('title') or tid} · {day}"
+        if bot not in self._bot_busy_now():
+            try:
+                # a routine starts a new chain, as a message from the person does (not while the thread is in one)
+                ornis_bots.update(bot, {"peer_depth": 0, "group_depth": 0})
+            except (ValueError, OSError):
+                pass
+        ctl = {"started": time.time(), "beat": time.time(), "stopped": False}     # the watchdog's (_reap_stale)
+        iso = {"task": tid, "run": run_id, "session": "", "agent": None, "bot": bot, "ctl": ctl}
+        self._iso_runs[run_id] = iso
+        self._reload()
+
+        def work():
+            session = ""
+            status, summary = "error", self._t("cron_failed", "Échec")
+            agent = None
+            silent = False
+            usage = {"first": 0, "last": 0}
+            answer = [""]                       # the text after the last tool call: the routine's final answer
+            try:
+                account = self._app.account()
+                if not account:
+                    raise RuntimeError("offline")
+                exe = ornis_code.install(lambda *_: None)
+                creds = ornis_code.credentials(*account)
+                ornis_code.prepare_project(str(folder), self._lang())
+                # its own home (routine=True): lighter instructions and tools than the thread's, whose cache stays
+                ornis_code.write_home(creds["url"], self._lang(), str(folder), "high", bot=bot, routine=True)
+
+                def on_permission(rid, sid, tool, opts):
+                    kind = str((tool or {}).get("kind") or "")
+                    raw = (tool or {}).get("rawInput") if isinstance((tool or {}).get("rawInput"), dict) else {}
+                    verdict = ornis_code.decide("auto", {"kind": kind, "rawInput": raw or {},
+                                                         "locations": (tool or {}).get("locations") or [],
+                                                         "content": (tool or {}).get("content") or []},
+                                                sandboxed=bool(ornis_code.sandbox_kind()), folder=str(folder), bot=bot)
+                    if verdict == "ask":
+                        verdict = "reject"
+                    want = "allow_once" if verdict == "allow" else "reject_once"
+                    pick = next((o for o in (opts or []) if isinstance(o, dict) and o.get("kind") == want), None)
+                    if agent:
+                        outcome = {"outcome": "selected", "optionId": pick.get("optionId")} if pick else {"outcome": "cancelled"}
+                        agent.answer(rid, {"outcome": outcome})
+
+                def on_question(rid, sid, qs):
+                    if agent:
+                        agent.answer(rid, {"action": "decline"})
+
+                last_beat = [0.0]
+
+                def on_update(sid, update):
+                    if not isinstance(update, dict):
+                        return
+                    ctl["beat"] = time.time()
+                    kind = str(update.get("sessionUpdate") or "")
+                    if kind == "agent_message_chunk":
+                        content = update.get("content")
+                        answer[0] += str(content.get("text") or "") if isinstance(content, dict) else ""
+                    elif kind == "tool_call":
+                        answer[0] = ""          # what it wrote before a tool call is not its answer
+                    elif kind == "usage_update":
+                        # never ornis_bots.note_usage: that count is the thread's (its summary note)
+                        used = int(update.get("used") or 0)
+                        usage["first"] = usage["first"] or used
+                        usage["last"] = used
+                    now = time.time()
+                    if now - last_beat[0] < 2.0:
+                        return
+                    label = ""
+                    if kind in ("tool_call", "tool_call_update"):
+                        label = str(update.get("title") or update.get("kind") or "")[:120]
+                    elif kind in ("agent_message_chunk", "agent_thought_chunk"):
+                        label = self._t("cron_working", "En cours…")
+                    if not label:
+                        return
+                    last_beat[0] = now
+                    try:
+                        ornis_cron.update_run(tid, run_id, {"summary": label})
+                        self._done.emit("", "progress", label, str(folder), session)
+                    except ValueError:
+                        pass
+
+                agent = ornis_code.Agent(exe, folder, creds["token"],
+                                         on_permission=on_permission, on_question=on_question,
+                                         on_update=on_update, sandbox=True,
+                                         gateway_url=str(creds.get("url") or ""), bot=bot, routine=True)
+                agent.start()
+                session = str(agent.new_session().get("sessionId") or "")
+                if not session:
+                    raise RuntimeError("no session")
+                iso.update(session=session, agent=agent)
+                agent.set_mode(session, "auto")
+                self._register.emit(str(folder), session, title, tid)
+                ornis_cron.update_run(tid, run_id, {"session": session,
+                                                    "summary": self._t("cron_working", "En cours…")})
+                bots_cli = str((ornis_code.ROOT / "bin" / "ornis-bots").resolve())
+                body = ornis_bots.isolated_prompt(bot, ornis_cron.get(tid) or task, bots_cli=bots_cli,
+                                                  precheck=precheck,
+                                                  project=ornis_code.project_context(str(folder)))
+                result = agent.prompt(session, [ornis_code.text_block(body)])
+                stop = str((result or {}).get("stopReason") or "")
+                status = "ok" if stop in ("end_turn", "max_tokens", "") else "error"
+                if status == "ok":
+                    text = ornis_bots.strip_silent(answer[0])
+                    if text:
+                        ornis_bots.post_routine(bot, tid, name, text, run_id=run_id, session=session)
+                        ornis_bots.record_turn(bot, f"[Scheduled routine « {name} »] " + str(task.get("prompt") or ""),
+                                               text, started=started, source="post", task=tid)
+                        try:
+                            ornis_cron.set_fields(tid, {"last_output": {"at": time.time(), "run": run_id,
+                                                                        "text": text[:ornis_bots.LAST_OUTPUT_MAX]}})
+                        except ValueError:
+                            pass
+                        summary = " ".join(text.split())[:200]
+                    else:
+                        silent = True
+                        summary = self._t("cron_silent", "Rien de neuf")
+                else:
+                    summary = stop or summary
+            except ornis_code.Unavailable as err:
+                code = err.args[0] if err.args else "failed"
+                status, summary = "error", self._t(f"code_{code}", str(code))
+            except Exception as err:  # noqa: BLE001
+                print("Ornis cron isolated:", type(err).__name__, err, flush=True)
+                detail = str(err).strip()
+                base = self._t("cron_failed", "Échec")
+                status, summary = "error", (f"{base} — {detail}" if detail else base)[:300]
+            finally:
+                if ctl["stopped"]:
+                    status, summary = "error", self._t("cron_stuck", "Arrêtée : plus de nouvelles depuis 15 min")
+                self._iso_runs.pop(run_id, None)
+                try:
+                    if agent:
+                        agent.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    ornis_cron.update_run(tid, run_id, {
+                        "status": status, "summary": summary[:300], "ended": time.time(), "session": session,
+                        "duration": round(time.time() - started, 1), "silent": silent,
+                        "context_first": usage["first"], "context_last": usage["last"],
+                    })
+                except ValueError:
+                    pass                        # task deleted meanwhile: still free the bot below
+                self._done.emit(tid, status, summary, str(folder), session)
+
+        threading.Thread(target=work, daemon=True, name=f"ornis-cron-iso-{tid}").start()
+
     def _on_done(self, task_id, status, summary, folder, session):
         if status == "progress":
             self._reload()
             return
         self._reload()
         self.finished.emit(task_id, status, summary)
-        title = (ornis_cron.get(task_id) or {}).get("title") or task_id
-        if hasattr(self._app, "notify"):
+        task = ornis_cron.get(task_id) or {}
+        title = task.get("title") or task_id
+        run = (task.get("runs") or [{}])[0]
+        opens = session if status == "ok" else ""
+        if run.get("context") == "isolated" and status == "ok":
+            opens = _bot_session(str(task.get("bot") or ""))      # its post is in the bot's thread: open that
+        if hasattr(self._app, "notify") and not run.get("silent"):  # [SILENT]: nothing posted, nothing to tell
             try:
-                self._app.notify(title, summary, session if status == "ok" else "")
+                self._app.notify(title, summary, opens)
             except Exception:  # noqa: BLE001
                 pass
         if session and folder:
@@ -1088,8 +1360,12 @@ class Cron(QObject):
             found["renamed"] = True
             found["cron"] = cron_id
             found["updated"] = time.time()
-            bot = str((ornis_cron.get(cron_id) or {}).get("bot") or "")
-            if bot:
+            task = ornis_cron.get(cron_id) or {}
+            bot = str(task.get("bot") or "")
+            if bot and (found.get("isolated") or (ornis_cron.context_of(task) == "isolated"
+                                                  and session != str(_bot_session(bot)))):
+                found["isolated"] = bot     # a run of its own: openable from the routine, never the bot's thread
+            elif bot:
                 found["bot"] = bot
             system.private_write(idx, json.dumps(data, ensure_ascii=False))
             # refresh CodeChat index if it has one
@@ -1160,6 +1436,59 @@ class Cron(QObject):
             self._done.emit(task["id"], status, summary, str(folder), "")
 
         threading.Thread(target=work, daemon=True, name=f"ornis-cron-sh-{task['id']}").start()
+
+
+def _bot_session(bot: str) -> str:
+    try:
+        import ornis_bots  # noqa: PLC0415
+        return str((ornis_bots.get(bot) or {}).get("session") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def prune_isolated(now: float | None = None, keep: float = ISO_KEEP) -> int:
+    """Deletes the sessions of bots' isolated routine runs older than `keep` (their folder in the bot's agent home,
+    their row in sessions.json). Never a bot's thread. Returns how many went."""
+    now = time.time() if now is None else now
+    idx = ornis_code.ROOT / "sessions.json"
+    gone = 0
+    try:
+        data = system.read_json(idx, {})
+    except OSError:
+        return 0
+    changed = False
+    for folder, rows in list(data.items()):
+        if not isinstance(rows, list):
+            continue
+        kept = []
+        for row in rows:
+            bot = str((row or {}).get("isolated") or "") if isinstance(row, dict) else ""
+            sid = str(row.get("id") or "") if bot else ""
+            old = bot and now - float(row.get("updated") or row.get("created") or now) > keep
+            if not old or not sid or sid == _bot_session(bot) or not re.fullmatch(r"[A-Za-z0-9-]{8,80}", sid):
+                kept.append(row)
+                continue
+            try:
+                # Vibe keeps every session's store under the Code home (config.toml [session_logging] save_dir), a
+                # bot's too; its own home is looked at as well
+                bases = {ornis_code.home() / "logs" / "session", ornis_code.home(bot) / "logs" / "session"}
+            except ValueError:
+                kept.append(row)
+                continue
+            import shutil  # noqa: PLC0415
+            for base in bases:
+                for path in (base / "unified" / sid, base / "plugins" / "data" / sid):
+                    if path.is_dir():
+                        shutil.rmtree(path, ignore_errors=True)
+            gone += 1
+            changed = True
+        data[folder] = kept
+    if changed:
+        try:
+            system.private_write(idx, json.dumps(data, ensure_ascii=False))
+        except OSError:
+            pass
+    return gone
 
 
 def re_slug(text: str) -> str:

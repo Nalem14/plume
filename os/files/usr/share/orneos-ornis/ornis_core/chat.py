@@ -1459,6 +1459,12 @@ class Chat(QObject):
                 self._screenshotDone.emit("")
         self._bg(work)
 
+    @Slot(result=str)
+    def cameraPath(self):
+        """Where the webcam's photo goes (« + › Prendre une photo »): the cache, as a pasted image."""
+        FILES.mkdir(parents=True, exist_ok=True)
+        return str(FILES / f"Photo {datetime.now().strftime('%Y-%m-%d %H.%M.%S')}.jpg")
+
     def _on_screenshot(self, path):
         if path and Path(path).is_file():
             self.addFiles([path])

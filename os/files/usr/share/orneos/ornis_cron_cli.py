@@ -24,6 +24,7 @@ commands:
   list
   create   '{"id":"…","title":"…","schedule":"*/15 * * * *","kind":"chat","prompt":"…","folder":"…"}'
   update   '{"id":"…","schedule":"0 8 * * *",…}'
+           a bot's routine: "context":"isolated" (fresh session per run, default) or "thread" (inside its thread)
   pause    '{"id":"…"}'
   resume   '{"id":"…"}'
   run      '{"id":"…"}'

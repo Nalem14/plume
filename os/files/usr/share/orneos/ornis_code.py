@@ -164,11 +164,42 @@ def forget(server: str, user: str) -> None:
     system.secret_delete(_secret_entry(server, user))
 
 
-def home(bot: str = "") -> Path:
+def home(bot: str = "", routine: bool = False) -> Path:
+    """The agent's home (VIBE_HOME: its AGENTS.md, config). `routine`: a bot's routine in a session of its own (cron
+    « isolated »), with a lighter configuration than its thread's (ROUTINE_SECTIONS, ornis_bots_mcp.ROUTINE_TOOLS)."""
     if bot:
         import ornis_bots
-        return ROOT / "bot-homes" / ornis_bots._ok_id(bot)
+        return ROOT / "bot-homes" / (ornis_bots._ok_id(bot) + (".routine" if routine else ""))
     return ROOT / "home"
+
+
+# A bot's routine in a session of its own (03/12): its first call weighed 13.1 k tokens, 11.5 k of them fixed (Vibe's
+# instructions, ours, the tools). Left out of ours, only what needs the person there: making routines (the bot's
+# identity block says it already), and in the notebook the style, plans and « / » commands written at their request,
+# and offering a skill. Memory, tmp/, skills, history stay: a routine uses them. Its tools stay all (Vibe
+# loads MCP tools on demand: leaving some out saved nothing). The bot's thread keeps everything (its own home).
+ROUTINE_SECTIONS = ("# Local cron tasks",)
+ROUTINE_BULLETS = ("- `SOUL.md`", "- `plans/`", "- `commands/`")   # rules.md stays: it protects rules.local.md
+ROUTINE_SENTENCES = ("After you worked out a\n  procedure of several steps that will come back, offer in one line to make it a skill; write it when the user\n  agrees or asks. ",)
+
+
+def routine_prompt(text: str) -> str:
+    """AGENTS.md for a bot's isolated routine: without ROUTINE_SECTIONS (heading to next heading), ROUTINE_BULLETS
+    (the bullet and its indented lines) and ROUTINE_SENTENCES."""
+    out, skip_section, skip_bullet = [], False, False
+    for line in text.splitlines(keepends=True):
+        if line.startswith("# "):
+            skip_section = line.startswith(ROUTINE_SECTIONS)
+        if line.startswith("- "):
+            skip_bullet = line.startswith(ROUTINE_BULLETS)
+        elif not line.startswith("  "):
+            skip_bullet = False
+        if not (skip_section or skip_bullet):
+            out.append(line)
+    text = "".join(out)
+    for sentence in ROUTINE_SENTENCES:
+        text = text.replace(sentence, "")
+    return text
 
 
 PROMPT = """You are Ornis, the assistant of Orneos, working in **Code** mode: you act directly in a folder of the
@@ -488,10 +519,11 @@ def compact_at(bot: str = "") -> int:
 
 
 def write_home(url: str, language: str = "fr", folder: str = "", reasoning: str = "high",
-               bot: str = "") -> Path:
+               bot: str = "", routine: bool = False) -> Path:
     """The agent's configuration: our gateway as its only provider, nothing sent to anyone else (telemetry,
-    updates, Mistral's sign-in, connectors), our instructions."""
-    root = home(bot)
+    updates, Mistral's sign-in, connectors), our instructions. `routine`: a bot's isolated routine (home())."""
+    routine = bool(routine and bot)
+    root = home(bot, routine)
     root.mkdir(parents=True, exist_ok=True)
     lang = {"fr": ("French", "use « vous »"), "de": ("German", "use « Sie »")}.get(language[:2], ("English", "polite"))
     # Vibe's runtime keeps its own system prompt and adds the user-level AGENTS.md of its home to it
@@ -500,12 +532,11 @@ def write_home(url: str, language: str = "fr", folder: str = "", reasoning: str 
     search_cli = str((ROOT / "bin" / "ornis-search").resolve())
     bots_cli = str((ROOT / "bin" / "ornis-bots").resolve())
     cwd = str(Path(folder).resolve()) if folder else str(Path.home())
-    (root / "AGENTS.md").write_text(
-        PROMPT.format(language=lang[0], formal=lang[1], home=str(root),
-                      cron_cli=cron_cli, search_cli=search_cli, bots_cli=bots_cli, cwd=cwd,
-                      progress="" if bot else PROGRESS_RULES + (
-                          COMMAND_NOTE_RULE.format(language=lang[0]) if platform.system() != "Windows" else "")),
-        encoding="utf-8")
+    agents = PROMPT.format(language=lang[0], formal=lang[1], home=str(root),
+                           cron_cli=cron_cli, search_cli=search_cli, bots_cli=bots_cli, cwd=cwd,
+                           progress="" if bot else PROGRESS_RULES + (
+                               COMMAND_NOTE_RULE.format(language=lang[0]) if platform.system() != "Windows" else ""))
+    (root / "AGENTS.md").write_text(routine_prompt(agents) if routine else agents, encoding="utf-8")
     reasoning = "none" if reasoning == "off" else reasoning
     reasoning = reasoning if reasoning in ("none", "low", "medium", "high") else "high"
     skills = _skill_paths(folder, bot)
@@ -1227,12 +1258,13 @@ class Agent:
     on_exit(code, stderr_tail)."""
 
     def __init__(self, exe: Path, folder: Path, token: str, on_update=None, on_permission=None, on_exit=None,
-                 sandbox: bool = True, on_question=None, gateway_url: str = "", bot: str = ""):
+                 sandbox: bool = True, on_question=None, gateway_url: str = "", bot: str = "", routine: bool = False):
         self.folder = Path(folder).resolve()
         self.bot = str(bot or "").strip()
+        self.routine = bool(routine and self.bot)      # a bot's isolated routine: its own home (lighter AGENTS.md)
         self.on_update, self.on_permission, self.on_exit = on_update, on_permission, on_exit
         self.on_question = on_question               # (request_id, session_id, questions): Vibe's ask_user_question
-        env = dict(os.environ, VIBE_HOME=str(home(self.bot)), ORNEOS_CODE_TOKEN=token, NO_COLOR="1", CI="1",
+        env = dict(os.environ, VIBE_HOME=str(home(self.bot, self.routine)), ORNEOS_CODE_TOKEN=token, NO_COLOR="1", CI="1",
                    PYTHONUNBUFFERED="1", ORNIS_CRON_FOLDER=str(self.folder))
         env["ORNIS_BOT_ID"] = self.bot
         if gateway_url:

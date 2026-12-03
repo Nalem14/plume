@@ -44,14 +44,24 @@ TOOLS = [
                 "command": {"type": "string", "description": "Required when kind=script"},
                 "folder": {"type": "string", "description": "Project folder; defaults to ORNIS_CRON_FOLDER / cwd"},
                 "paused": {"type": "boolean"},
-                "bot": {"type": "string", "description": "Bot id: run inside that bot's durable chat (defaults to ORNIS_BOT_ID)"},
+                "bot": {"type": "string", "description": "Bot id: a routine of that bot (defaults to ORNIS_BOT_ID)"},
+                "precheck": {"type": "string",
+                             "description": ("kind=chat only, optional: a shell command run in the folder before each "
+                                             "run. Exit 0 with some output: the routine runs with that output joined "
+                                             "to its prompt. Otherwise the run is skipped without calling the model "
+                                             "(use it for « only when something changed »). Empty string removes it.")},
+                "context": {"type": "string", "enum": ["isolated", "thread"],
+                            "description": ("Bot routines only. isolated (default): a fresh session per run, memory and "
+                                            "files are its only continuity, its final answer is posted to the bot's "
+                                            "thread. thread: runs inside the bot's thread and sees the whole "
+                                            "conversation (much costlier; only when the routine truly needs it).")},
             },
             "additionalProperties": False,
         },
     },
     {
         "name": "cron_update",
-        "description": "Update fields of an existing cron task (title, description, schedule, prompt, command, paused).",
+        "description": "Update fields of an existing cron task (title, description, schedule, prompt, command, paused, context, precheck).",
         "inputSchema": {
             "type": "object",
             "required": ["id"],
@@ -65,6 +75,16 @@ TOOLS = [
                 "paused": {"type": "boolean"},
                 "kind": {"type": "string", "enum": ["chat", "script"]},
                 "bot": {"type": "string"},
+                "precheck": {"type": "string",
+                             "description": ("kind=chat only, optional: a shell command run in the folder before each "
+                                             "run. Exit 0 with some output: the routine runs with that output joined "
+                                             "to its prompt. Otherwise the run is skipped without calling the model "
+                                             "(use it for « only when something changed »). Empty string removes it.")},
+                "context": {"type": "string", "enum": ["isolated", "thread"],
+                            "description": ("Bot routines only. isolated (default): a fresh session per run, memory and "
+                                            "files are its only continuity, its final answer is posted to the bot's "
+                                            "thread. thread: runs inside the bot's thread and sees the whole "
+                                            "conversation (much costlier; only when the routine truly needs it).")},
             },
             "additionalProperties": False,
         },
@@ -146,7 +166,7 @@ def call_tool(name: str, args: dict, ctx: dict | None = None) -> dict:
                     "id": t.get("id"), "title": t.get("title"), "description": t.get("description"),
                     "kind": t.get("kind"), "schedule": t.get("schedule"),
                     "scheduleLabel": t.get("scheduleLabel"), "paused": t.get("paused"),
-                    "bot": t.get("bot") or "",
+                    "bot": t.get("bot") or "", "context": ornis_cron.context_of(t),
                     "folder": t.get("folder"), "next_run": t.get("next_run"),
                     "last_status": last.get("status"), "last_summary": last.get("summary"),
                     "last_run_at": last.get("started"), "last_session": last.get("session"),
@@ -166,8 +186,12 @@ def call_tool(name: str, args: dict, ctx: dict | None = None) -> dict:
                 "paused": bool(args.get("paused", False)),
                 "lang": _lang(ctx),
             }
+            if args.get("precheck"):
+                row["precheck"] = args["precheck"]
             if bot:
                 row["bot"] = bot
+                if args.get("context"):
+                    row["context"] = args["context"]
             else:
                 row["pending"] = "create"     # the app confirms it (ask mode) or clears it; never runs while pending
             created = ornis_cron.upsert(row, create=True)
@@ -175,10 +199,11 @@ def call_tool(name: str, args: dict, ctx: dict | None = None) -> dict:
                 "id": created["id"], "title": created["title"], "schedule": created["schedule"],
                 "scheduleLabel": created["scheduleLabel"], "kind": created["kind"],
                 "folder": created["folder"], "next_run": created["next_run"],
-                "bot": created.get("bot") or "",
+                "bot": created.get("bot") or "", "context": ornis_cron.context_of(created),
             }, "hint": "Confirm to the user in one sentence: scheduleLabel, folder, where results will go."})
         if name == "cron_update":
-            fields = {k: args[k] for k in ("title", "description", "schedule", "prompt", "command", "paused", "kind", "bot")
+            fields = {k: args[k] for k in ("title", "description", "schedule", "prompt", "command", "paused", "kind", "bot",
+                                             "context", "precheck")
                       if k in args and args[k] is not None}
             if "schedule" in fields:
                 fields["schedule"] = ornis_cron.validate_schedule(fields["schedule"])
@@ -200,6 +225,7 @@ def call_tool(name: str, args: dict, ctx: dict | None = None) -> dict:
             return _ok({"updated": True, "task": {
                 "id": updated["id"], "title": updated["title"], "schedule": updated["schedule"],
                 "scheduleLabel": updated["scheduleLabel"], "paused": updated["paused"],
+                "context": ornis_cron.context_of(updated),
             }})
         if name == "cron_pause":
             return _ok({"paused": True, "task": ornis_cron.set_paused(args["id"], True, _lang(ctx))["id"]})
@@ -219,6 +245,10 @@ def call_tool(name: str, args: dict, ctx: dict | None = None) -> dict:
             if t.get("pending"):
                 hint = ("Waiting for the person's approval in the app: it runs once they accept it. "
                         "Tell them; do not conclude that the scheduler is broken.")
+            elif ornis_cron.context_of(t) == "isolated":
+                hint = (f"It runs in a fresh session of the bot « {t['bot']} » within about 20 seconds, without waiting "
+                        "for its thread (one run of that bot's routines at a time); its answer is then posted to the "
+                        "bot's thread. Check later with cron_history.")
             elif t.get("bot") and t.get("kind") == "chat":
                 hint = (f"It runs in the thread of the bot « {t['bot']} », after the turn that bot is in now "
                         "(never two at once in one thread) — if you are that bot, it starts once you end this turn. "

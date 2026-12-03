@@ -10,7 +10,7 @@ les garde. Ses vidéos s'ouvrent dans le lecteur de l'ordinateur (QtMultimedia e
 
 Meet démarre avec Plume (les appels sonnent fenêtre fermée) ; sa page d'appel (QtWebEngine) n'est chargée que pendant un appel.
 QtWebSockets (signaling : sonnerie immédiate, « … écrit ») et QtMultimedia (messages vocaux) restent donc dans le paquet.
-Sur macOS, la caméra et le micro sont demandés une fois (`NSCameraUsageDescription`, `NSMicrophoneUsageDescription` de `plume.spec`).
+Sur macOS, la caméra et le micro sont demandés une fois (Meet, et la photo envoyée à Ornis ; `NSCameraUsageDescription`, `NSMicrophoneUsageDescription` de `plume.spec`).
 
 **Ce dossier ne contient que l'empaquetage.** Le code est celui des apps d'Orneos OS
 (`os/files/usr/share/orneos*`). Toute amélioration d'un module profite donc aux deux. Ce qui dépend du système

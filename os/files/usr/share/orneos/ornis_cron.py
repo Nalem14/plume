@@ -27,6 +27,11 @@ MIN_INTERVAL = 15 * 60          # seconds
 CATCH_UP = 6 * 3600             # miss older than this → "missed", not run
 DEFER = 15 * 60
 MAX_RUNS = 40
+# Where a bot's conversation routine runs: « isolated » (default, 03/12) = a fresh session per run, its answer posted
+# to the bot's thread without a model turn (ornis_bots.post_routine); « thread » = inside the bot's durable thread
+# (the routine sees the whole conversation, and every tool call of it resends the thread: 33–44 k tokens each)
+CONTEXTS = ("isolated", "thread")
+STORE_VERSION = 2               # 2: bot routines carry `context` (those made before run isolated from now on)
 
 
 def defer_for_open_code(*, kind: str, folder: str, code_folder: str,
@@ -308,7 +313,27 @@ def plain_to_cron(kind: str, hour: int | str = 8, minute: int = 0, weekday: int 
 # ---- storage ------------------------------------------------------------------------------------------------------
 
 def _empty() -> dict:
-    return {"version": 1, "tasks": []}
+    return {"version": STORE_VERSION, "tasks": []}
+
+
+def context_of(task: dict) -> str:
+    """« isolated » or « thread » for a bot's conversation routine; « » for anything else (a Code routine, a script)."""
+    if not task or not task.get("bot") or str(task.get("kind") or "chat") != "chat":
+        return ""
+    value = str(task.get("context") or "").strip().lower()
+    return value if value in CONTEXTS else "isolated"
+
+
+def migrate(data: dict) -> bool:
+    """Brings an older cron.json up to STORE_VERSION in place. True when something changed."""
+    if int(data.get("version") or 1) >= STORE_VERSION:
+        return False
+    for t in data.get("tasks") or []:
+        if isinstance(t, dict) and t.get("bot") and str(t.get("kind") or "chat") == "chat" \
+                and t.get("context") not in CONTEXTS:
+            t["context"] = "isolated"
+    data["version"] = STORE_VERSION
+    return True
 
 
 @contextlib.contextmanager
@@ -368,6 +393,11 @@ def load() -> dict:
             data = json.loads(STORE.read_text(encoding="utf-8"))
             if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
                 return _empty()
+            if migrate(data):
+                try:
+                    save(data)
+                except OSError:
+                    pass                # read-only for now: migrated again at the next load
             return data
         except (OSError, ValueError):
             return _empty()
@@ -471,6 +501,28 @@ def upsert(task: dict, *, create: bool = False) -> dict:
                 row["bot"] = bot
             else:
                 row.pop("bot", None)
+        if "context" in task:
+            value = str(task.get("context") or "").strip().lower()
+            if value and value not in CONTEXTS:
+                raise ValueError("context must be isolated or thread")
+            if value:
+                row["context"] = value
+            else:
+                row.pop("context", None)
+        if row.get("bot") and kind == "chat":
+            row["context"] = context_of(row)     # a new bot routine: isolated unless asked otherwise
+        else:
+            row.pop("context", None)
+        # a guard (Hermes' monitor_script): a shell command run before a conversation routine; exit 0 with some output
+        # → the routine runs with that output joined, else the run is skipped without any model call
+        if "precheck" in task:
+            value = str(task.get("precheck") or "").strip()
+            if value:
+                row["precheck"] = value[:2000]
+            else:
+                row.pop("precheck", None)
+        if kind != "chat":
+            row.pop("precheck", None)
         data["tasks"] = [row if t.get("id") == tid else t for t in data["tasks"]]
         if not existing:
             data["tasks"].append(row)
@@ -563,6 +615,18 @@ def update_run(task_id: str, run_id: str, fields: dict) -> dict:
                     save(data)
                     return dict(t)
             raise ValueError(f"unknown run: {run_id}")
+        raise ValueError(f"unknown task: {task_id}")
+
+
+def set_fields(task_id: str, fields: dict) -> dict:
+    """Writes fields of a task as they are (a run's output: no schedule recomputed, unlike patch)."""
+    with _locked():
+        data = load()
+        for t in data["tasks"]:
+            if t.get("id") == task_id:
+                t.update(fields)
+                save(data)
+                return dict(t)
         raise ValueError(f"unknown task: {task_id}")
 
 

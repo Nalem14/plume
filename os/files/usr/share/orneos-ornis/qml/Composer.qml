@@ -212,6 +212,22 @@ Rectangle {
         input.forceActiveFocus()
     }
 
+    function openCamera() {              // loaded on the first use: a build without QtMultimedia never loads it
+        cameraLoader.active = true
+        if (cameraLoader.item) cameraLoader.item.open()
+    }
+    Loader {
+        id: cameraLoader
+        active: false
+        source: "CameraDialog.qml"
+        onLoaded: item.open()
+    }
+    Connections {
+        target: cameraLoader.item
+        ignoreUnknownSignals: true
+        function onTaken(path) { chat.addFiles([path]); input.forceActiveFocus() }
+    }
+
     function openPlus() {                // above « + » (an OMenu is a Popup: placed in the composer, then opened)
         const at = plus.mapToItem(box, 0, 0)
         attachMenu.x = at.x
@@ -726,6 +742,8 @@ Rectangle {
         id: attachMenu
         OMenuItem { text: app.t.attach_computer; iconName: "devices"; onTriggered: box.attachFromComputer() }
         OMenuItem { text: app.t.attach_drive; iconName: "cloud"; onTriggered: box.attachFromDrive() }
+        // the webcam (a selfie for a haircut, a document held up…): only with QtMultimedia, as the microphone
+        OMenuItem { visible: !!chat.voice && chat.voice.available; text: app.t.camera_take; iconName: "camera"; onTriggered: box.openCamera() }
 
         OMenuItem { visible: app.prefs.local_tools !== false; text: app.t.mention_pick_workspace; iconName: "folder"; onTriggered: box.workspacePickRequested() }
         OMenuItem { visible: app.prefs.local_tools !== false; text: app.t.mention_screenshot; iconName: "image"; onTriggered: chat.captureScreenshot() }
