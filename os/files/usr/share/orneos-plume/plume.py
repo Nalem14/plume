@@ -145,6 +145,9 @@ def self_test(engine, suite, report):
 def main():
     args = sys.argv[1:]
     report = next((a.split("=", 1)[1] for a in args if a.startswith("--self-test=")), None)
+    if report is not None and sys.stderr is not None:
+        import faulthandler  # noqa: PLC0415 - a crash of the CI's self-test says where (Python's stack, every thread)
+        faulthandler.enable(all_threads=True)
     edition = next((a.split("=", 1)[1] for a in args if a.startswith("--edition=")), "")
     if edition not in ("", *MODULES):
         print("plume: --edition is mail, calendar or contacts", file=sys.stderr)
