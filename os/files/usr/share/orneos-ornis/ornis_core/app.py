@@ -208,6 +208,33 @@ def artifact_page(kind: str, code: str, dark: bool, lang: str) -> str:
 _PATH_EXT = re.compile(r"\.[A-Za-z0-9]{1,6}$")
 
 
+def _short_path(text: str) -> str:
+    """A long full path as its last part (a folder keeps its « / »); a short or relative one stays as written."""
+    raw = text.rstrip("/\\")
+    if len(text) < 40 or not (text.startswith(("/", "~")) or re.match(r"^[A-Za-z]:[\\/]", text)):
+        return text
+    name = re.split(r"[\\/]", raw)[-1]
+    return (name + "/" if text.endswith(("/", "\\")) else name) if name else text
+
+
+def _short_paths(text: str) -> str:
+    """`/a/long/full/path/notes.md` outside code blocks → a link named `notes.md` to the whole path: such a path took
+    three lines of a bot's bubble (03/12, « /Users/…/Application Support/Orneos/ornis-bots/ines/workspace/… »)."""
+    if "`" not in text:
+        return text
+    out, fenced = [], False
+    for line in text.split("\n"):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced:
+            line = re.sub(r"\[[^\]\n]*\]\([^)\n]*\)|``+[^`\n]*``+|`([^`\n]+)`",   # a link or ``…`` stays as it is
+                          lambda m: (m.group(0) if not m.group(1) or _short_path(m.group(1)) == m.group(1)
+                                     or not _looks_like_path(m.group(1))
+                                     else f"[`{_short_path(m.group(1))}`](ornis-path:{quote(m.group(1).strip())})"), line)
+        out.append(line)
+    return "\n".join(out)
+
+
 def _looks_like_path(text: str) -> bool:
     """`dossier/fichier.md`, `./src/`, `~/Notes`, `rapport.pdf`: what a message names as a file or folder (not a
     command, code, an address or a sentence)."""
@@ -970,7 +997,8 @@ class App(QObject):
         font.setPixelSize(size)
         doc.setDefaultFont(font)
         doc.setIndentWidth(22)
-        doc.setMarkdown(_local_images_as_paths(ornis_chat.plain_math(text or "")), QTextDocument.MarkdownFeature.MarkdownDialectGitHub)
+        doc.setMarkdown(_short_paths(_local_images_as_paths(ornis_chat.plain_math(text or ""))),
+                        QTextDocument.MarkdownFeature.MarkdownDialectGitHub)
         cursor = QTextCursor(doc)
         tables, codes = [], []                     # code blocks: [last block position, their text]
         block = doc.begin()

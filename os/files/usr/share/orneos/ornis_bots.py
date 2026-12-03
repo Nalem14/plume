@@ -1089,13 +1089,16 @@ def turn_source(text: str) -> str:
     return "person"
 
 
-def record_turn(bot_id: str, asked: str, answer: str) -> None:
-    """One finished turn of the bot's thread, on this computer only (as the conversation itself)."""
+def record_turn(bot_id: str, asked: str, answer: str, started: float = 0) -> None:
+    """One finished turn of the bot's thread, on this computer only (as the conversation itself). Its times (asked,
+    answered) are the hours shown on the thread's messages: the agent's own replay has none."""
     asked = str(asked or "").strip()
     answer = strip_silent(answer)
     if not get(bot_id) or not (asked or answer) or asked.startswith("/"):
         return
     row = {"at": time.time(), "source": turn_source(asked), "asked": asked[:4000], "answer": answer[:8000]}
+    if started:
+        row["started"] = float(started)
     path = history_file(bot_id)
     try:
         with _locked():
@@ -1107,6 +1110,23 @@ def record_turn(bot_id: str, asked: str, answer: str) -> None:
                 system.private_write(path, "\n".join(lines[len(lines) // 2:]) + "\n")
     except OSError:
         pass
+
+
+def read_history(bot_id: str, limit: int = 400) -> list[dict]:
+    """The last turns of the bot's thread, oldest first (the hours of its messages)."""
+    try:
+        lines = history_file(bot_id).read_text(encoding="utf-8", errors="replace").splitlines()[-limit:]
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            out.append(row)
+    return out
 
 
 def _fold(text: str) -> str:
@@ -1523,6 +1543,13 @@ def identity_block(bot_id: str, *, bots_cli: str = "ornis-bots") -> str:
         "here (or in the group), say what you tried and offer two ways forward. Never go past about 20 tool calls "
         "without telling the person where you stand. In a group, first answer in one line (what you will do), then "
         "work, then post the result.\n"
+        "- **By default, you write in a chat, not a report** (your SOUL.md and what the person asks in this thread "
+        "always win: if they want longer answers, a report, headings or another tone, do that, keep doing it and save it in memory as a preference). "
+        "The person reads you as messages on a phone: one short message "
+        "per turn, at the end (the result in a few lines, a file's full path when there is one). No headings, no "
+        "« Résumé » or recap, never the same thing twice (no summary after the answer, no second summary). Between "
+        "tool calls write nothing, the person sees what you do live; only on a long task, one line on where you "
+        "stand. What is long goes in a file, and the message names it.\n"
         "- Videos often do not play in your browser (no H.264 codec): do not wait for them; read the page instead "
         "(account names, captions, comments, links).\n"
         "]\n\n"

@@ -6,6 +6,7 @@ scripts may run two in parallel. See ornis_cron for storage and crontab math.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import threading
 import time
@@ -26,6 +27,15 @@ CRON_NOTE = (
     "[Scheduled Code task: nobody is watching. Do not ask questions (decline any ask_user_question). "
     "Pick the reasonable option yourself and say so briefly. Write results into the project folder. "
     "End with two short lines: what you did, and where the files are.]\n\n"
+)
+# a bot's routine runs in its chat thread: its answer is a chat message there, not a report (the thread shows the
+# routine as one line, « Routine « name » », from the name given here: ornis_core/code.py _clean_row_text)
+BOT_CRON_NOTE = (
+    "[Scheduled Code task: routine « {name} » of this bot; nobody is watching. Do not ask questions (decline any "
+    "ask_user_question): pick the reasonable option yourself. Your final answer appears in your chat thread as one "
+    "message: a few short lines (what is new, the full path of a file you wrote), no headings, no recap of a recap, "
+    "unless your SOUL.md, the person or this routine's prompt asks for another form (then follow it). "
+    "Write nothing between tool calls. If nothing is new or worth telling, reply exactly [SILENT].]\n\n"
 )
 SCRIPT_TIMEOUT = 600
 BG_SILENT = 15 * 60       # a routine in the background with no sign of life this long is stuck: stopped
@@ -805,7 +815,8 @@ class Cron(QObject):
                 pass
         day = datetime.now().strftime("%d %b").lstrip("0")
         title = f"{task.get('title') or task['id']} · {day}"
-        prompt = CRON_NOTE + str(task.get("prompt") or "")
+        name = re.sub(r"[«»\]\[]", "", str(task.get("title") or task["id"]))[:80]
+        prompt = (BOT_CRON_NOTE.replace("{name}", name) if bot else CRON_NOTE) + str(task.get("prompt") or "")
         info = {"task": task["id"], "run": run_id, "folder": str(folder), "title": title,
                 "started": started, "bot": bot, "ctl": {"started": started, "stopped": False}}
 
@@ -1014,7 +1025,7 @@ class Cron(QObject):
                     try:
                         import ornis_bots  # noqa: PLC0415
                         ornis_bots.record_turn(bot, f"[Scheduled Code task: {title}] " + str(task.get("prompt") or ""),
-                                               "".join(said))
+                                               "".join(said), started=started)
                     except Exception:  # noqa: BLE001
                         pass
                 summary = self._t("cron_done", "Terminé") if status == "ok" else (stop or summary)

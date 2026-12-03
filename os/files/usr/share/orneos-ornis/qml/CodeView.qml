@@ -631,14 +631,28 @@ Item {
                             id: c7
                             x: (list.width - view.column) / 2; width: view.column
                             spacing: 8
-                            Icon { name: d7.item.key === "bots_group_turn" ? "people" : d7.item.key === "code_idle_compacted" ? "clock" : "refresh"; size: 13; color: view.c.muted }
+                            Icon { name: d7.item.key === "bots_group_turn" ? "people" : (d7.item.key === "code_idle_compacted" || String(d7.item.key).startsWith("bots_routine")) ? "clock" : "refresh"; size: 13; color: view.c.muted }
                             Text {
                                 Layout.fillWidth: true
                                 text: String(app.t[d7.item.key] || "").replace("%1", d7.item.content || "")
+                                      + (d7.item.when ? " · " + d7.item.when : "")
                                 wrapMode: width > 80 ? Text.Wrap : Text.NoWrap
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.italic: true
                                 color: view.c.muted
                             }
+                        }
+                    } }
+                    DelegateChoice { roleValue: "day"; delegate: Item {   // a bot's chat: the day, as a messaging app
+                        id: dDay; required property var item
+                        width: list.width; height: 26 + list.gap
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter; y: list.gap / 2
+                            width: dayText.implicitWidth + 22; height: 24; radius: 12
+                            color: view.c.card
+                            border.width: 1; border.color: view.c.line
+                            Text { id: dayText; anchors.centerIn: parent; text: dDay.item.content || ""
+                                   font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Medium
+                                   color: view.c.muted }
                         }
                     } }
                     DelegateChoice { roleValue: "unreadmark"; delegate: Item {   // what the bot said while you were away
@@ -655,7 +669,8 @@ Item {
                     DelegateChoice { roleValue: "peer"; delegate: Item {
                         id: dPeer; required property var item
                         width: list.width
-                        height: (dPeer.item.count || 0) > 0 ? peerPill.implicitHeight + 8 + list.gap : 0
+                        // several exchanges in a row stay close together (they used to fill the screen, 03/12)
+                        height: (dPeer.item.count || 0) > 0 ? peerPill.implicitHeight + 4 + Math.round(list.gap / 2) : 0
                         visible: (dPeer.item.count || 0) > 0
                         AbstractButton {
                             id: peerPill
@@ -698,6 +713,13 @@ Item {
                                     }
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 12
                                     color: view.c.muted
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                                Text {                  // its hour, as the messages around it
+                                    visible: !!dPeer.item.at
+                                    text: dPeer.item.at ? Qt.formatTime(new Date(dPeer.item.at * 1000), "HH:mm") : ""
+                                    font.family: "Schibsted Grotesk"; font.pixelSize: 12
+                                    color: view.c.faint
                                     anchors.verticalCenter: parent.verticalCenter
                                 }
                                 Rectangle {

@@ -3104,7 +3104,7 @@ for _lang, _t in {
     "fr": dict(
         mode_ask="Ask", code_ask_sub="Ornis répond sur le projet : il lit et cherche ce qu’il faut, sans rien modifier",
         perm_cloud="Cloud",
-        bots_group_turn="Message reçu dans le groupe « %1 »",
+        bots_group_turn="Message reçu dans le groupe « %1 »", bots_routine_turn="Routine « %1 »", bots_routine_any="Routine planifiée",
         groups_title="Groupes", groups_new="Nouveau groupe", groups_edit="Réglages du groupe",
         groups_new_with="Nouveau groupe avec ce bot",
         groups_new_sub="Plusieurs bots dans une même discussion. Chacun garde son rôle, sa mémoire et ses skills ; "
@@ -3125,7 +3125,7 @@ for _lang, _t in {
     "en": dict(
         mode_ask="Ask", code_ask_sub="Ornis answers about the project: it reads and searches what it needs, changing nothing",
         perm_cloud="Cloud", code_mode_ask="Ask first", computer_ask="Ask first",
-        bots_group_turn="Message received in the group “%1”",
+        bots_group_turn="Message received in the group “%1”", bots_routine_turn="Routine “%1”", bots_routine_any="Scheduled routine",
         groups_title="Groups", groups_new="New group", groups_edit="Group settings",
         groups_new_with="New group with this bot",
         groups_new_sub="Several bots in one conversation. Each keeps its role, memory and skills; name one with @ "
@@ -3146,7 +3146,7 @@ for _lang, _t in {
     "de": dict(
         mode_ask="Ask", code_ask_sub="Ornis antwortet zum Projekt: liest und sucht, was nötig ist, ohne etwas zu ändern",
         perm_cloud="Cloud",
-        bots_group_turn="Nachricht in der Gruppe „%1“",
+        bots_group_turn="Nachricht in der Gruppe „%1“", bots_routine_turn="Routine „%1“", bots_routine_any="Geplante Routine",
         groups_title="Gruppen", groups_new="Neue Gruppe", groups_edit="Gruppeneinstellungen",
         groups_new_with="Neue Gruppe mit diesem Bot",
         groups_new_sub="Mehrere Bots in einem Gespräch. Jeder behält Rolle, Gedächtnis und Skills; nennen Sie "

@@ -11,10 +11,11 @@ import re
 import subprocess
 import threading
 import time
+from datetime import date, datetime
 from pathlib import Path
 
 from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtCore import QAbstractListModel, QByteArray, QModelIndex, QObject, Property, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QAbstractListModel, QByteArray, QDate, QLocale, QModelIndex, QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 
 import ornis_code
 import system
@@ -137,6 +138,16 @@ class Items(QAbstractListModel):
         self.rows.append(row)
         self.endInsertRows()
         return len(self.rows) - 1
+
+    def insert(self, at: int, row: dict) -> int:
+        at = max(0, min(at, len(self.rows)))
+        if self.quiet:
+            self.rows.insert(at, row)
+            return at
+        self.beginInsertRows(QModelIndex(), at, at)
+        self.rows.insert(at, row)
+        self.endInsertRows()
+        return at
 
     def touch(self, at: int) -> None:
         if not self.quiet and 0 <= at < len(self.rows):
@@ -270,7 +281,7 @@ def _bot_usage(bot: str, used: int):
         pass
 
 
-def _bot_record(bot: str, asked: str, answer: str):
+def _bot_record(bot: str, asked: str, answer: str, started: float = 0):
     """A finished turn into the bot's searchable history (off the window's thread: a file append)."""
     if not bot:
         return
@@ -278,10 +289,46 @@ def _bot_record(bot: str, asked: str, answer: str):
     def work():
         try:
             import ornis_bots  # noqa: PLC0415
-            ornis_bots.record_turn(bot, asked, answer)
+            ornis_bots.record_turn(bot, asked, answer, started=started)
         except Exception:  # noqa: BLE001
             pass
     threading.Thread(target=work, daemon=True, name="ornis-bot-history").start()
+
+
+def _routine_title(text: str) -> str:
+    """« [Scheduled Code task: routine « Name » of this bot; …] » → Name (the line in the bot's own thread)."""
+    m = re.match(r"\[Scheduled Code task: routine « (.*?) »", str(text or ""))
+    return m.group(1) if m else ""
+
+
+def _clock(ts) -> str:
+    return datetime.fromtimestamp(float(ts)).strftime("%H:%M") if ts else ""
+
+
+def _day_label(ts: float, lang: str, t: dict) -> str:
+    """Aujourd'hui, Hier, else « mardi 2 décembre » (the year when it is not this one): the day bars of a bot's chat."""
+    day = datetime.fromtimestamp(float(ts)).date()
+    today = date.today()
+    if day == today:
+        return str(t.get("today", "Aujourd'hui"))
+    if (today - day).days == 1:
+        return str(t.get("yesterday", "Hier"))
+    fmt = "dddd d MMMM" + (" yyyy" if day.year != today.year else "")
+    text = QLocale(lang or "fr").toString(QDate(day.year, day.month, day.day), fmt)
+    return text[:1].upper() + text[1:]
+
+
+_TURN_SOURCE = {"bots_silent": "bot", "bots_group_turn": "group", "bots_routine_turn": "routine",
+                "bots_routine_any": "routine"}
+
+
+def _turn_source(row: dict) -> str:
+    """Who began this turn of a bot's thread (as ornis_bots.turn_source), or "" for a row that begins none."""
+    if not row.get("ask"):
+        return ""
+    if row.get("kind") == "user":
+        return "" if str(row.get("content") or "").startswith("/") else "person"
+    return _TURN_SOURCE.get(str(row.get("key") or ""), "")
 
 
 def _group_title(text: str) -> str:
@@ -1893,6 +1940,16 @@ class CodeChat(QObject):
         elif self._bot and shown.startswith("[Group message in"):
             self._items.rows[-1].update(kind="notice", key="bots_group_turn", content=_group_title(shown))
             self._items.touch(len(self._items.rows) - 1)
+        elif self._bot and shown.startswith("[Scheduled Code task:"):
+            name = _routine_title(shown)
+            self._items.rows[-1].update(kind="notice", key="bots_routine_turn" if name else "bots_routine_any", content=name)
+            self._items.touch(len(self._items.rows) - 1)
+        elif shown.startswith("[Scheduled Code task:") and "]\n\n" in shown:   # Code: the routine's prompt, not its note
+            self._items.rows[-1]["content"] = shown[shown.find("]\n\n") + 3:]
+            self._items.touch(len(self._items.rows) - 1)
+        self._items.rows[-1]["ask"] = True
+        if self._bot:                            # its hour (and the day's bar), kept with the row when a worker hands it over
+            self._stamp_live(len(self._items.rows) - 1, time.time())
         self._busy = True
         self._failures, self._looped, self._repeats = {}, False, {}
         self._continued, self._turn_start, self._learning = 0, len(self._items.rows) - 1, False
@@ -1991,7 +2048,8 @@ class CodeChat(QObject):
                 ask_at = next((i for i in range(len(rows) - 1, -1, -1) if rows[i].get("kind") == "user"), -1)
                 answer = next((str(r.get("content") or "") for r in reversed(rows[ask_at + 1:])
                                if r.get("kind") == "agent" and str(r.get("content") or "").strip()), "")
-                _bot_record(bg["bot"], str(rows[ask_at].get("content") or "") if ask_at >= 0 else "", answer)
+                _bot_record(bg["bot"], str(rows[ask_at].get("content") or "") if ask_at >= 0 else "", answer,
+                            float(rows[ask_at].get("at") or 0) if ask_at >= 0 else 0)
             # a scheduled turn (a bot's message, a group turn, a routine) that went on in the background ends here:
             # its group answer is posted and its routine marked, as in front (else it stayed « écrit… » for ever)
             if bg.get("cron_job"):
@@ -2025,6 +2083,8 @@ class CodeChat(QObject):
         if result.get("loaded"):
             self._replaying = False
             self._write_text()
+            if self._bot:
+                self._stamp_from_history()
             self._items.quiet = False
             self._items.reset(list(self._items.rows))
             self.syncBotExchanges()
@@ -2101,7 +2161,9 @@ class CodeChat(QObject):
             self.usageChanged.emit()
         if self._bot and not error and result.get("stopReason") != "cancelled":   # stopped: no empty answer kept
             self._bot_preview()
-            _bot_record(self._bot, self._turn_asked, self._last_answer())
+            began = self._items.rows[self._turn_start].get("at") if 0 <= self._turn_start < len(self._items.rows) else 0
+            _bot_record(self._bot, self._turn_asked, self._last_answer(), float(began or 0))
+            self._stamp_answer()
         elif not error and result.get("stopReason") != "cancelled" and self._turn_asked:
             folder, sid, title, asked, answer = self._folder, self._session, self._title, self._turn_asked, self._last_answer()
             threading.Thread(target=ornis_code.record_history, args=(folder, sid, title, asked, answer), daemon=True,
@@ -2580,6 +2642,108 @@ class CodeChat(QObject):
         elif kind == "current_mode_update":
             pass                                      # our mode decides (decide()), whatever the agent shows
 
+    # ---- a bot's chat: the hour of each message, a bar for each day (as a messaging app) --------------------------
+    def _row_time(self, row: dict) -> float:
+        return float(row.get("at") or 0) if (row.get("ask") or row.get("kind") in ("peer", "day") or row.get("when")) else 0
+
+    def _day_row(self, ts: float) -> dict:
+        return {"kind": "day", "id": f"day-{datetime.fromtimestamp(ts).date().isoformat()}", "at": ts,
+                "content": _day_label(ts, getattr(self._app, "lang", "fr"), self._app._t)}
+
+    def _needs_day(self, before: int, ts: float) -> bool:
+        """No row of that day comes before this place: a day bar goes there."""
+        day = datetime.fromtimestamp(ts).date()
+        for row in reversed(self._items.rows[:before]):
+            when = self._row_time(row)
+            if when:
+                return datetime.fromtimestamp(when).date() != day
+        return True
+
+    def _stamp_live(self, at: int, ts: float):
+        row = self._items.rows[at]
+        row.update(at=ts, when=_clock(ts))
+        self._items.touch(at)
+        if self._needs_day(at, ts):
+            for k, other in enumerate(self._items.rows):   # past midnight: yesterday's « Aujourd'hui » becomes « Hier »
+                if other.get("kind") == "day":
+                    other["content"] = self._day_row(float(other.get("at") or ts))["content"]
+                    self._items.touch(k)
+            self._items.insert(at, self._day_row(ts))
+
+    def _stamp_answer(self, ts: float = 0):
+        """The hour on the turn's last bubble of the bot (as the hour of a message received)."""
+        ts = ts or time.time()
+        for at in range(len(self._items.rows) - 1, -1, -1):
+            row = self._items.rows[at]
+            if row.get("ask"):
+                return
+            if row.get("kind") == "agent" and str(row.get("content") or "").strip():
+                row.update(at=ts, when=_clock(ts))
+                self._items.touch(at)
+                return
+
+    def _stamp_from_history(self):
+        """After a replay (it has no hours): each turn takes its hours from the bot's history (ornis_bots.record_turn),
+        matched from the end, then a bar is put before the first message of each day."""
+        try:
+            import ornis_bots  # noqa: PLC0415
+            history = ornis_bots.read_history(self._bot)
+        except Exception:  # noqa: BLE001
+            return
+        rows = [r for r in self._items.rows if r.get("kind") != "day"]
+        turns = [i for i, r in enumerate(rows) if _turn_source(r)]
+        j = len(history) - 1
+        for n in range(len(turns) - 1, -1, -1):
+            row = rows[turns[n]]
+            source = _turn_source(row)
+            text = " ".join(str(row.get("content") or "").split())[:60]
+
+            def same(h: dict) -> bool:
+                if str(h.get("source") or "person") != source:
+                    return False
+                if source != "person":
+                    return True
+                asked = " ".join(str(h.get("asked") or "").split())
+                return not text or text[:40] in asked or asked[:40] in text
+
+            hit = next((k for k in range(j, max(-1, j - 4), -1) if same(history[k])), -1)
+            if hit < 0:
+                continue
+            h, j = history[hit], hit - 1
+            done = float(h.get("at") or 0)
+            began = float(h.get("started") or 0) or done
+            row.update(at=began, when=_clock(began))
+            end = turns[n + 1] if n + 1 < len(turns) else len(rows)
+            for k in range(end - 1, turns[n], -1):
+                if rows[k].get("kind") == "agent" and str(rows[k].get("content") or "").strip():
+                    rows[k].update(at=done, when=_clock(done))
+                    break
+            if j < 0:
+                break
+        out, last = [], None
+        for row in rows:
+            ts = float(row.get("at") or 0) if row.get("ask") else 0
+            if ts and datetime.fromtimestamp(ts).date() != last:
+                out.append(self._day_row(ts))
+                last = datetime.fromtimestamp(ts).date()
+            out.append(row)
+        self._items.rows = out
+
+    def _place_dated(self, row: dict):
+        """A row with a time (a bot exchange) before the first message that came after it; at the end without one."""
+        ts = float(row.get("at") or 0)
+        rows = self._items.rows
+        at = next((i for i, r in enumerate(rows) if self._row_time(r) > ts), len(rows))
+        if not ts:
+            pass
+        elif (at < len(rows) and rows[at].get("kind") == "day"
+              and datetime.fromtimestamp(float(rows[at].get("at") or 0)).date() == datetime.fromtimestamp(ts).date()):
+            at += 1                                # that day's bar is already there: under it
+        elif self._needs_day(at, ts):
+            self._items.insert(at, self._day_row(ts))
+            at += 1
+        self._items.insert(at, row)
+
     def syncBotExchanges(self):
         if not self._bot or self._replaying:
             return
@@ -2604,14 +2768,16 @@ class CodeChat(QObject):
         for group in groups:
             group["unread"] = group["at"] > float(seen.get(group["peer"]) or 0)
             at = next((i for i, r in enumerate(self._items.rows) if r.get("id") == group["id"]), -1)
-            if at < 0:
-                self._items.append(group)
+            if at < 0:                             # in its place among the messages (by time), not all at the end
+                self._place_dated(group)
             elif any(self._items.rows[at].get(k) != v for k, v in group.items()):
                 self._items.rows[at].update(group)
                 self._items.touch(at)
 
     @staticmethod
     def _clean_row_text(row: dict, is_bot: bool = False):
+        if row.get("kind") == "user":
+            row["ask"] = True                      # a turn begins here (its hour, in a bot's chat)
         if row.get("kind") == "user" and row["content"].startswith(CONTINUE_NOTE):
             rest = row["content"][len(CONTINUE_NOTE):]
             row.update(kind="notice", key="code_continued_" + ("tool" if rest.startswith("You wrote") else "plan"))
@@ -2639,6 +2805,14 @@ class CodeChat(QObject):
                 row.update(kind="notice", key="bots_silent", content="")
             elif row["content"].startswith("[Group message in"):
                 row.update(kind="notice", key="bots_group_turn", content=_group_title(row["content"]))
+            elif row["content"].startswith("[Scheduled Code task:"):
+                if is_bot:                         # a routine: one line, never its instructions as my message
+                    name = _routine_title(row["content"])
+                    row.update(kind="notice", key="bots_routine_turn" if name else "bots_routine_any", content=name)
+                else:                              # a Code routine: its prompt, without the note for the agent
+                    cut = row["content"].find("]\n\n")
+                    if cut >= 0:
+                        row["content"] = row["content"][cut + 3:]
         if is_bot and row.get("kind") == "agent" and "SILENT" in row.get("content", ""):
             import ornis_bots  # noqa: PLC0415
             kept = ornis_bots.strip_silent(row["content"])

@@ -191,10 +191,10 @@ Item {
             }
             Row {
                 anchors.right: parent.right
-                opacity: hover.hovered ? 1 : 0
+                opacity: hover.hovered || (msg.chatOnly && !!msg.message.when) ? 1 : 0
                 spacing: 2
                 Behavior on opacity { NumberAnimation { duration: 120 } }
-                Text {
+                Text {                        // a bot's chat: the hour always there, as a messaging app
                     anchors.verticalCenter: parent.verticalCenter
                     rightPadding: 6
                     text: msg.message.when || ""
@@ -203,10 +203,12 @@ Item {
                 }
                 OButton {
                     visible: msg.editable
+                    opacity: hover.hovered ? 1 : 0
                     kind: "quiet"; iconName: "edit"; iconSize: 15; height_: 28; tip: app.t.edit
                     onClicked: msg.editRequested()
                 }
-                OButton { kind: "quiet"; iconName: "copy"; iconSize: 15; height_: 28; tip: app.t.copy; onClicked: app.copy(msg.message.content) }
+                OButton { opacity: hover.hovered ? 1 : 0
+                          kind: "quiet"; iconName: "copy"; iconSize: 15; height_: 28; tip: app.t.copy; onClicked: app.copy(msg.message.content) }
             }
         }
     }
@@ -253,7 +255,8 @@ Item {
                 Text {
                     id: botNameText
                     visible: msg.botBubble && msg.botName !== ""
-                    text: msg.botName
+                    text: msg.botName + (msg.message.when ? "<font color=\"" + msg.c.faint + "\">&nbsp;&nbsp;" + msg.message.when + "</font>" : "")
+                    textFormat: Text.StyledText
                     font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
                     color: (msg.botFace && msg.botFace.color) || msg.c.muted
                     Layout.bottomMargin: -4
@@ -414,7 +417,8 @@ Item {
                 }
                 TextMetrics {                // the answer on one line, to size the bot's bubble to a short message (bots only)
                     id: bubbleMeasure
-                    text: msg.botBubble ? msg.answer.replace(/[*_`#>]/g, "") : ""
+                    // a long full path is shown by its name (app.py _short_paths): measured so, the bubble is not too wide
+                    text: msg.botBubble ? msg.answer.replace(/`[~\/A-Za-z][^`\n]{38,}?([^`\/\\\n]+[\/\\]?)`/g, "$1").replace(/[*_`#>]/g, "") : ""
                     font.family: "Schibsted Grotesk"; font.pixelSize: msg.size
                 }
                 ColumnLayout {
