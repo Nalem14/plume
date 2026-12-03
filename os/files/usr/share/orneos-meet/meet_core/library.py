@@ -21,9 +21,9 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import (QAbstractListModel, QByteArray, QCoreApplication, QEvent, QModelIndex, QObject, Property,
-                            Qt, QTimer, QUrl, Signal, Slot)
-from PySide6.QtGui import QGuiApplication, QWindow
+from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject, Property, Qt, QTimer, QUrl,
+                            Signal, Slot)
+from PySide6.QtGui import QCursor, QGuiApplication, QWindow
 
 import cloud
 import system
@@ -186,23 +186,6 @@ class MessageModel(QAbstractListModel):
 
 IDLE = 120                    # no key, click or mouse move on this computer for that long: away from it
 
-_INPUT = {QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.Wheel,
-          QEvent.Type.TouchBegin, QEvent.Type.TabletPress}
-
-
-class _InputWatch(QObject):
-    """Every key, click or move in one of our windows: the person is at this computer (seen, not consumed)."""
-
-    def __init__(self, on_input, parent=None):
-        super().__init__(parent)
-        self._on_input = on_input
-
-    def eventFilter(self, obj, event):
-        if event.type() in _INPUT:
-            self._on_input()
-        return False
-
-
 class Library(QObject):
     changed = Signal()                # rooms, counts
     roomChanged = Signal()            # the open conversation (details, participants)
@@ -310,13 +293,14 @@ class Library(QObject):
         # conversation; we are in the one open while someone is at the computer (a key, a click or a move in
         # any app within IDLE, the screen not locked: system.idle_seconds) and Meet is shown in a window that is
         # not minimised, even behind another app (a second screen). Where the system does not tell, the old
-        # rule with our own windows: in front, and an input in them within IDLE.
+        # rule with our own windows: in front, and the pointer moved (or the window came to the front) within IDLE.
+        # Never an event filter on the whole application: PySide wraps every object an event goes to, Chromium's
+        # own included, and that crashed Plume on Linux and macOS (CI of 1.16.1).
         self.module_shown = lambda: True   # Plume: Meet is the module shown (suite.py)
         self._input = time.monotonic()
         self._here = False                 # in the open conversation for Talk
         self._at_computer = True           # someone at this computer (our status: online / away)
-        self._watch = _InputWatch(self._touched, self)
-        QCoreApplication.instance().installEventFilter(self._watch)
+        self._cursor = None
         self._idle_timer = QTimer(self)
         self._idle_timer.setInterval(5000)
         self._idle_timer.timeout.connect(self._update_presence)
@@ -401,11 +385,6 @@ class Library(QObject):
             if self._current:
                 self._mark_read(self._current)
 
-    def _touched(self):
-        self._input = time.monotonic()
-        if not self._here or not self._at_computer:
-            self._update_presence()
-
     def _window_shown(self):
         hidden = (QWindow.Visibility.Hidden, QWindow.Visibility.Minimized)
         return any(w.isVisible() and w.visibility() not in hidden and w.flags() & Qt.WindowType.Popup != Qt.WindowType.Popup
@@ -415,6 +394,10 @@ class Library(QObject):
         idle = system.idle_seconds()
         known = idle is not None
         if not known:                      # not told: our own windows, in front
+            cursor = QCursor.pos()
+            if cursor != self._cursor:
+                self._cursor = cursor
+                self._input = time.monotonic()
             idle = time.monotonic() - self._input if self._active else IDLE
             at_computer = self._active and idle < IDLE
             shown = self._active

@@ -1873,7 +1873,7 @@ class Mail(QObject):
                 "week" if stamp >= week else "older"
             name = r["from_name"] or r["from_email"]
             row = {"messageId": r["id"], "uid": r["uid"], "fromName": name, "fromEmail": r["from_email"],
-                   "initials": initials(name), "subject": r["subject"], "preview": r["preview"],
+                   "initials": initials(name), "subject": r["subject"], "preview": imap.repair_preview(r["preview"]),
                    "date": r["date_ts"], "seen": bool(r["seen"]), "flagged": bool(r["flagged"]),
                    "answered": bool(r["answered"]), "attachments": bool(r["attachments"]),
                    "tint": zlib.crc32((r["from_email"] or name).encode()) % 4, "folderId": r["folder_id"],
@@ -2108,7 +2108,7 @@ class Mail(QObject):
 
         def stub(m):
             when = datetime.datetime.fromtimestamp(m["date_ts"]).astimezone().isoformat() if m["date_ts"] else ""
-            return {"from": {"name": m["from_name"], "email": m["from_email"]}, "date": when, "text": m["preview"] or "",
+            return {"from": {"name": m["from_name"], "email": m["from_email"]}, "date": when, "text": imap.repair_preview(m["preview"]) or "",
                     "attachments": [], "fragment": "", "pictures": {}}
 
         def read():
@@ -2583,7 +2583,7 @@ class Mail(QObject):
             for r in latest.values():
                 status, _ = cloud.rest(server, user, password, "/index.php/apps/orneos/api/mail-todos/tag", method="POST",
                                        body={"messageId": r["message_id"], "on": bool(on), "subject": r["subject"] or "",
-                                             "from": r["from_name"] or r["from_email"] or "", "preview": r["preview"] or ""})
+                                             "from": r["from_name"] or r["from_email"] or "", "preview": imap.repair_preview(r["preview"]) or ""})
                 sent = sent or status == 200
             if sent and system.has_app("tasks"):
                 # Tâches reads the new task now rather than at its next sync

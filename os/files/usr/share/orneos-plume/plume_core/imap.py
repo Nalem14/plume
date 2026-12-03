@@ -218,7 +218,10 @@ def decode_preview(raw, encoding, charset, subtype):
     try:
         if encoding == "base64":
             import base64
-            data = base64.b64decode(data[: len(data) - len(data) % 4] or b"", validate=False)
+            # Only the first bytes are fetched: drop the line breaks before cutting to whole groups,
+            # or the cut lands mid-group, decoding fails and the raw base64 shows as the preview.
+            data = re.sub(rb"[^A-Za-z0-9+/]", b"", data)
+            data = base64.b64decode(data[: len(data) - len(data) % 4] or b"")
         elif encoding == "quoted-printable":
             import quopri
             data = quopri.decodestring(data)
@@ -231,7 +234,22 @@ def decode_preview(raw, encoding, charset, subtype):
         import html as html_lib
         text = html_lib.unescape(text)
     lines = [l for l in text.splitlines() if l.strip() and not l.lstrip().startswith(">")]
-    return re.sub(r"\s+", " ", " ".join(lines)).strip()[:220]
+    return re.sub(r"\s+", " ", " ".join(lines)).strip().rstrip("\ufffd")[:220]
+
+
+_RAW_BASE64 = re.compile(r"[A-Za-z0-9+/]{40,}={0,2}( [A-Za-z0-9+/]{4,}={0,2})*")
+
+
+def repair_preview(text):
+    """A preview stored raw by Plume before 1.16.2 (base64 not decoded): decoded as UTF-8 text."""
+    if not text or not _RAW_BASE64.fullmatch(text):
+        return text
+    fixed = decode_preview(text.encode(), "base64", "utf-8", "plain")
+    if re.search(r"(?i)<(html|body|div|p|table|br)\b", fixed):
+        fixed = decode_preview(text.encode(), "base64", "utf-8", "html")
+    if not fixed or fixed.count("\ufffd") > 2:
+        return text
+    return fixed
 
 
 TAGS = ["$label1", "$label2", "$label3", "$label4", "$label5"]
