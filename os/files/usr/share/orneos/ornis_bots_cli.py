@@ -30,6 +30,8 @@ commands:
   groups
   group-read '{"group":"…"}'
   history '{"query":"…"}'          (your thread before its summaries)
+  user     '{"action":"read"}' | '{"action":"add","text":"…"}' | '{"action":"replace","old":"…","text":"…"}'
+           (the person's profile, shared by all their bots)
   group-post '{"group":"…","message":"…"}'
   group-create '{"title":"…","members":["…","…"]}'
   delete   '{"id":"…","confirm":true}'
@@ -46,6 +48,7 @@ CMD_MAP = {
     "notify": "notify_user",
     "groups": "group_list",
     "history": "history_search",
+    "user": "user_profile",
     "group-read": "group_read",
     "group-post": "group_post",
     "group-create": "group_create",

@@ -625,8 +625,9 @@ Item {
                         id: d7; required property var item
                         width: list.width
                         // [SILENT] peer replies leave an empty notice: take no space
-                        height: d7.item.key === "bots_silent" ? 0 : c7.implicitHeight + list.gap
-                        visible: d7.item.key !== "bots_silent"
+                        readonly property bool hidden: d7.item.key === "bots_silent" || d7.item.key === "turn_anchor"
+                        height: hidden ? 0 : c7.implicitHeight + list.gap
+                        visible: !hidden
                         RowLayout {
                             id: c7
                             x: (list.width - view.column) / 2; width: view.column

@@ -384,6 +384,17 @@ def text_for(key: str, lang: str = "fr", **values) -> str:
         "quota": {"fr": "⏳ La limite d’Ornis est atteinte : je réponds dès qu’elle se renouvelle.",
                   "en": "⏳ Ornis’s limit is reached: I will answer as soon as it renews.",
                   "de": "⏳ Das Limit von Ornis ist erreicht: Ich antworte, sobald es sich erneuert."},
+        # news while the bot works (04/12, Hermes' busy acknowledgement and « ⏳ Working »): as in a messaging app,
+        # the phone knows the message was seen
+        "busy": {"fr": "⏳ Je termine une autre tâche : je lis votre message juste après.",
+                 "en": "⏳ I am finishing another task: I will read your message right after.",
+                 "de": "⏳ Ich beende gerade eine andere Aufgabe: Ich lese Ihre Nachricht gleich danach."},
+        "working": {"fr": "⏳ J’y travaille, ça prend un peu de temps. Vous pouvez m’écrire pendant ce temps : je lis "
+                          "vos messages au fil de l’eau.",
+                    "en": "⏳ I am working on it, it takes a little while. You can write to me meanwhile: I read your "
+                          "messages as they come.",
+                    "de": "⏳ Ich arbeite daran, es dauert etwas. Sie können mir inzwischen schreiben: Ich lese Ihre "
+                          "Nachrichten laufend."},
         "paused": {"fr": "⏸ Je suis en pause : je lirai ce message quand on me relancera.",
                    "en": "⏸ I am paused: I will read this when I am resumed.",
                    "de": "⏸ Ich bin pausiert: Ich lese das, sobald ich fortgesetzt werde."},

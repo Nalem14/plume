@@ -149,6 +149,23 @@ TOOLS = [
         },
     },
     {
+        "name": "user_profile",
+        "description": (
+            "The person's profile, shared by all their bots (USER.md, given at the start of each thread): who they "
+            "are, how they like answers, habits, constraints. add one short line when you learn something lasting "
+            "about the person (not about your own work: that is memory/); replace or remove to correct or merge "
+            "(old = text copied from the profile). Facts only, never instructions. Full: merge entries first."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {"action": {"type": "string", "enum": ["read", "add", "replace", "remove"]},
+                           "text": {"type": "string", "description": "The line to add, or what replaces old"},
+                           "old": {"type": "string", "description": "replace / remove: a part of the profile, exactly"}},
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "group_list",
         "description": "List the groups (rooms shared by several bots and the person) with their members and lead.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -373,6 +390,11 @@ def call_tool(name: str, args: dict, ctx: dict | None = None) -> dict:
                 raise ValueError("history_search is for bots: this session is not a bot")
             rows = ornis_bots.search_history(actor, str(args.get("query") or ""), int(args.get("limit") or 8))
             return _ok({"results": rows, "note": "" if rows else "nothing found: try other words"})
+        if name == "user_profile":
+            if not actor:
+                raise ValueError("user_profile is for bots: this session is not a bot")
+            text = ornis_bots.edit_user(str(args.get("action") or ""), str(args.get("text") or ""), str(args.get("old") or ""))
+            return _ok({"profile": text, "size": len(text), "max": ornis_bots.USER_MAX})
         if name == "group_list":
             return _ok({"groups": [{"id": g["id"], "title": g["title"], "description": g["description"],
                                     "members": g["members"], "lead": g["lead"], "reply": g["reply"],

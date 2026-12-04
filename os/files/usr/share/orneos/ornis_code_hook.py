@@ -65,6 +65,12 @@ CHANGED_NOTE = ("write_file would replace {path}, which changed since you read i
                 "was written. Read it again first.")
 HINT_NOTE = "[Instructions for the files of {dir}/ ({file}), shown once:]\n{text}"
 SYNTAX_NOTE = "Syntax check of {path} failed:\n{error}\nFix it before going on."
+# A message written to a bot while it works (04/12, as in a messaging app; Hermes and OpenClaw « steer »): CodeChat
+# drops it in <session>.steer, and the next action's result carries it, so the bot reads it in the middle of its turn
+# instead of after it. What was given is written to <session>.steered (CodeChat then does not send it again).
+STEER_NOTE = ("[The person wrote to you while you were working:]\n{texts}\n[Read it now and take it into account: if "
+              "it changes what they want, change course and drop what no longer applies; if it asks something, answer "
+              "it in your final message. Then go on.]")
 
 
 def _clip(line: str) -> str:
@@ -272,6 +278,89 @@ def progress(event: dict, answer: dict | None) -> dict | None:
         state["quiet_from"], state["quiet"] = now, 0
     _save(path, state)
     return answer
+
+
+def steer(event: dict, answer: dict | None) -> dict | None:
+    """What the person wrote during the turn, joined to this action's result (the main agent only)."""
+    path = _state_path(event)
+    if not path or event.get("parent_session_id"):
+        return answer
+    base = path[:-len(".json")]
+    taking = base + ".steer.taking"
+    try:
+        os.replace(base + ".steer", taking)
+    except OSError:
+        return answer                            # nothing waiting (the usual case: one stat per call)
+    items = []
+    try:
+        with open(taking, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and str(row.get("text") or "").strip():
+                    items.append(row)
+        os.remove(taking)
+    except OSError:
+        return answer
+    if not items:
+        return answer
+    try:
+        with open(base + ".steered", "a", encoding="utf-8") as f:
+            for row in items:
+                f.write(json.dumps({"id": row.get("id"), "at": time.time()}) + "\n")
+    except OSError:
+        pass
+    texts = "\n\n".join(str(r["text"]).strip() for r in items)
+    note = STEER_NOTE.format(texts=texts)
+    answer = dict(answer or {})
+    if answer.get("decision") == "deny":          # the result is replaced by the reason: the message goes there
+        answer["reason"] = str(answer.get("reason") or "") + "\n\n" + note
+        return answer
+    out = answer.setdefault("hook_specific_output", {})
+    out["additional_context"] = (str(out["additional_context"]) + "\n\n" + note) if out.get("additional_context") else note
+    return answer
+
+
+def steer_put(home: str, session: str, item_id: str, text: str) -> bool:
+    """CodeChat: a message for the turn under way (read by `steer` at the next action)."""
+    path = _state_path({"session_id": session}, home)
+    if not path or not str(text or "").strip():
+        return False
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path[:-len(".json")] + ".steer", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"id": item_id, "text": str(text)}, ensure_ascii=False) + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def steer_take(home: str, session: str) -> set:
+    """CodeChat, at the end of a turn: the ids the turn read; what it did not read leaves the file (it is sent as the
+    next turn instead, never injected twice)."""
+    path = _state_path({"session_id": session}, home)
+    if not path:
+        return set()
+    base, got = path[:-len(".json")], set()
+    for name in (".steer", ".steer.taking"):
+        try:
+            os.remove(base + name)
+        except OSError:
+            pass
+    try:
+        with open(base + ".steered", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    got.add(str(json.loads(line).get("id") or ""))
+                except (ValueError, AttributeError):
+                    continue
+        os.remove(base + ".steered")
+    except OSError:
+        pass
+    got.discard("")
+    return got
 
 
 def end_turn(event: dict) -> None:
@@ -499,7 +588,7 @@ def main() -> int:
         if event.get("hook_event_name") != "post_tool":
             return 0
         count(event)
-        answer = progress(event, files(event, watch(event, handle(event))))
+        answer = steer(event, progress(event, files(event, watch(event, handle(event)))))
         if answer:
             _write(json.dumps(answer, ensure_ascii=False))
     except Exception:  # noqa: BLE001

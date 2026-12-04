@@ -24,6 +24,7 @@ WORKERS = 3              # bots answering at once in the background (groups, mes
 SILENT_TURN = 15 * 60     # a group or bot-to-bot turn with no news this long is stuck (see Bots._stop_silent)
 NEVER_STARTED = 5 * 60    # and one whose prompt never went out (its agent never came) after this
 LONG_TURN = 60 * 60       # and none goes on longer
+MEET_WORKING = 3 * 60     # a turn for a Meet message this long: the phone is told it goes on (once)
 
 def _one_line(text: str) -> str:
     """A preview on one line: a message that starts with « Loïs,⏎⏎ » made rows overlap in the list (09/11)."""
@@ -100,7 +101,12 @@ class Bots(QObject):
         self._tick = QTimer(self)
         self._tick.setInterval(12_000)
         self._tick.timeout.connect(self._drain_inbounds)
+        self._tick.timeout.connect(self._idle_compact)
         self._tick.start()
+        self._idle_done: dict[str, float] = {}    # bot -> the turn its thread was last summed up for (or tried)
+        self._idle_flush: dict[str, tuple] = {}   # memory flush task -> (bot, started), then its summary
+        self._meet_steers: dict[str, tuple] = {}  # key -> (bot, inbox row, gateway, [messages]) read during a turn
+        self._meet_working: set[str] = set()      # Meet turns whose phone was told « j'y travaille »
         QTimer.singleShot(2500, self._drain_inbounds)
 
     @Property(QObject, constant=True)
@@ -645,7 +651,56 @@ class Bots(QObject):
                 "%1", ", ".join(info["missing_skills"][:4]))
         self.toast.emit(text)
 
+    def _idle_compact(self):
+        """Just before the provider's cache forgets a bot's thread (Hermes' cache-edge compaction), and only when a
+        real turn came since its last summary: the bot saves its memory (OpenClaw's flush), then the thread is summed
+        up. The next message, maybe hours later, then pays a small thread instead of the whole one at full price.
+        One bot at a time, never one that is working or has a message waiting (that message goes first)."""
+        now = time.time()
+        for task, (_bid, began) in list(self._idle_flush.items()):
+            if now - began > NEVER_STARTED:          # its end never came (the watchdog's own delay): forgotten
+                self._idle_flush.pop(task, None)
+        if self._app.pref("code_idle_compact") is False or self._idle_flush:
+            return
+        import ornis_code  # noqa: PLC0415
+        ttl, code = ornis_code.cache_ttl(), self._code
+        bg_bots = getattr(code, "_bg_bots", {}) or {}
+        for profile in ornis_bots.list_bots(include_hidden=True):
+            bid = profile["id"]
+            at = ornis_bots.idle_due(bid, ttl, ornis_code.IDLE_LEAD)
+            if not at or self._idle_done.get(bid, 0) >= at or profile.get("paused"):
+                continue
+            if (self._occupied(bid) or bid in bg_bots or ornis_bots.peek_inbound(bid)
+                    or (code.bot == bid and (code.busy or code._queued or code._cron_job))):
+                continue
+            runner = code if code.bot == bid else self._free_worker(bid)
+            if runner is None:
+                continue
+            self._idle_done[bid] = at                # tried once for this turn, whatever happens
+            if runner is not code:
+                for other in self._workers:          # its conversation was idle in another worker: let it go
+                    if other is not runner and other.bot == bid and not other.busy and not other._cron_job:
+                        other.clearBot()
+            task = f"idle-{bid}-{int(time.time())}"
+            if runner.runScheduled(ornis_bots.working_folder(bid), profile.get("title") or bid, ornis_bots.MEMORY_FLUSH,
+                                   task, bot=bid, session_id=str(profile.get("session") or "")):
+                self._idle_flush[task] = (bid, now)
+            return
+
+    def _idle_summarise(self, bid: str):
+        """The memory is saved: the thread is summed up now, in the agent that holds it, unless a message came."""
+        if ornis_bots.peek_inbound(bid):
+            return                                    # someone wrote meanwhile: their message first
+        runner = next((c for c in (self._code, *self._workers) if c.bot == bid and not c.busy and not c._cron_job), None)
+        if runner is not None:
+            runner.idle_summarise()
+
     def _peer_done(self, task_id, status, summary="", *_):
+        self._settle_meet_steers()
+        self._meet_working.discard(task_id)
+        flushed = (self._idle_flush.pop(task_id, None) or ("",))[0]
+        if flushed and status == "ok":
+            QTimer.singleShot(0, lambda: self._idle_summarise(flushed))
         pending = self._pending.pop(task_id, None)
         stopped = task_id in self._stopping
         self._stopping.discard(task_id)
@@ -780,6 +835,11 @@ class Bots(QObject):
                 continue
             bid, gid, began = p[0], (p[2] if len(p) > 2 else ""), (float(p[3]) if len(p) > 3 else now)
             holder = self._holder(task)
+            meet = p[4] if len(p) > 4 else None
+            if (meet and holder is not None and task not in self._meet_working and now - began > MEET_WORKING
+                    and holder.task_running(task)):
+                self._meet_working.add(task)         # the phone sees no answer for minutes: told once it goes on
+                self._meet._send(meet["gateway"], ornis_gateway.text_for("working", self._lang()), meet["message"])
             if holder is None:
                 # nobody holds it any more and its end never came: the bot and the room are free again (it kept
                 # « écrit… » and its orange dot for ever), the message is tried again
@@ -805,6 +865,51 @@ class Bots(QObject):
                                                      "Relancez-le en le mentionnant.").replace("%1", self._title(bid)))
                 self._reload_group()
 
+    def _steer_meet(self, bid: str):
+        """A message from Meet while this bot works, as in a messaging app: read by the turn under way when that turn
+        answers the same Meet conversation (its answer goes there), else acknowledged once (« je lis juste après »)."""
+        if ornis_gateway._held is None:
+            return                                   # the process that listens to Meet does it
+        row = ornis_bots.waiting_meet(bid)
+        if not row:
+            return
+        gid, thread = int(row.get("gateway") or 0), int(row.get("thread") or 0)
+        task = next((t for t, p in self._pending.items() if p[0] == bid and len(p) > 4 and p[4]
+                     and p[4]["gateway"] == gid and int(p[4].get("thread") or 0) == thread), None)
+        holder = self._holder(task) if task else None
+        if holder is not None and holder.task_running(task):
+            ornis_bots.mark_inbound(bid, row["id"])  # taken: what comes next waits apart
+            key = f"{bid}|{row['id']}"
+            if holder.steer_external(bid, ornis_gateway.prompt(row), key):
+                messages = [int(p.get("message") or 0) for p in row.get("parts") or [] if p.get("message")]
+                self._meet_steers[key] = (bid, row["id"], gid, messages)
+                for msg in messages:
+                    self._meet.started(gid, msg)
+                return
+            ornis_bots.unmark_inbound(bid, row["id"])
+        if ornis_bots.flag_inbound(bid, row["id"], "busy_said"):
+            self._meet._send(gid, ornis_gateway.text_for("busy", self._lang()), int(row.get("message") or 0))
+
+    def _settle_meet_steers(self):
+        """A turn ended: the Meet messages it read are done (its answer covered them), the others wait as usual."""
+        chats = (self._code, *self._workers)
+        for key, (bid, row_id, gid, messages) in list(self._meet_steers.items()):
+            read = any(key in c.steered_external for c in chats)
+            unread = any(key in c.unsteered_external for c in chats)
+            if not (read or unread):
+                continue
+            for c in chats:
+                c.steered_external.discard(key)
+                c.unsteered_external.discard(key)
+            self._meet_steers.pop(key, None)
+            if read:
+                ornis_bots.ack_inbound(bid, row_id)
+                for msg in messages:
+                    self._meet._react(gid, msg, "👀", remove=True)
+                    self._meet._react(gid, msg, "✅")
+            else:
+                ornis_bots.unmark_inbound(bid, row_id)
+
     def _holder(self, task: str):
         """The chat (window or worker) holding this delivered turn, in front or set aside."""
         return next((c for c in (self._code, *self._workers) if c.holds_task(task)), None)
@@ -812,6 +917,7 @@ class Bots(QObject):
     def _drain_inbounds(self):
         """One delivery at a time, never take over a foreground conversation. Also shows the bots' notifications."""
         self._stop_silent()
+        self._settle_meet_steers()
         for row in ornis_bots.take_notices():
             bid = str(row.get("bot") or "")
             self._notify(row.get("title") or self._title(bid), row.get("text") or "")
@@ -833,6 +939,7 @@ class Bots(QObject):
                 same = code.bot == bid
                 bg_bots = getattr(code, "_bg_bots", {}) or {}
                 if self._occupied(bid) or bid in bg_bots or (same and (code.busy or code._queued or code._cron_job)):
+                    self._steer_meet(bid)                # a Meet message: read in the turn under way, or acknowledged
                     continue
                 if profile.get("paused"):
                     continue                          # on pause: what waits for it stays in its inbox
@@ -848,7 +955,8 @@ class Bots(QObject):
                     if not gw:                         # the gateway was removed meanwhile
                         ornis_bots.ack_inbound(bid, row["id"])
                         continue
-                    meet = {"gateway": int(gw["id"]), "message": int(row.get("message") or 0)}
+                    meet = {"gateway": int(gw["id"]), "message": int(row.get("message") or 0),
+                            "thread": int(row.get("thread") or 0)}
                 depth = int(row.get("depth") or (0 if gid or meet else 1))
                 sender_ok = (gid and row.get("from") == "user") or bool(meet) or bool(ornis_bots.get(row.get("from") or ""))
                 if (not gid and depth > PEER_CHAIN_MAX) or not sender_ok or (gid and not ornis_bots.get_group(gid)):

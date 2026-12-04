@@ -11,6 +11,7 @@ import re
 import subprocess
 import threading
 import time
+import uuid
 from datetime import date, datetime
 from pathlib import Path
 
@@ -60,6 +61,11 @@ CONTINUE_TEXT = {
              "they agree. Not the limits of your own tools nor how you got round them: those are ours to fix. If nothing "
              "is worth keeping, reply with an empty message.",
     "empty": "Your last answer was empty. Go on with the task: call a tool, or give your answer.",
+    # a bot that answered the person with [SILENT] only (04/12, Hermes replaces it): as in a messaging app, a message
+    # written to someone always gets an answer
+    "silent": "The person wrote to you directly and your answer was only [SILENT]: they are waiting for a reply. "
+              "Answer them now, even in one short sentence. [SILENT] is only for messages from other bots, groups "
+              "and routines.",
     "verify": "You changed code ({files}) and ran nothing since. Before you finish, run what proves it works (the tests, "
               "the build, a linter, the script itself), read the result and fix what fails. If it cannot be checked "
               "here, say so plainly and why.",
@@ -291,6 +297,18 @@ def _bot_usage(bot: str, used: int):
         pass
 
 
+def _bot_cache(bot: str, compacted: bool, flush: bool):
+    """A turn of a bot's thread ended: its cache's clock starts again, or the thread was just summed up."""
+    try:
+        import ornis_bots  # noqa: PLC0415
+        if compacted:
+            ornis_bots.note_compacted(bot)
+        elif not flush:
+            ornis_bots.note_turn(bot)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _bot_record(bot: str, asked: str, answer: str, started: float = 0):
     """A finished turn into the bot's searchable history (off the window's thread: a file append)."""
     if not bot:
@@ -303,6 +321,20 @@ def _bot_record(bot: str, asked: str, answer: str, started: float = 0):
         except Exception:  # noqa: BLE001
             pass
     threading.Thread(target=work, daemon=True, name="ornis-bot-history").start()
+
+
+def _from_person(asked: str) -> bool:
+    """A bot's turn begun by the person themselves (in Plume, or alone in Meet): a [SILENT] there is no answer."""
+    asked = str(asked or "")
+    if asked.startswith("[Meet"):
+        return "\n**" not in asked                # others wrote in that conversation: silence may be right
+    if asked.startswith("/"):
+        return False
+    try:
+        import ornis_bots  # noqa: PLC0415
+        return ornis_bots.turn_source(asked) == "person"
+    except ImportError:
+        return not asked.startswith("[")
 
 
 def _routine_title(text: str) -> str:
@@ -438,6 +470,14 @@ class CodeChat(QObject):
         self._turn_start = 0                     # the row where the turn running began
         self._turn_asked = ""
         self._later: list[str] = []              # messages written while Ornis works: sent one by one after the turn
+        # a bot (04/12, as in a messaging app): what the person writes while it works shows in the thread at once and
+        # is read by the bot at its next action (ornis_code_hook.steer); what the turn did not read goes as the next
+        # message. id -> (text, written at). External ones (a Meet message, Bots) report back by id.
+        self._steers: dict[str, tuple] = {}
+        self._external_steers: dict[str, str] = {}
+        self.steered_external: set = set()
+        self.unsteered_external: set = set()
+        self._anchor_next = False                # the next turn's message is already in the thread (its bubbles)
         self._forced = None                      # « Envoyer maintenant »: sent once the stopped turn is over
         self._retract = False                    # the last message was taken back to be edited: the agent hears it
         self._git = {}
@@ -750,6 +790,96 @@ class CodeChat(QObject):
             return
         self._idle_compacting, self._idle_before = True, tokens
         self.compact()
+
+    def _steer(self, text: str, external: str = "") -> bool:
+        """A message for the bot's turn under way: shown in the thread now (the person's), read at its next action."""
+        sid = uuid.uuid4().hex[:16]
+        try:
+            import ornis_code_hook  # noqa: PLC0415
+            if not ornis_code_hook.steer_put(str(ornis_code.home(self._bot)), self._session, sid, text):
+                raise OSError("steer")
+        except Exception:  # noqa: BLE001
+            if external:
+                return False
+            self._later.append(text)             # as before: sent after the turn
+            self.laterChanged.emit()
+            return True
+        if external:
+            self._external_steers[sid] = external
+            return True
+        now = time.time()
+        self._steers[sid] = (text, now)
+        at = self._items.append({"kind": "user", "role": "human", "content": text, "id": "post-" + sid, "ask": True,
+                                 "steer": True})
+        self._stamp_live(at, now)
+        self.changed.emit()
+        return True
+
+    def steer_external(self, bot: str, text: str, key: str) -> bool:
+        """Bots: a message from elsewhere (Meet) for this bot's turn under way. Its fate comes back by key, at the
+        turn's end: steered_external (read) or unsteered_external (not read: delivered as usual)."""
+        if not (bot and self._bot == bot and self._busy and self._session and not self._replaying
+                and self._host is None and not self._compacting):
+            return False
+        return self._steer(text, external=str(key))
+
+    def _take_steers(self):
+        """The turn is over: what it read stays in the thread (posts.jsonl), the rest goes as the next message."""
+        if not self._bot or not self._session or not (self._steers or self._external_steers):
+            return
+        state = {"steers": self._steers, "external_steers": self._external_steers}
+        read = self._settle_steers(self._bot, self._session, state, keep=True)
+        if read:
+            self._turn_asked = (self._turn_asked + "\n\n" + read).strip()
+
+    def _settle_steers(self, bot: str, session: str, state: dict, keep: bool = False) -> str:
+        """What a bot's turn read of the messages given during it (state: « steers », « external_steers », emptied
+        of what is settled). keep: the unread person's messages stay in state (sent as the next message) and the read
+        ones come back as text; else the unread ones come back, as one text."""
+        steers, external = state.get("steers") or {}, state.get("external_steers") or {}
+        if not bot or not session or not (steers or external):
+            return ""
+        try:
+            import ornis_code_hook  # noqa: PLC0415
+            got = ornis_code_hook.steer_take(str(ornis_code.home(bot)), session)
+        except Exception:  # noqa: BLE001
+            got = set()
+        for sid, key in list(external.items()):
+            (self.steered_external if sid in got else self.unsteered_external).add(key)
+        external.clear()
+        read, unread = [], []
+        for sid in list(steers):
+            text, at = steers[sid]
+            if sid in got:
+                steers.pop(sid)
+                read.append(text)
+                try:
+                    import ornis_bots  # noqa: PLC0415
+                    ornis_bots.post_person(bot, sid, text, at)
+                except Exception:  # noqa: BLE001
+                    pass
+            elif not keep:
+                steers.pop(sid)
+                unread.append(text)
+        return "\n\n".join(read if keep else unread)
+
+    def _drop_steer_rows(self):
+        ids = {"post-" + sid for sid in self._steers}
+        for at in range(len(self._items.rows) - 1, -1, -1):
+            if self._items.rows[at].get("id") in ids:
+                self._items.beginRemoveRows(QModelIndex(), at, at)
+                del self._items.rows[at]
+                self._items.endRemoveRows()
+
+    def idle_summarise(self) -> bool:
+        """A bot's thread summed up just before the provider's cache forgets it, once its memory is saved
+        (Bots._idle_compact): « /compact », and its notice with the tokens before and after."""
+        if (not self._bot or self._busy or self._cron_job or not self._session or self._state != "ready"
+                or self._agent is None or self._host is not None or self._asked is not None or self._replaying):
+            return False
+        self._idle_compacting, self._idle_before = True, int(self._usage.get("used") or 0)
+        self.send("/compact")
+        return True
 
     @Property("QVariantList", notify=planChanged)
     def plan(self):
@@ -1145,6 +1275,8 @@ class CodeChat(QObject):
             "replaying": self._replaying,
             "queued": self._queued,
             "later": list(self._later),
+            "steers": dict(self._steers), "external_steers": dict(self._external_steers),
+            "anchor_next": self._anchor_next,
             "rows": list(self._items.rows),
             "tools": dict(self._tools),
             "plan": list(self._plan),
@@ -1163,6 +1295,7 @@ class CodeChat(QObject):
         self._replaying = False
         self._queued = ""
         self._later = []
+        self._steers, self._external_steers, self._anchor_next = {}, {}, False
         self._asked = None
         self._cron_job = None
 
@@ -1210,6 +1343,9 @@ class CodeChat(QObject):
         self._replaying = bool(bg["replaying"])
         self._queued = str(bg.get("queued") or "")
         self._later = list(bg.get("later") or [])
+        self._steers = dict(bg.get("steers") or {})
+        self._external_steers = dict(bg.get("external_steers") or {})
+        self._anchor_next = bool(bg.get("anchor_next"))
         self._tools = dict(bg.get("tools") or {})
         self._plan = list(bg.get("plan") or [])
         self._usage = dict(bg.get("usage") or {})
@@ -1900,7 +2036,8 @@ class CodeChat(QObject):
         text = str(text or "").strip()
         if not text:
             return
-        if self._bot and not text.startswith(("[Bot message from", "[Scheduled Code task:", "[Group message in")):
+        if self._bot and not text.startswith(("[Bot message from", "[Scheduled Code task:", "[Group message in",
+                                              "[Bot memory flush")):
             import ornis_bots
             ornis_bots.update(self._bot, {"peer_depth": 0, "group_depth": 0, "human_turn": time.time()})
         shown, text = text, self._expand(text)    # the bubble keeps what the user wrote
@@ -1909,6 +2046,13 @@ class CodeChat(QObject):
             word0 = shown[1:].split(None, 1)[0].lower() if shown.startswith("/") and len(shown) > 1 else ""
             if word0 in ("new", "reset", "nouveau", "neu"):
                 shown, text = "/compact", "/compact"
+        # a bot, in its own turn for the person: in the thread now, read at its next action. Never into a turn for a
+        # group, a bot or a routine: its answer goes elsewhere (the room), the private message waits for its end
+        if (self._busy and not self._replaying and self._bot and self._session and not shown.startswith("/")
+                and self._host is None and not self._compacting and not self._cron_job):
+            self._steer(shown)
+            self._remember_prompt(shown)
+            return
         if (self._busy and not self._replaying) and (not shown.startswith("/") or text != shown):
             self._later.append(shown)                # sent after this turn, as in Claude Code (shown above the box)
             self._remember_prompt(shown)
@@ -1942,7 +2086,10 @@ class CodeChat(QObject):
         if not text.startswith("/") or text != shown:
             self._remember_prompt(shown)
         agent = self._agent
-        if not (self._items.rows and self._items.rows[-1].get("kind") == "user" and self._items.rows[-1].get("content") in (text, shown)):
+        if self._anchor_next:                    # its bubbles are already in the thread: the turn starts here, unseen
+            self._anchor_next = False
+            self._items.append({"kind": "notice", "key": "turn_anchor", "content": "", "id": f"anchor-{time.time()}"})
+        elif not (self._items.rows and self._items.rows[-1].get("kind") == "user" and self._items.rows[-1].get("content") in (text, shown)):
             self._items.append({"kind": "user", "role": "human", "content": shown, "id": f"local-{time.time()}"})
         if (self._plan_mode or self._ask_mode) and not self._bot and not text.startswith("/"):
             self._items.rows[-1]["plan" if self._plan_mode else "askMode"] = True
@@ -1952,7 +2099,7 @@ class CodeChat(QObject):
             self._invalidate_parts()
         else:
             self._parts_hold = False
-        if self._bot and shown.startswith("[Bot message from"):
+        if self._bot and shown.startswith(("[Bot message from", "[Bot memory flush")):
             self._items.rows[-1].update(kind="notice", key="bots_silent", content="")
             self._items.touch(len(self._items.rows) - 1)
         elif self._bot and shown.startswith("[Group message in"):
@@ -2068,6 +2215,9 @@ class CodeChat(QObject):
                                if r.get("kind") == "agent" and str(r.get("content") or "").strip()), "")
                 _bot_record(bg["bot"], str(rows[ask_at].get("content") or "") if ask_at >= 0 else "", answer,
                             float(rows[ask_at].get("at") or 0) if ask_at >= 0 else 0)
+            left = self._settle_steers(bg["bot"], bg.get("session") or session, bg)
+            if left and not result.get("error"):
+                bg.setdefault("later", []).append(left)      # not read in that turn: its next message
             # a scheduled turn (a bot's message, a group turn, a routine) that went on in the background ends here:
             # its group answer is posted and its routine marked, as in front (else it stayed « écrit… » for ever)
             if bg.get("cron_job"):
@@ -2167,6 +2317,7 @@ class CodeChat(QObject):
             repeat_key = "bots_looped_repeat" if self._bot else "code_looped_repeat"
             self._add_error({"text": "code_looped_text", "repeat": repeat_key}.get(self._looped) or
                             ("code_looped" if self._looped else "code_stopped"))
+        self._take_steers()
         why = self._why_continue(error, result)
         if why:
             self._remember(self._session, self._title)
@@ -2177,10 +2328,14 @@ class CodeChat(QObject):
             self._cache_at, self._cache_session = time.time(), self._session   # the last step: the cache has it
             self._arm_idle()
             self.usageChanged.emit()
+        flush = self._turn_asked.startswith("[Bot memory flush")
+        if self._bot and not error and result.get("stopReason") != "cancelled" and not result.get("loaded"):
+            _bot_cache(self._bot, compacted=was_compacting, flush=flush)   # the summary before the cache's end (bots.py)
         if self._bot and not error and result.get("stopReason") != "cancelled":   # stopped: no empty answer kept
-            self._bot_preview()
-            began = self._items.rows[self._turn_start].get("at") if 0 <= self._turn_start < len(self._items.rows) else 0
-            _bot_record(self._bot, self._turn_asked, self._last_answer(), float(began or 0))
+            if not (was_compacting or flush):    # a summary, a memory flush: nothing for the list nor the history
+                self._bot_preview()
+                began = self._items.rows[self._turn_start].get("at") if 0 <= self._turn_start < len(self._items.rows) else 0
+                _bot_record(self._bot, self._turn_asked, self._last_answer(), float(began or 0))
             self._stamp_answer()
         elif not error and result.get("stopReason") != "cancelled" and self._turn_asked:
             folder, sid, title, asked, answer = self._folder, self._session, self._title, self._turn_asked, self._last_answer()
@@ -2204,12 +2359,22 @@ class CodeChat(QObject):
             else:
                 summary = self._app._t.get("cron_done", "Terminé")
             self._finish_cron(status, summary, session, cancelled=stopped and self._forced is None)
-            if self._forced is None and not self._later:
+            if self._forced is None and not self._later and not self._steers:
                 return                           # else: what waits goes now, or back into the box on an error
         if self._forced is not None:             # « Envoyer maintenant »: the turn was stopped for it
             text, self._forced = self._forced, None
             QTimer.singleShot(0, lambda: self.send(text))
             return
+        if self._steers and not error:           # a bot: what it did not read goes now, as one message
+            text = "\n\n".join(t for t, _at in self._steers.values())
+            self._steers.clear()
+            self._anchor_next = True
+            QTimer.singleShot(0, lambda: self.send(text))
+            return
+        if self._steers:                         # stopped: its bubbles leave the thread, the text goes back to the box
+            self._drop_steer_rows()
+            self._later = [t for t, _at in self._steers.values()] + self._later
+            self._steers.clear()
         if self._later and not error:            # what was written meanwhile goes now
             text = self._later.pop(0)
             self.laterChanged.emit()
@@ -2227,7 +2392,7 @@ class CodeChat(QObject):
         if self._learning:                       # the answer to « anything to keep? », offer or nothing: the end
             self._learning = False
             return ""
-        if (error or self._forced is not None or result.get("stopReason") not in (None, "end_turn") or self._plan_mode or self._ask_mode or self._later
+        if (error or self._forced is not None or result.get("stopReason") not in (None, "end_turn") or self._plan_mode or self._ask_mode or self._later or self._steers
                 or self._continued >= MAX_CONTINUE or not self._agent or not self._session):
             return ""
         rows = self._items.rows[max(0, self._turn_start):]
@@ -2239,7 +2404,9 @@ class CodeChat(QObject):
         if any(r.get("status") == "failed" or r.get("answer") for r in tools):
             return ""                            # a step refused or failed: Ornis says so, the user decides
         if not text and not any(r.get("kind") == "notice" and r.get("key") == "bots_silent" for r in rows):
-            return "empty"                       # the turn ended with nothing to read (DeepSeek: reasoning only)
+            return "empty"
+        if self._bot and not text and not any(r.get("nudged") for r in rows) and _from_person(self._turn_asked):
+            return "silent"                       # the turn ended with nothing to read (DeepSeek: reasoning only)
         pending = any(p.get("status") in ("pending", "in_progress") for p in self._plan)
         if pending and tools and not text.endswith("?"):
             return "plan"
@@ -2264,6 +2431,9 @@ class CodeChat(QObject):
         if why == "learn":                       # silent: nothing shown unless Ornis offers something
             self._learning = True
             self._learned_at[self._session] = time.time()
+        elif why == "silent":                    # nothing shown: its answer comes
+            self._items.append({"kind": "notice", "key": "bots_silent", "content": "", "nudged": True,
+                                "id": f"notice-{time.time()}"})
         else:
             self._items.append({"kind": "notice", "key": "code_continued_" + why, "id": f"notice-{time.time()}"})
         self._busy = True
@@ -2810,6 +2980,10 @@ class CodeChat(QObject):
             if pid in have:
                 continue
             ts = float(post.get("at") or 0) or time.time()
+            if post.get("kind") == "person":       # written while the bot worked, read in that turn
+                self._place_dated({"kind": "user", "role": "human", "id": pid, "content": str(post.get("text") or ""),
+                                   "post": True, "at": ts, "when": _clock(ts)})
+                continue
             name = str(post.get("name") or "")
             self._place_dated({"kind": "notice", "id": pid + "-head", "key": "bots_routine_turn" if name else "bots_routine_any",
                                "content": name, "ask": True, "post": True, "at": ts, "when": _clock(ts)})
@@ -2822,7 +2996,8 @@ class CodeChat(QObject):
             row["ask"] = True                      # a turn begins here (its hour, in a bot's chat)
         if row.get("kind") == "user" and row["content"].startswith(CONTINUE_NOTE):
             rest = row["content"][len(CONTINUE_NOTE):]
-            row.update(kind="notice", key="code_continued_" + ("tool" if rest.startswith("You wrote") else "plan"))
+            row.update(kind="notice", key="bots_silent", content="") if rest.startswith("The person wrote to you directly") \
+                else row.update(kind="notice", key="code_continued_" + ("tool" if rest.startswith("You wrote") else "plan"))
         if row.get("kind") == "user" and row["content"].startswith("[Ornis: host result]"):
             row.update(kind="notice", key="code_host_done", content="")
         for hidden in (RETRACT_NOTE, UNDONE_NOTE, PLAN_NOTE, ASK_NOTE):
@@ -2846,7 +3021,7 @@ class CodeChat(QObject):
                     row["content"] = body[cut + 3:]
                 else:
                     break
-            if row["content"].startswith("[Bot message from"):
+            if row["content"].startswith(("[Bot message from", "[Bot memory flush")):
                 row.update(kind="notice", key="bots_silent", content="")
             elif row["content"].startswith("[Group message in"):
                 row.update(kind="notice", key="bots_group_turn", content=_group_title(row["content"]))
