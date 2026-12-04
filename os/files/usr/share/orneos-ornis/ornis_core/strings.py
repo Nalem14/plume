@@ -2824,17 +2824,17 @@ assert _MORE["fr"].keys() == _MORE["en"].keys() == _MORE["de"].keys()
 
 # The left column (05/11/2026): Chat | Code, one « new » that follows it, Activity as a view, folders in Code
 for _lang, _t in {
-    "fr": dict(seg_chat="Chat", seg_code="Code", new_discussion="Nouvelle discussion", new_session="Nouvelle session",
+    "fr": dict(seg_chat="Chat", seg_code="Code", seg_bots="Bots", new_discussion="Nouvelle discussion", new_session="Nouvelle session",
                code_new="Nouvelle session", search_tip="Rechercher", code_search="Rechercher une session",
                folder_new_session="Nouvelle session dans ce dossier", project_remove="Retirer de la liste",
                folder_start="Commencer une session", code_mode_edits="Modifier les fichiers",
                mode_switch="Chat ou Code"),
-    "en": dict(seg_chat="Chat", seg_code="Code", new_discussion="New chat", new_session="New session",
+    "en": dict(seg_chat="Chat", seg_code="Code", seg_bots="Bots", new_discussion="New chat", new_session="New session",
                code_new="New session", search_tip="Search", code_search="Search sessions",
                folder_new_session="New session in this folder", project_remove="Remove from the list",
                folder_start="Start a session", code_mode_edits="Edit files",
                mode_switch="Chat or Code"),
-    "de": dict(seg_chat="Chat", seg_code="Code", new_discussion="Neuer Chat", new_session="Neue Sitzung",
+    "de": dict(seg_chat="Chat", seg_code="Code", seg_bots="Bots", new_discussion="Neuer Chat", new_session="Neue Sitzung",
                code_new="Neue Sitzung", search_tip="Suchen", code_search="Sitzungen durchsuchen",
                folder_new_session="Neue Sitzung in diesem Ordner", project_remove="Aus der Liste entfernen",
                folder_start="Sitzung beginnen", code_mode_edits="Dateien ändern",

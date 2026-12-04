@@ -12,8 +12,10 @@ Rectangle {
     id: side
     property string view
     property string mode: "chats"        // chats | projects | tasks (Activité: a view over the last list)
-    property string listMode: "chats"    // the list shown: chats | projects (Chat | Code)
-    property string codeTab: "sessions"  // sessions | bots (only when listMode is projects)
+    property string listMode: "chats"    // the list shown: chats | projects (Chat | Code, Bots)
+    property string codeTab: "sessions"  // sessions | bots: the Code tab or the Bots tab (both are listMode projects)
+    // the tab lit in Chat · Code · Bots (bots run on Code, hence the same listMode underneath)
+    readonly property string tab: listMode !== "projects" ? "chats" : codeTab === "bots" ? "bots" : "code"
     property bool searchOpen: false
     property string taskId               // the task shown on the right
     property string query
@@ -182,7 +184,7 @@ Rectangle {
             }
         }
 
-        // Chat | Code: the mode first (Claude, Vibe), a pill that slides to the one chosen
+        // Chat · Code · Bots: the mode first, a pill that slides to the one chosen
         Rectangle {
             id: segments
             visible: app.prefs.local_tools !== false
@@ -194,11 +196,11 @@ Rectangle {
             border.width: 1; border.color: side.c.line
             Accessible.role: Accessible.PageTabList
             Accessible.name: app.t.mode_switch
-            readonly property real half: (width - 6) / 2
+            readonly property real third: (width - 6) / 3
             Rectangle {                      // the pill under the mode chosen
-                x: 3 + (side.listMode === "projects" ? segments.half : 0)
+                x: 3 + (side.tab === "bots" ? 2 : side.tab === "code" ? 1 : 0) * segments.third
                 y: 3
-                width: segments.half; height: segments.height - 6
+                width: segments.third; height: segments.height - 6
                 radius: 8
                 color: side.c.card
                 border.width: 1; border.color: side.c.line
@@ -216,18 +218,20 @@ Rectangle {
                 Repeater {
                     model: [
                         { key: "chats", label: app.t.seg_chat, icon: "chat", dot: side.chatsUnread },
-                        { key: "projects", label: app.t.seg_code, icon: "code", dot: false }
+                        { key: "code", label: app.t.seg_code, icon: "code", dot: false },
+                        { key: "bots", label: app.t.seg_bots, icon: "bot", dot: false }
                     ]
                     AbstractButton {
                         id: seg
                         required property var modelData
-                        readonly property bool on: side.listMode === modelData.key
-                        width: segments.half; height: parent.height
+                        readonly property bool on: side.tab === modelData.key
+                        readonly property bool locked: modelData.key !== "chats" && !chat.paid
+                        width: segments.third; height: parent.height
                         hoverEnabled: true
-                        onClicked: side.modeChosen(modelData.key)
+                        onClicked: side.modeChosen(modelData.key === "code" ? "projects" : modelData.key)
                         Accessible.role: Accessible.PageTab
                         Accessible.name: modelData.label + (modelData.dot ? ", " + app.t.unread : "")
-                                         + (modelData.key === "projects" && !chat.paid ? ", " + app.t.seg_locked : "")
+                                         + (locked ? ", " + app.t.seg_locked : "")
                         Accessible.selected: on
                         background: Rectangle {
                             radius: 8
@@ -239,6 +243,7 @@ Rectangle {
                                 anchors.centerIn: parent
                                 spacing: 7
                                 Icon { anchors.verticalCenter: parent.verticalCenter; name: seg.modelData.icon; size: 15
+                                       visible: !seg.locked   // three to a row: the lock takes the icon's place
                                        color: seg.on ? side.c.famCommunicate : side.c.muted
                                        Behavior on color { ColorAnimation { duration: 160 } } }
                                 Text {
@@ -249,8 +254,8 @@ Rectangle {
                                     color: seg.on ? side.c.text : side.c.muted
                                     Behavior on color { ColorAnimation { duration: 160 } }
                                 }
-                                Icon {                   // Code on a free plan: the plans open instead
-                                    visible: seg.modelData.key === "projects" && !chat.paid
+                                Icon {                   // Code and Bots on a free plan: the plans open instead
+                                    visible: seg.locked
                                     anchors.verticalCenter: parent.verticalCenter
                                     name: "lock"; size: 12; color: side.c.muted
                                 }
@@ -271,43 +276,6 @@ Rectangle {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 1
-            // Code only: Sessions | Bots under the Chat|Code switch
-            Row {
-                visible: side.listMode === "projects"
-                Layout.fillWidth: true
-                Layout.topMargin: 2
-                spacing: 16
-                Repeater {
-                    model: [
-                        { key: "sessions", label: app.t.bots_tab_sessions },
-                        { key: "bots", label: app.t.bots_tab_bots }
-                    ]
-                    AbstractButton {
-                        id: codeTabBtn
-                        required property var modelData
-                        readonly property bool on: side.codeTab === modelData.key
-                        implicitHeight: 28
-                        hoverEnabled: true
-                        onClicked: side.codeTab = modelData.key
-                        contentItem: Column {
-                            spacing: 4
-                            Text {
-                                text: codeTabBtn.modelData.label
-                                font.family: "Schibsted Grotesk"; font.pixelSize: 12
-                                font.weight: codeTabBtn.on ? Font.DemiBold : Font.Medium
-                                font.capitalization: Font.AllUppercase
-                                font.letterSpacing: 0.6
-                                color: codeTabBtn.on ? side.c.text : side.c.muted
-                            }
-                            Rectangle {
-                                width: parent.children[0].width; height: 2; radius: 1
-                                color: codeTabBtn.on ? side.c.saffron : "transparent"
-                            }
-                        }
-                    }
-                }
-            }
-
             AbstractButton {                 // « Nouvelle discussion » or « Nouvelle session » / « Nouveau bot »
                 id: newRow
                 Layout.fillWidth: true
@@ -736,7 +704,7 @@ Rectangle {
             }
         }
 
-        // Code › Bots
+        // Bots
         ColumnLayout {
             visible: side.listMode === "projects" && side.codeTab === "bots"
             Layout.fillWidth: true

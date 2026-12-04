@@ -57,21 +57,27 @@ Item {
         showWorkPlans("code")
         return true
     }
-    function openCode(folder, session) { if (codeLocked()) return; mode = "projects"; view = "code"; peek = false; bots.closeGroup(); code.open(folder, session) }
-    // a group of bots: the room where they answer together (Code › Bots › Groupes)
+    function openCode(folder, session) { if (codeLocked()) return; mode = "projects"; view = "code"; peek = false; bots.closeGroup(); code.open(folder, session)
+                                         sidebar.codeTab = code.bot ? "bots" : "sessions" }   // a bot's conversation (a notification): the Bots tab
+    // a group of bots: the room where they answer together (Bots › Groupes)
     function openGroup(id) { if (codeLocked()) return; mode = "projects"; view = "group"; peek = false; sidebar.codeTab = "bots"; bots.openGroup(id) }
     function newCode(folder) {
         if (codeLocked()) return
         if (!folder) folder = code.homeFolder          // no folder chosen: the personal folder (as Claude Code's « Cet ordinateur »)
-        mode = "projects"; view = "code"; peek = false; bots.closeGroup(); code.newIn(folder); codeView.focusInput()
+        mode = "projects"; sidebar.codeTab = "sessions"; view = "code"; peek = false; bots.closeGroup(); code.newIn(folder); codeView.focusInput()
+    }
+    // the Bots tab: their list; the bot or the group already open stays on the right
+    function showBots() {
+        if (codeLocked()) return
+        mode = "projects"; sidebar.codeTab = "bots"; peek = false
     }
     function showCode() {
         if (codeLocked()) return
-        mode = "projects"
+        mode = "projects"; sidebar.codeTab = "sessions"
         const last = code.recent.length ? code.recent[0] : null
         // the conversation already open (Ornis may be working in it) is shown again as it is: reopening it
         // cancelled the turn and replayed it under the text still streaming (« LetLet… », 04/11)
-        if (code.folder) { view = "code"; return }
+        if (code.folder && !code.bot && view !== "group") { view = "code"; return }   // a bot shown: the Code tab goes back to a session
         if (last) openCode(last.folder, last.id)
         else if (app.workspace) newCode(app.workspace)
         else view = "code"
@@ -331,7 +337,7 @@ Item {
             onBotImportRequested: path => { if (win.codeLocked()) return; win.mode = "projects"; win.view = "code"; sidebar.codeTab = "bots"
                                             botDialog.openNew(); botDialog.useImport(path) }
             onBotMenuRequested: (bot, item, x, y) => botMenu.openFor(bot, item, x, y)
-            onModeChosen: m => m === "tasks" ? win.showTasks() : m === "projects" ? win.showCode() : win.showChats()
+            onModeChosen: m => m === "tasks" ? win.showTasks() : m === "projects" ? win.showCode() : m === "bots" ? win.showBots() : win.showChats()
             onTaskChosen: id => win.openTask(id)
             onJobChosen: session => win.openJob(session)
             onMenuRequested: (session, item, x, y) => sessionMenu.openFor(session, item, x, y)
