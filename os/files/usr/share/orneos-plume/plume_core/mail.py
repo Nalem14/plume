@@ -9,6 +9,7 @@ the calendar: the window changes first, the server follows.
 """
 import base64
 import datetime
+from html import escape as html_escape
 import imaplib
 import json
 import os
@@ -35,7 +36,7 @@ import system
 import links
 from dragguard import DragGuard
 from qmlvalue import js_property
-from plume_core import autoconfig, ical, imap, mailqueue, mime, oauth, richtext, secrets
+from plume_core import autoconfig, cloudmail, ical, imap, mailqueue, mime, oauth, richtext, secrets
 from plume_core.app import initials
 from plume_core.store import StaleMailAccount
 
@@ -48,7 +49,7 @@ UNDO_MS = 6000
 READ_IDLE = 240                     # seconds after which the session that opens messages is made again (_job)
 THREAD_AT_ONCE = 4                  # from this many other messages, the opened one shows before them (open)
 ORNEOS = "orneos"
-ROLE_ORDER = ["inbox", "flagged", "drafts", "sent", "archive", "snoozed", "junk", "trash"]
+ROLE_ORDER = ["inbox", "snoozed", "flagged", "drafts", "sent", "archive", "junk", "trash"]   # as Orneos Mail in the browser (inbox.js › ROLE_ORDER)
 # Exchange (Outlook.com, Microsoft 365) lists its own folders over IMAP: Outlook's notes, the outbox of its app and
 # "Sync Issues" with its subfolders; no mail of the user there, Outlook's web page does not show them either
 EXCHANGE_HOSTS = ("office365.com", "outlook.com")
@@ -69,6 +70,8 @@ SNOOZED = system.DATA / "plume-snoozed.json"     # messages put away until a tim
 # (a message of the cache that refers to it, not in Sent) takes it away, else at « due » it comes back
 FOLLOWUPS = system.DATA / "plume-followups.json"
 AWAITING = -4                                   # virtual folder « En attente de réponse »
+PRIORITY = -5                                   # virtual folder « Boîte prioritaire », as Orneos Mail in the browser
+PRIORITY_TOP = 5                                # its first sections show 5 lines each (inbox.js › sections)
 TEMPLATES = system.DATA / "plume-templates.json" # answers written once, used again: [{name, subject, html, text}]
 SNOOZE_FOLDER = "Snoozed"                       # the folder they wait in (the cloud's Mail app uses the same name)
 # a send refused for good (the address, the size, the sign-in): said, and the message comes back to the composer;
@@ -324,6 +327,7 @@ class Mail(QObject):
         self._read_timer.setSingleShot(True)
         self._read_timer.timeout.connect(self._mark_shown_read)
         self._to_read = []
+        self._trust_busy = 0                        # pictures allowed being sent to the cloud (cloudmail)
         self._snooze_timer = QTimer(self)           # messages put away until a time: back in the inbox then
         self._snooze_timer.setInterval(60 * 1000)
         self._snooze_timer.timeout.connect(self._wake_snoozed)
@@ -1466,9 +1470,11 @@ class Mail(QObject):
             if not several and unique and unique[0]["role"] == "inbox":
                 unique.insert(1, star)
             out += unique + others
+        inbox_unseen = sum(f["unseen"] for f in out if f["role"] == "inbox")
         if several:
-            unseen = sum(f["unseen"] for f in out if f["role"] == "inbox")
-            out = [entry(id=-2, role="allinbox", unseen=unseen), star] + out
+            out = [entry(id=-2, role="allinbox", unseen=inbox_unseen), star] + out
+        # « Boîte prioritaire » first, as in the browser: important, Favoris, awaiting a reply, then the rest
+        out.insert(0, entry(id=PRIORITY, role="priority", unseen=inbox_unseen, box="" if several else ORNEOS))
         # the outbox shows only while something waits in it (no network, or the seconds of « Annuler »)
         waiting = len(self._queue.items(kind="send", owner=self._owner()))
         if waiting or self._folder_id == OUTBOX:
@@ -1546,6 +1552,8 @@ class Mail(QObject):
             return "flagged"
         if self._folder_id == AWAITING:
             return "awaiting"
+        if self._folder_id == PRIORITY:
+            return "priority"
         if self._folder_id == -2:
             return "inbox"
         if self._folder_id <= TAG_FOLDER:
@@ -1567,7 +1575,7 @@ class Mail(QObject):
             self._queue_sync(folder_id, self._box_key(folder_id))
         elif folder_id == OUTBOX:
             self._flush_all()
-        elif folder_id == -2:
+        elif folder_id in (-2, PRIORITY):
             for key in list(self._boxes):
                 self._job(lambda conn, k=key: self._sync_folder(conn, self._inbox_id(k)), key)
 
@@ -1699,7 +1707,7 @@ class Mail(QObject):
             return ids[:60]
         if self._folder_id > 0:
             return [self._folder_id]
-        if self._folder_id == -2:
+        if self._folder_id in (-2, PRIORITY):
             return [i for i in (self._inbox_id(k) for k in self._boxes) if i]
         return []
 
@@ -1814,6 +1822,11 @@ class Mail(QObject):
             sql, args = base + " WHERE m.flagged = 1", []
         elif self._folder_id == -2:
             sql, args = base + " WHERE f.role = 'inbox'", []
+        elif self._folder_id == PRIORITY:
+            # the inboxes, and the messages sent whose reminder came without an answer
+            due = [i["mid"] for i in self._mine_followups() if i["due"] <= time.time()]
+            marks = ",".join("?" * len(due)) or "''"
+            sql, args = base + f" WHERE (f.role = 'inbox' OR (f.role = 'sent' AND lower(m.message_id) IN ({marks})))", due
         elif self._folder_id == AWAITING:
             waiting = {i["mid"]: i for i in self._mine_followups()}
             marks = ",".join("?" * len(waiting)) or "''"
@@ -1887,9 +1900,30 @@ class Mail(QObject):
             members[r["id"]] = [r["id"]]
             if key is not None:
                 by_key[key] = row
+        if self._folder_id == PRIORITY and not self._query:
+            out = self._prioritised(out)
         self._members = members
         self._model.set_rows(out)
         self._emit_changed()
+
+    @staticmethod
+    def _prioritised(rows):
+        """The lines of « Boîte prioritaire » in its sections, as in the browser: Important (the tag 1, Mail's
+        « important »), Favoris, En attente de réponse (5 each), then Autres."""
+        taken, out = set(), []
+
+        def pick(section, test, limit):
+            for row in rows:
+                if len([r for r in out if r["section"] == section]) >= limit:
+                    break
+                if row["messageId"] not in taken and test(row):
+                    taken.add(row["messageId"])
+                    out.append(dict(row, section=section))
+        pick("important", lambda r: r["where"] == "inbox" and 1 in r["tags"], PRIORITY_TOP)
+        pick("starred", lambda r: r["where"] == "inbox" and r["flagged"], PRIORITY_TOP)
+        pick("awaiting", lambda r: r["where"] == "sent", PRIORITY_TOP)
+        pick("others", lambda r: r["where"] == "inbox", len(rows))
+        return out
 
     @Property(bool, notify=changed)
     def unreadOnly(self):
@@ -2066,7 +2100,19 @@ class Mail(QObject):
             self._job(lambda conn, rows=rows: fetch(conn, rows), key, after=finished, read=True)
 
     def _trusted(self, sender):
-        return sender.lower() in set(self._store.get("trusted_senders", []))
+        sender = sender.lower()
+        return (sender in set(self._store.get("trusted_senders", []) or [])
+                or sender.rsplit("@", 1)[-1] in set(self._store.get("trusted_domains", []) or []))
+
+    def _push_trust(self, senders, on):
+        """Pictures allowed (or not any more) for these senders: in the cloud too, the same on the web"""
+        if not senders or ORNEOS not in self._boxes:
+            return
+        self._trust_busy += 1
+
+        def done(_):
+            self._trust_busy -= 1
+        self._cloud(lambda account: [cloudmail.trust(account, s, on) for s in senders], done)
 
     def _labels(self):
         t = self._plume.t
@@ -2183,12 +2229,14 @@ class Mail(QObject):
         if not self._current_raw:
             return
         if always:
-            trusted = set(self._store.get("trusted_senders", []))
+            before = set(self._store.get("trusted_senders", []) or [])
+            trusted = set(before)
             members = self._current_thread[0] if self._current_thread else []
             for sender in [self._current.get("from", {}).get("email", "")] + [m["from_email"] for m in members]:
                 if sender and sender.lower() not in self._me():
                     trusted.add(sender.lower())
             self._store.set("trusted_senders", sorted(trusted))
+            self._push_trust(sorted(trusted - before), True)
         self._show(self._current["messageId"], self._current_raw, images=True)
 
     @Property("QVariantList", notify=changed)
@@ -2200,6 +2248,8 @@ class Mail(QObject):
     def untrust(self, sender):
         trusted = [s for s in self._store.get("trusted_senders", []) or [] if s != sender.lower()]
         self._store.set("trusted_senders", trusted)
+        self._store.set("trusted_domains", [d for d in self._store.get("trusted_domains", []) or [] if d != sender.lower()])
+        self._push_trust([sender.lower()], False)
         self._emit_changed()
         if self._current_raw and (self._current.get("from") or {}).get("email", "").lower() == sender.lower():
             self._show(self._current["messageId"], self._current_raw)
@@ -2227,6 +2277,147 @@ class Mail(QObject):
         self._save_snoozed(items)
         self.moveTo([r["id"] for r in rows], "snoozed")
         self._plume.toast.emit(self._plume.t["snoozed_until"].replace("%1", self._when(until)))
+
+    # ---- shared with Orneos Mail in the browser (cloudmail.py): reminders, templates, pictures, « Toujours archiver »
+    def _cloud(self, work, then=None):
+        """work(account) in a thread, then(result) back on the window's thread (not if the account changed)."""
+        account = self._plume.account()
+        if not account:
+            return
+
+        def run():
+            try:
+                value = work(account)
+            except Exception:                       # the cloud unreachable or odd: tried again at the next sync
+                value = None
+            if then is not None:
+                try:
+                    self._run.emit(lambda: then(value) if account == self._plume.account() else None)
+                except RuntimeError:                # Plume closed meanwhile
+                    pass
+        threading.Thread(target=run, daemon=True).start()
+
+    def _cloud_account_id(self):
+        """The Orneos box's account in the cloud's Mail (its id), when known"""
+        ids = self._account.get("identities") or []
+        return ids[0].get("accountId") if ids and ORNEOS in self._boxes else None
+
+    def _cloud_sync(self):
+        """Pushes what waited (a reminder set offline, a template, pictures allowed before), then reads what the web
+        changed. Only the Orneos box: external boxes keep all this on this computer."""
+        if ORNEOS not in self._boxes:
+            return
+        owner = self._owner()
+        pending = [dict(i) for i in self._followups() if i["box"] == ORNEOS and i.get("owner", owner) == owner and not i.get("synced")]
+        local_templates = self._local_templates()
+        seed_trusted = None if self._store.get("trusted_cloud_seeded") else list(self._store.get("trusted_senders", []) or [])
+        account_id = self._cloud_account_id()
+        dropped = list(self._store.get("mail_followups_dropped", []) or [])
+
+        def work(account):
+            pushed, undone = [], []
+            for mid in dropped:
+                if cloudmail.remind(account, mid, 0) is not None:
+                    undone.append(mid)
+            for i in pending:
+                days = max(0.01, (i["due"] - time.time()) / 86400)
+                if cloudmail.remind(account, i["mid"], round(days, 3)):
+                    pushed.append(i["mid"])
+            reminders = cloudmail.followups(account)
+            existing = {t["name"].lower(): t for t in cloudmail.templates(account) or []}
+            moved = []
+            for t in local_templates:
+                content = t.get("html") or ("<p>" + html_escape(t.get("text", "")).replace("\n", "<br>") + "</p>")
+                if t["name"].lower() in existing or cloudmail.save_template(account, t["name"], content):
+                    moved.append(t["name"])
+            templates = cloudmail.templates(account)
+            if seed_trusted:
+                for sender in seed_trusted:
+                    cloudmail.trust(account, sender, True)
+            trusted = cloudmail.trusted(account)
+            always = cloudmail.always_archived(account, account_id) if account_id else None
+            return pushed, undone, reminders, moved, templates, trusted, always
+
+        def then(result):
+            if not result:
+                return
+            pushed, undone, reminders, moved, templates, trusted, always = result
+            if undone:
+                self._store.set("mail_followups_dropped", [m for m in self._store.get("mail_followups_dropped", []) or [] if m not in undone])
+            if pushed:
+                items = self._followups()
+                for i in items:
+                    if i["box"] == ORNEOS and i["mid"] in pushed:
+                        i["synced"] = True
+                self._save_followups(items)
+            self._merge_cloud_followups(reminders)
+            if moved:
+                system.private_write(TEMPLATES, json.dumps([t for t in self._local_templates() if t["name"] not in moved], ensure_ascii=False))
+            if templates is not None:
+                self._store.set("mail_templates_cloud", templates)
+            if trusted is not None and not self._trust_busy:
+                self._store.set("trusted_senders", sorted({e for e, kind in trusted if kind != "domain"}))
+                self._store.set("trusted_domains", sorted({e for e, kind in trusted if kind == "domain"}))
+                self._store.set("trusted_cloud_seeded", True)
+            if always is not None:
+                self._store.set("mail_always_archive_cloud", always)
+            self._emit_changed()
+        self._cloud(work, then)
+
+    def _merge_cloud_followups(self, remote):
+        """The reminders of the cloud (set on the web, or by Ornis) join those of this computer; one turned off or
+        answered there leaves here too. One set here and not sent yet stays."""
+        if remote is None:
+            return
+        owner = self._owner()
+        items = self._followups()
+        mine = {i["mid"]: i for i in items if i["box"] == ORNEOS and i.get("owner", owner) == owner}
+        dropped = set(self._store.get("mail_followups_dropped", []) or [])   # turned off here, the cloud not told yet
+        seen, changed = set(), False
+        for r in remote:
+            if r["mid"] in dropped:
+                continue
+            seen.add(r["mid"])
+            i = mine.get(r["mid"])
+            if i is None:
+                items.append({"box": ORNEOS, "mid": r["mid"], "subject": r["subject"], "to": [], "sent": r["sent"],
+                              "due": r["due"], "owner": owner, "told": False, "op": "", "synced": True})
+                changed = True
+            elif i.get("synced") and abs(i["due"] - r["due"]) > 60:
+                i["due"], i["told"] = r["due"], i.get("told", False) and r["due"] <= time.time()
+                changed = True
+        for mid, i in mine.items():
+            if i.get("synced") and mid not in seen:
+                items.remove(i)
+                changed = True
+        if changed:
+            self._save_followups(items)
+            if self._folder_id == AWAITING:
+                self._reload_list()
+
+    def _push_followup(self, mid, days):
+        """A reminder of the Orneos box set or changed here: to the cloud at once (kept « not sent » until it is).
+        days <= 0: turned off; remembered until the cloud has it off too, so that the next sync does not bring it
+        back (offline, or the cloud unreachable)."""
+        dropped = set(self._store.get("mail_followups_dropped", []) or [])
+        if (days <= 0) != (mid in dropped):
+            dropped.symmetric_difference_update({mid})     # off: remembered; set again: forgotten
+            self._store.set("mail_followups_dropped", sorted(dropped))
+
+        def then(ok):
+            if ok is None:
+                return
+            if days <= 0:
+                # done, or the cloud does not have the message (nothing to turn off there)
+                self._store.set("mail_followups_dropped", [m for m in self._store.get("mail_followups_dropped", []) or [] if m != mid])
+                return
+            if ok:
+                items = self._followups()
+                for i in items:
+                    if i["mid"] == mid and i["box"] == ORNEOS:
+                        i["synced"] = True
+                self._save_followups(items)
+        self._cloud(lambda account: cloudmail.remind(account, mid, days), then)
 
     # ---- « Me rappeler sans réponse » -------------------------------------------------------------------------
     def _followups(self):
@@ -2264,6 +2455,8 @@ class Mail(QObject):
         for i in items:
             if i.get("owner", owner) == owner and i["box"] in self._boxes and self._answered(i):
                 changed = True
+                if i["box"] == ORNEOS and i.get("synced"):
+                    self._push_followup(i["mid"], 0)
                 continue
             if i.get("owner", owner) == owner and i["due"] <= now and not i.get("told"):
                 i["told"] = True
@@ -2301,13 +2494,18 @@ class Mail(QObject):
         """From the message (« Plus tard », « C'est réglé »): days > 0 moves the reminder from now, 0 drops it."""
         mid = str(mid or "").strip().lower()
         items = self._followups()
+        orneos = any(i["mid"] == mid and i["box"] == ORNEOS for i in items)
         if days <= 0:
             items = [i for i in items if i["mid"] != mid]
         else:
             for i in items:
                 if i["mid"] == mid:
                     i["due"], i["told"] = time.time() + days * 86400, False
+                    if i["box"] == ORNEOS:
+                        i["synced"] = False     # until the cloud has the new day (_push_followup)
         self._save_followups(items)
+        if orneos:
+            self._push_followup(mid, days)
         if self._folder_id == AWAITING:
             self._reload_list()
 
@@ -2325,14 +2523,20 @@ class Mail(QObject):
             to = []
         items = [i for i in self._followups() if i["mid"] != mid]
         items.append({"box": row["box"], "mid": mid, "subject": row["subject"], "to": to, "sent": row["date_ts"],
-                      "due": time.time() + days * 86400, "owner": self._owner(), "told": False, "op": ""})
+                      "due": time.time() + days * 86400, "owner": self._owner(), "told": False, "op": "", "synced": False})
         self._save_followups(items)
+        if row["box"] == ORNEOS:
+            self._push_followup(mid, days)
         self._plume.toast.emit(self._plume.t["follow_set"].replace("%1", self._when(time.time() + days * 86400)))
 
     def _wake_snoozed(self):
         """What was put away and whose time came: back in the inbox, unread, with a notification."""
         if self._state != "ready" or self._passive:
             return
+        # every 10 minutes (the first time 3 s after the start): what the web (Orneos Mail) changed meanwhile
+        self._cloud_ticks = (getattr(self, "_cloud_ticks", -1) + 1) % 10
+        if self._cloud_ticks == 0:
+            self._cloud_sync()
         self._check_followups()
         items, now, owner = self._snoozed(), time.time(), self._owner()
         due = [i for i in items if i["until"] <= now and i.get("owner", owner) == owner and i["box"] in self._boxes]
@@ -2369,13 +2573,20 @@ class Mail(QObject):
         return [o for o in out if o["at"] > now + 60]
 
     # ---- templates: answers written once, used again ----------------------------------------------------
-    @Property("QVariantList", notify=changed)
-    def templates(self):
+    def _local_templates(self):
+        """Those not in the cloud yet (written offline, or before templates were shared)"""
         try:
             items = json.loads(TEMPLATES.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             items = []
         return [i for i in items if isinstance(i, dict) and i.get("name")]
+
+    @Property("QVariantList", notify=changed)
+    def templates(self):
+        """The text blocks of the cloud (the same in Orneos Mail on the web), then those still waiting here"""
+        shared = [dict(i, subject="") for i in self._store.get("mail_templates_cloud", []) or [] if isinstance(i, dict) and i.get("name")]
+        names = {i["name"].lower() for i in shared}
+        return sorted(shared + [i for i in self._local_templates() if i["name"].lower() not in names], key=lambda i: i["name"].lower())
 
     @Slot(str, "QVariantMap")
     def saveTemplate(self, name, fields):
@@ -2383,16 +2594,28 @@ class Mail(QObject):
         name = name.strip()
         if not name:
             return
-        items = [i for i in self.templates if i["name"].lower() != name.lower()]
+        items = [i for i in self._local_templates() if i["name"].lower() != name.lower()]
         items.append({"name": name, "subject": fields.get("subject", ""), "html": fields.get("html", ""), "text": fields.get("body", "")})
         system.private_write(TEMPLATES, json.dumps(sorted(items, key=lambda i: i["name"].lower()), ensure_ascii=False))
+        # the same name in the cloud is replaced: the old one goes first
+        old = next((i for i in self._store.get("mail_templates_cloud", []) or [] if i.get("name", "").lower() == name.lower()), None)
+        if old:
+            self._store.set("mail_templates_cloud", [i for i in self._store.get("mail_templates_cloud", []) or [] if i is not old and i.get("id") != old.get("id")])
+            self._cloud(lambda account: cloudmail.delete_template(account, old["id"]), lambda _: self._cloud_sync())
+        else:
+            self._cloud_sync()
         self._emit_changed()
         self._plume.toast.emit(self._plume.t["template_saved"].replace("%1", name))
 
     @Slot(str)
     def deleteTemplate(self, name):
-        items = [i for i in self.templates if i["name"] != name]
+        items = [i for i in self._local_templates() if i["name"] != name]
         system.private_write(TEMPLATES, json.dumps(items, ensure_ascii=False))
+        shared = self._store.get("mail_templates_cloud", []) or []
+        gone = [i for i in shared if i.get("name") == name and i.get("id")]
+        if gone:
+            self._store.set("mail_templates_cloud", [i for i in shared if i not in gone])
+            self._cloud(lambda account: [cloudmail.delete_template(account, i["id"]) for i in gone])
         self._emit_changed()
 
     # ---- the automatic reply: set on the Orneos account (its page), the server answers even when all is off --
@@ -2742,7 +2965,7 @@ class Mail(QObject):
         """Who fills the inbox, most first: [{email, name, count, unseen, size, last, unsubscribed, always}]
         (3 messages or more, 60 senders at most), from the copy on this computer."""
         done = self._store.get("unsubscribed", {}) or {}
-        ruled = set(self._store.get("mail_always_archive", []) or [])
+        ruled = set(self._store.get("mail_always_archive", []) or []) | set(self._store.get("mail_always_archive_cloud", []) or [])
         rows = self._store.query(
             "SELECT lower(m.from_email) AS email, MAX(m.from_name) AS name, COUNT(*) AS count, SUM(1 - m.seen) AS unseen, "
             "SUM(m.size) AS size, MAX(m.date_ts) AS last FROM messages m JOIN mail_folders f ON f.id = m.folder_id "
@@ -2775,6 +2998,14 @@ class Mail(QObject):
         if on:
             ruled.append(email)
         self._store.set("mail_always_archive", ruled)
+        # the Orneos box: a filter of its server, as on the web (it works with Plume closed, on the phone too)
+        account_id = self._cloud_account_id()
+        archive = next(iter(self._store.query("SELECT path FROM mail_folders WHERE box = ? AND role = 'archive'", (ORNEOS,))), None)
+        if account_id and archive:
+            cloud_list = [e for e in self._store.get("mail_always_archive_cloud", []) or [] if e != email] + ([email] if on else [])
+            self._store.set("mail_always_archive_cloud", cloud_list)
+            label = self._plume.t["clean_always"]
+            self._cloud(lambda account: cloudmail.set_always(account, account_id, email, on, archive["path"], label))
         if on:
             ids = [r["id"] for r in self._inbox_of(email)]
             if ids:
@@ -3222,9 +3453,16 @@ class Mail(QObject):
         sender = next((i for i in identities if i["box"] == box), identities[0])
         fields = {"to": [], "cc": [], "bcc": [], "subject": "", "body": "", "html": "", "quoteText": "",
                   "quoteHtml": "", "inReplyTo": "", "references": "", "replyTo": 0, "attachments": []}
+        attached = mode == "forwardAttached"
+        if attached:
+            mode = "forward"
         if mode != "new" and source.get("from"):
             fields.update(mime.reply_fields(source, self._me(), mode, self._plume.lang))
-            if mode == "forward":
+            if attached:
+                # « Transférer en pièce jointe » (as Orneos Mail in the browser): the whole message as a .eml file
+                fields["quoteText"] = fields["quoteHtml"] = ""
+                fields["attachments"] = self._eml_file(source, self._raw_of(source.get("messageId") or 0))
+            elif mode == "forward":
                 fields["attachments"] = self._keep_files(source, self._raw_of(source.get("messageId") or 0))
             fields["replyTo"] = source.get("messageId", 0) if mode != "forward" else 0
             # answer from the address the message was sent to
@@ -3435,6 +3673,17 @@ class Mail(QObject):
             path.write_bytes(data)
             out.append(str(path))
         return out
+
+    def _eml_file(self, info, raw):
+        """The message itself, as it came, in a .eml file named after its subject"""
+        if not raw:
+            return []
+        name = "".join(ch for ch in (info.get("subject") or "message") if ch not in "/\\\0:*?\"<>|").strip()[:80]
+        folder = DOWNLOADS / f"msg-{uuid.uuid4().hex[:10]}"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{name or 'message'}.eml"
+        path.write_bytes(raw if isinstance(raw, bytes) else str(raw).encode())
+        return [str(path)]
 
     @Slot(result="QVariantMap")
     def draftFields(self):

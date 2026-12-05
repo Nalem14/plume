@@ -280,14 +280,37 @@ def read(raw, images=False, dark=False, whole=True):
         "attachments": attachments,
         "unsubscribe": _unsubscribe(msg),
         "calendar": calendar_of(msg),
-        "warning": suspicious(msg),
+        "warning": suspicious(msg, body if html_part is not None else ""),
     }
 
 
-def suspicious(msg):
+_ANCHOR = re.compile(r'(?is)<a\b[^>]*?\bhref\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a>')
+_DOMAIN = re.compile(r"(?i)(?:https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,})")
+_FILES = {"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "png", "jpg", "jpeg", "gif", "webp",
+          "svg", "zip", "txt", "csv", "ics", "eml", "htm", "html", "php", "mp3", "mp4", "mov"}   # « facture.pdf » is no site
+
+
+def _deceiving_link(page):
+    """A link whose text shows a web address and that leads to another site (« www.banque.fr » → x.ru), as Orneos
+    Mail in the browser (inbox.js › phishingLinkSuspicious): the text's domain is the link's host or a parent of it."""
+    for href, inner in _ANCHOR.findall(page or ""):
+        if not re.match(r"(?i)https?://", href.strip()):
+            continue
+        text = html.unescape(re.sub(r"(?s)<[^>]+>", " ", inner))
+        shown = [d.lower().removeprefix("www.") for d in _DOMAIN.findall(text)
+                 if "@" not in text and d.rsplit(".", 1)[-1].lower() not in _FILES]
+        if not shown:
+            continue
+        host = (urllib.parse.urlsplit(href.strip()).hostname or "").lower().removeprefix("www.")
+        if host and not any(d == host or host.endswith("." + d) for d in shown):
+            return True
+    return False
+
+
+def suspicious(msg, page=""):
     """Why a sender may not be who they say: "dmarc" (their domain's servers did not send it, a mail server on
     the way said so), "name" (the name shown is another address than the real one, « service@banque.fr
-    <x@ailleurs.ru> »). "" otherwise."""
+    <x@ailleurs.ru> »), "link" (a link shows one site and leads to another). "" otherwise."""
     results = " ".join(str(v) for v in msg.get_all("Authentication-Results", []) or []).lower()
     if re.search(r"\bdmarc=fail\b", results):
         return "dmarc"
@@ -295,6 +318,8 @@ def suspicious(msg):
     shown = re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", sender["name"] or "")
     if shown and all(a.lower() != sender["email"].lower() for a in shown):
         return "name"
+    if _deceiving_link(page):
+        return "link"
     return ""
 
 
@@ -820,6 +845,11 @@ def build(fields, sender_name, sender_email, local_dir=None):
             continue
         kind, _ = mimetypes.guess_type(p.name)
         main, _, sub = (kind or "application/octet-stream").partition("/")
+        if kind == "message/rfc822":
+            # a forwarded message (« Transférer en pièce jointe »): a message part, never base64 (RFC 2046)
+            inner = BytesParser(policy=policy.default).parsebytes(data)
+            msg.add_attachment(inner, filename=p.name)
+            continue
         msg.add_attachment(data, maintype=main, subtype=sub, filename=p.name)
     recipients = [a for _, a in getaddresses(to + cc + bcc) if a]
     return msg.as_bytes(policy=policy.SMTP), recipients, str(msg["Message-ID"])

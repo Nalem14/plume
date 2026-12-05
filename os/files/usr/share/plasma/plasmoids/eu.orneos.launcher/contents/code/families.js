@@ -19,7 +19,7 @@ const LABELS = {
 const APPS = {
     mail: "home", calendar: "home", meet: "home", contacts: "home", "meet-desktop": "home",
     "office-text": "docs", "office-docs": "docs", "office-sheets": "docs", "office-slides": "docs", "office-board": "docs", files: "docs",
-    notes: "organize", tasks: "organize", deck: "organize", appointments: "organize", forms: "organize", tables: "organize",
+    notes: "organize", tasks: "organize", deck: "organize", kanban: "organize", appointments: "organize", forms: "organize", tables: "organize",
     photos: "media", memories: "media",
     assistant: "tools", passwords: "tools", bookmarks: "tools", news: "tools", analytics: "tools", search: "tools",
     activity: "space", announcements: "space",

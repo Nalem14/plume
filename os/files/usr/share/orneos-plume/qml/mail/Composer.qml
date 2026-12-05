@@ -266,6 +266,21 @@ Window {
                 OButton { visible: !composer.showBcc; kind: "quiet"; height_: 28; text: plume.t.bcc_label; onClicked: { composer.showBcc = true; bcc.forceActiveFocus() } }
             }
             Line_ {}
+            // a no-reply address: the answer will not be read (as Orneos Mail in the browser: inbox-compose.js)
+            RowLayout {
+                visible: to.addresses.some(a => /no-?reply|ne-?pas-?repondre|do-?not-?reply/i.test(String(a)))
+                Layout.fillWidth: true
+                Layout.topMargin: 6; Layout.bottomMargin: 6
+                spacing: 8
+                Icon { name: "warning"; size: 15; color: composer.c.saffronInk }
+                Text {
+                    Layout.fillWidth: true
+                    text: plume.t.noreply_warning
+                    wrapMode: Text.Wrap
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 13
+                    color: composer.c.saffronInk
+                }
+            }
             RowLayout {
                 visible: composer.showCc
                 Layout.fillWidth: true

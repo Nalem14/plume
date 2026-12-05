@@ -244,6 +244,7 @@ Rectangle {
                         y: ornisButton.height + 6
                         OMenuItem { text: reader.thread ? plume.t.ornis_summarize_thread : plume.t.ornis_summarize; iconName: "sparkle"; onTriggered: ornisPanel.run("summary") }
                         OMenuItem { text: plume.t.ornis_replies; iconName: "reply"; onTriggered: ornisPanel.run("replies") }
+                        OMenuItem { text: plume.t.ornis_translate_msg; iconName: "arrow"; onTriggered: ornisPanel.run("translate") }
                         OMenuItem { text: plume.t.ornis_find_event; iconName: "calendar"; onTriggered: reader.planEvent(null) }
                         OMenuItem { text: plume.t.action_create_task; iconName: "checklist"; onTriggered: reader.makeTask() }
                         // the conversation beside (Ctrl+J), with this message; without the Ornis module, the one question here
@@ -263,12 +264,63 @@ Rectangle {
                     tip: reader.m.role === "junk" ? plume.t.not_spam : plume.t.spam_report
                     onClicked: reader.actionRequested(reader.m.role === "junk" ? "inbox" : "junk")
                 }
+                // as Orneos Mail in the browser, in the same order: move, tags, later, unread, then « ⋯ »
+                Rectangle { visible: !reader.narrow; implicitWidth: 1; implicitHeight: 22; color: reader.c.line; Layout.leftMargin: reader.narrow ? 0 : 4; Layout.rightMargin: reader.narrow ? 0 : 4 }
+                OButton {
+                    id: moveButton
+                    visible: !reader.narrow          // narrow: in « ⋯ »
+                    kind: "quiet"; iconName: "move"; implicitWidth: 36
+                    tip: plume.t.move_to + "  (M)"
+                    onClicked: moveMenu.popup(moveButton, 0, moveButton.height + 6)
+                    OMenu {
+                        id: moveMenu
+                        heading: plume.t.move_to
+                        Repeater {
+                            // folders of the message's mailbox, as the « ⋯ » menu
+                            model: mail.folders.filter(f => f.id > 0 && f.id !== mail.folderId && f.role !== "drafts" && f.box === (reader.m.box === undefined ? "orneos" : reader.m.box))
+                            OMenuItem {
+                                required property var modelData
+                                text: modelData.role ? plume.t["folder_" + modelData.role] : modelData.full
+                                iconName: ({ inbox: "inbox", sent: "send", archive: "archive", junk: "spam", trash: "trash" })[modelData.role] || "folder"
+                                onTriggered: reader.actionRequested(String(modelData.id))
+                            }
+                        }
+                    }
+                }
+                OButton {
+                    id: tagButton
+                    visible: !reader.narrow          // narrow: in « ⋯ »
+                    kind: "quiet"; iconName: "tag"; implicitWidth: 36
+                    tip: plume.t.tags + "  (1 – 5)"
+                    onClicked: tagMenu.popup(tagButton, 0, tagButton.height + 6)
+                    OMenu {
+                        id: tagMenu
+                        heading: plume.t.tags
+                        Repeater {
+                            model: 5
+                            OMenuItem {
+                                required property int index
+                                readonly property int number: index + 1
+                                text: plume.t["tag_" + number]
+                                dot: reader.c["tag" + number]
+                                switchable: true
+                                on: Array.from(reader.m.tags || []).indexOf(number) >= 0
+                                onTriggered: mail.setTag(reader.m.messageId, number, !on)
+                            }
+                        }
+                    }
+                }
                 OButton {
                     id: snoozeButton
                     visible: ["trash", "junk", "drafts"].indexOf(reader.m.role) < 0
-                    kind: "quiet"; iconName: "history"; implicitWidth: 36
+                    kind: "quiet"; iconName: "clock"; implicitWidth: 36
                     tip: plume.t.snooze
                     onClicked: reader.snoozeRequested(snoozeButton)
+                }
+                OButton {
+                    kind: "quiet"; iconName: "mail"; implicitWidth: 36
+                    tip: plume.t.mark_unread + "  (U)"
+                    onClicked: { mail.setSeen(reader.m.messageId, false); reader.closeRequested() }
                 }
                 OButton {
                     id: moreButton
@@ -287,6 +339,8 @@ Rectangle {
                         onExtraRequested: kind => {
                             if (kind === "print")
                                 reader.printMessage()
+                            else if (kind === "forwardAttached")
+                                reader.replyRequested("forwardAttached", 0)
                             else if (kind === "source")
                                 mail.showSource(reader.m.messageId)
                             else if (kind === "eml") {

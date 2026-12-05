@@ -108,7 +108,7 @@ Rectangle {
             Text {
                 Layout.fillWidth: true
                 text: panel.mode === "summary" ? plume.t.ornis_summary : panel.mode === "replies" ? plume.t.ornis_replies_title
-                    : panel.mode === "mailEvent" ? plume.t.ornis_event_title : plume.t.ornis_answer
+                    : panel.mode === "mailEvent" ? plume.t.ornis_event_title : panel.mode === "translate" ? plume.t.ornis_translation : plume.t.ornis_answer
                 font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
                 color: panel.c.accent
             }

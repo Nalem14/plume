@@ -35,7 +35,7 @@ APPS = [
     ("docs", "files", "/apps/files/", "Drive", "Drive", "Drive", "docs", None),
     ("organize", "notes", "/apps/notes/", "Notes", "Notes", "Notizen", "organize", None),
     ("organize", "tasks", "/apps/tasks/", "Tasks", "Tâches", "Aufgaben", "organize", None),
-    ("organize", "deck", "/apps/deck/", "Deck", "Deck", "Deck", "organize", None),
+    ("organize", "kanban", "/apps/kanban/", "Kanban", "Kanban", "Kanban", "organize", "deck"),
     ("organize", "appointments", "/apps/appointments/", "Appointments", "Rendez-vous", "Termine", "organize", None),
     ("organize", "forms", "/apps/forms/", "Forms", "Formulaires", "Formulare", "organize", None),
     ("organize", "tables", "/apps/tables/", "Spreadsheet", "Tableur", "Tabellen", "organize", None),

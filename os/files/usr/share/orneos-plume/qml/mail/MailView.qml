@@ -232,7 +232,7 @@ Rectangle {
     }
     function folderName(f) { return f.role === "tag" ? plume.t["tag_" + f.tag] : f.role ? plume.t["folder_" + f.role] : f.name }
     function folderIcon(role) {
-        return { inbox: "inbox", allinbox: "inbox", outbox: "clock", awaiting: "bell", snoozed: "history", flagged: "star", drafts: "draft", sent: "send", archive: "archive", junk: "spam", trash: "trash" }[role] || "folder"
+        return { priority: "bolt", inbox: "inbox", allinbox: "inbox", outbox: "send", awaiting: "bell", snoozed: "clock", flagged: "star", drafts: "draft", sent: "send", archive: "archive", junk: "spam", trash: "trash" }[role] || "folder"
     }
     function boxUnseen(key) {
         const inbox = mail.folders.find(f => f.box === key && f.role === "inbox")
@@ -243,8 +243,8 @@ Rectangle {
         return box ? box.status : "ready"
     }
 
-    Shortcut { enabled: plume.module === "mail" && mail.state === "ready"; sequence: "Ctrl+N"; onActivated: view.compose("new") }
-    Shortcut { enabled: plume.module === "mail" && (view.currentId > 0 || view.selection.length > 0); sequences: ["E"]; onActivated: view.act(view.currentId, "archive") }
+    Shortcut { enabled: plume.module === "mail" && mail.state === "ready"; sequences: ["Ctrl+N", "C"]; onActivated: view.compose("new") }
+    Shortcut { enabled: plume.module === "mail" && (view.currentId > 0 || view.selection.length > 0); sequences: ["E", "A"]; onActivated: view.act(view.currentId, "archive") }   // A as in the browser
     Shortcut { enabled: plume.module === "mail" && (view.currentId > 0 || view.selection.length > 0); sequences: [StandardKey.Delete]; onActivated: view.act(view.currentId, "trash") }
     Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "R"; onActivated: view.compose("reply") }
     Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "Shift+R"; onActivated: view.compose("all") }
@@ -272,7 +272,7 @@ Rectangle {
     Shortcut { enabled: plume.module === "mail" && !filter.activeFocus && list.count > 0; sequence: "J"; onActivated: view.step(1) }
     Shortcut { enabled: plume.module === "mail" && !filter.activeFocus && list.count > 0; sequence: "K"; onActivated: view.step(-1) }
     Shortcut { enabled: plume.module === "mail" && !filter.activeFocus; sequence: "/"; onActivated: filter.forceActiveFocus() }
-    Shortcut { enabled: plume.module === "mail" && !filter.activeFocus && (view.currentId > 0 || view.selection.length > 0); sequence: "V"; onActivated: view.moveMenu() }
+    Shortcut { enabled: plume.module === "mail" && !filter.activeFocus && (view.currentId > 0 || view.selection.length > 0); sequences: ["V", "M"]; onActivated: view.moveMenu() }
     Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: StandardKey.Print; onActivated: reader.printMessage() }
     // 1 … 5 put a tag on the opened message (or the selection), or take it off (like Thunderbird)
     Repeater {
@@ -1060,6 +1060,19 @@ Rectangle {
                                     OButton { kind: "quiet"; iconName: "trash"; iconSize: 15; height_: 28; implicitWidth: 30; danger: true; tip: plume.t.delete; onClicked: view.act(row.messageId, "trash") }
                                     OButton { kind: "quiet"; iconName: "mail"; iconSize: 15; height_: 28; implicitWidth: 30; tip: row.seen ? plume.t.mark_unread : plume.t.mark_read; onClicked: mail.setSeen(row.messageId, !row.seen) }
                                     OButton { kind: "quiet"; iconName: "star"; iconSize: 15; height_: 28; implicitWidth: 30; tip: row.flagged ? plume.t.unstar : plume.t.star; onClicked: mail.setFlagged(row.messageId, !row.flagged) }
+                                    // « Important » = the tag 1 ($label1), Mail's « important » in the browser too
+                                    OButton {
+                                        readonly property bool on: Array.from(row.tags || []).indexOf(1) >= 0
+                                        kind: "quiet"; iconName: "important"; iconSize: 15; height_: 28; implicitWidth: 30
+                                        tip: on ? plume.t.mark_unimportant : plume.t.mark_important
+                                        onClicked: mail.setTag(row.messageId, 1, !on)
+                                    }
+                                    OButton {
+                                        id: laterQuick
+                                        visible: ["trash", "junk", "drafts", "outbox"].indexOf(row.where) < 0
+                                        kind: "quiet"; iconName: "clock"; iconSize: 15; height_: 28; implicitWidth: 30; tip: plume.t.snooze
+                                        onClicked: snoozeMenu.openFor([row.messageId], laterQuick, 0, laterQuick.height + 6)
+                                    }
                                 }
                             }
                         }
@@ -1230,7 +1243,7 @@ Rectangle {
             model: snoozeMenu.options
             OMenuItem {
                 required property var modelData
-                text: modelData.label; iconName: "history"
+                text: modelData.label; iconName: "clock"
                 onTriggered: view.snooze(snoozeMenu.leads, modelData.at)
             }
         }
@@ -1241,6 +1254,7 @@ Rectangle {
         id: messageMenu
         onSnoozeRequested: leads => snoozeMenu.openFor(leads, messageMenu.parent, messageMenu.x, messageMenu.y)
         onActionRequested: role => view.act(messageMenu.messageId, role)
+        onExtraRequested: kind => view.compose(kind, messageMenu.messageId)    // reply, all, forward, forwardAttached
         onSeenToggled: seen => { if (!seen && messageMenu.messageId === view.currentId) view.toggle(view.currentId, -1) }
     }
     // a mailbox's name: sync it now, fold it, its settings

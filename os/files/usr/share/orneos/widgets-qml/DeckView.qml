@@ -23,8 +23,8 @@ Frame {
     context: S.tr("deck")
     actionIcon: "view-kanban"
     actionText: S.tr("openDeck")
-    onAction: bridge.launch("/usr/libexec/orneos-app deck")
-    onOpened: bridge.launch("/usr/libexec/orneos-app deck")
+    onAction: bridge.launch("/usr/libexec/orneos-app kanban")
+    onOpened: bridge.launch("/usr/libexec/orneos-app kanban")
 
     function open(card) { if (/^https:\/\//.test(card.url)) bridge.launch("xdg-open " + bridge.quote(card.url)); }
     function due(card) {

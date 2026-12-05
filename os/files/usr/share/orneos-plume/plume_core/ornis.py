@@ -185,7 +185,7 @@ class Ornis(QObject):
     @Slot(str, "QVariantMap", result=int)
     def ask(self, kind, data):
         """Start one request; the answer comes through answered(id, kind, result) or failed(id, kind, text).
-        kinds: summary, replies, rewrite, draft, event, mailEvent, question, contact (a signature read into a card)."""
+        kinds: summary, translate, replies, rewrite, draft, event, mailEvent, question, contact (a signature read into a card)."""
         data = {k: (v.toVariant() if hasattr(v, "toVariant") else v) for k, v in dict(data).items()}
         self._next += 1
         request = self._next
@@ -337,6 +337,12 @@ class Ornis(QObject):
                     f"deadline, turn it into a calendar event ({rules} Put useful references, such as a booking "
                     f"number, in notes). Answer with JSON only: {schema}, or {{\"none\": true}} if there is no "
                     f"event.\n\n" + self._mail_block(data))
+        if kind == "translate":
+            # a message received in another language, in the reader's (as Orneos Mail in the browser: inbox-ornis.js)
+            return ("Translate this " + ("conversation" if data.get("thread") else "email") + " into " + ui
+                    + ". Keep the paragraphs, the lists and the line breaks, names and amounts as they are. "
+                    "Answer with the translated text only, in light Markdown, without the headers.\n\n"
+                    + self._mail_block(data))
         if kind == "question":
             return ("Answer this question about the email below in " + ui + ", briefly and only from what it "
                     "says (say so if it does not tell).\n\nQuestion: " + data.get("question", "")
