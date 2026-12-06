@@ -2860,7 +2860,7 @@ class Mail(QObject):
             self._current = dict(self._current, tags=self._tags_of(self.threadIds(opened)))
             self.currentChanged.emit()
         self._emit_changed()
-        self._write_flag(rows, keyword, on)
+        self._write_flag(rows, keyword if on or number != 1 else " ".join((keyword,) + imap.IMPORTANT_ALIASES), on)
         if keyword == imap.TAGS[3]:
             self._to_do(rows, on)
 

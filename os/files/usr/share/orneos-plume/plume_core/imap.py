@@ -255,8 +255,16 @@ def repair_preview(text):
 TAGS = ["$label1", "$label2", "$label3", "$label4", "$label5"]
 
 
+# « Important » as other clients wrote it, read as $label1 as the cloud's Mail does (the cloud's page put « important »
+# before the 06/12/2026): taking the tag off clears them too, or the cloud would bring it back
+IMPORTANT_ALIASES = ("important", "$important", "$labelimportant")
+
+
 def tags_of(flags):
     """The tags among lowercase flags, as stored: "$label1 $label4"."""
+    flags = set(flags)
+    if flags & set(IMPORTANT_ALIASES):
+        flags.add(TAGS[0])
     return " ".join(t for t in TAGS if t in flags)
 
 
