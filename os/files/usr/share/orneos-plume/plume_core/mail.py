@@ -301,6 +301,7 @@ class Mail(QObject):
         self._state = "loading"
         self._account = store.get("mail_account") or {}
         self._device_tried = {}                 # (server, user) → when a device password was last asked
+        self._device_gen = 0                    # bumped by « forget »: a device password still on its way is dropped
         self._boxes = {}
         self._oauth_apps = []                   # providers Plume can sign in with (their app is published)
         self._sign_in = None                    # the sign-in going on in the browser: {"cancel": Event, "flow"}
@@ -450,9 +451,9 @@ class Mail(QObject):
             self._set_state("setup")
             return
         self._device_tried[account[:2]] = now
-        if self._state != "ready":
-            self._set_state("loading")
+        self._set_state("loading")
         address = self._account.get("address", "")
+        gen = self._device_gen
 
         def ask():
             got, made = None, 0
@@ -462,15 +463,16 @@ class Mail(QObject):
                 made = int(data.get("id") or 0) if status == 200 else 0
                 if made and str(data.get("password", "")).startswith("ornm-") and data.get("login"):
                     imap.Connection(data["login"], data["password"], timeout=20).close()
-                    secrets.put(address or data["login"], data["password"])
-                    got = data
+                    if gen == self._device_gen:      # not « forgotten » meanwhile
+                        secrets.put(address or data["login"], data["password"])
+                        got = data
             except Exception:  # noqa: BLE001 - offline, old cloud, refused: the password is asked as before
                 got = None
             if got is None and made:     # made but refused by the server: not left behind
                 _quiet(cloud.ocs, *account, f"{DEVICE_API}/{made}?format=json", "DELETE")
 
             def apply():
-                if account != self._plume.account():
+                if account != self._plume.account() or gen != self._device_gen:
                     return
                 if got is None:
                     self._set_state("setup")
@@ -503,6 +505,7 @@ class Mail(QObject):
 
     @Slot()
     def forgetPassword(self):
+        self._device_gen += 1            # a device password on its way is dropped (and removed in the cloud below)
         secrets.forget(self._account.get("address", ""))
         account = self._plume.account()
         if account:          # this device's mail password goes too (asked again by hand, as the person chose)
@@ -1001,17 +1004,25 @@ class Mail(QObject):
         """The password changed (account settings, reset), or the provider no longer accepts the sign-in:
         asked again, once."""
         if box.key == ORNEOS:
-            # another app of Orneos OS (or this one) already put a newer password in the wallet: that one
-            saved = secrets.get(box.address)
-            if saved and saved != box.password:
-                self._start(saved)
-                return
+            self._stop_box(ORNEOS)
+            tried = box.password
+
+            def recheck():      # the wallet off the main thread (a locked wallet may take a while)
+                saved = secrets.get(box.address)
+                if not (saved and saved != tried):
+                    secrets.forget(box.address)
+                    saved = None
+
+                def apply():
+                    if saved:        # another app of Orneos OS (or this one) put a newer password there: that one
+                        self._start(saved)
+                    else:            # a new mail password of this device; else asked (once per DEVICE_RETRY)
+                        self._device_signin()
+                self._run.emit(apply)
+            threading.Thread(target=recheck, daemon=True).start()
+            return
         secrets.forget(box.address)
         oauth.forget(box.address)
-        if box.key == ORNEOS:
-            self._stop_box(ORNEOS)
-            self._device_signin()        # a new mail password of this device; else asked (once per DEVICE_RETRY)
-            return
         box.password = None
         box.status = "auth"
         box.idle_stop.set()
