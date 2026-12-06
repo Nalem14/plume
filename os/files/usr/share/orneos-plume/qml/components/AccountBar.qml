@@ -16,8 +16,9 @@ Item {
     property string detail               // under the name instead of the address (a status message)
     signal settingsRequested()
     default property alias menuItems: menu.items
-    // A temporary offer of Orneos (Plume sets `promo`, plume_core/promo.py): one thin line above the account,
-    // never a window; « × » hides it everywhere. The other apps have no `promo`: nothing changes for them.
+    // A temporary offer of Orneos or a coup de pouce (Plume sets `promo`, plume_core/promo.py): one thin line above the
+    // account, never a window; « × » hides the offer everywhere, puts the coup de pouce away for a while. The other apps
+    // have no `promo`: nothing changes for them.
     readonly property var offer: typeof promo !== "undefined" && promo ? promo.offer : null
 
     implicitHeight: 56 + (offerLine.visible ? offerLine.height + 8 : 0)
@@ -25,6 +26,7 @@ Item {
 
     Rectangle {
         id: offerLine
+        objectName: "promoLine"
         visible: bar.offer !== null && bar.offer !== undefined
         anchors.top: parent.top; anchors.topMargin: 8
         anchors.left: parent.left; anchors.right: parent.right
@@ -46,7 +48,7 @@ Item {
             ToolTip.visible: hovered && ToolTip.text !== ""
             contentItem: RowLayout {
                 spacing: 8
-                Icon { Layout.leftMargin: 10; name: "gift"; size: 16; color: bar.c.saffron }
+                Icon { Layout.leftMargin: 10; name: bar.offer && bar.offer.icon ? bar.offer.icon : "gift"; size: 16; color: bar.c.saffron }
                 Text {
                     Layout.fillWidth: true
                     text: bar.offer ? bar.offer.headline : ""

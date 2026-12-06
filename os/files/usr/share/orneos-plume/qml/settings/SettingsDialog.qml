@@ -708,6 +708,57 @@ Popup {
                             }
                         }
                     }
+                    // « Votre formule » (plume_core/promo.py › account, written by orneos.eu in the account's language):
+                    // the plan, the space used, the way up and the subscription on the account page
+                    Heading { visible: !!promo.account; text: promo.account ? promo.account.title || "" : "" }
+                    Group {
+                        visible: !!promo.account
+                        Label_ {
+                            label: promo.account ? promo.account.plan || "" : ""
+                            hint: promo.account && promo.account.offered_until ? promo.account.offered_until : ""
+                        }
+                        Repeater {
+                            model: promo.account ? [promo.account.drive, promo.account.mail].filter(u => !!u) : []
+                            delegate: ColumnLayout {
+                                id: gauge
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 5
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: gauge.modelData.label; font.pixelSize: 13; color: dialog.c.text }
+                                    Text { textFormat: Text.PlainText; text: gauge.modelData.text; font.pixelSize: 12; color: dialog.c.muted }
+                                }
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 6; radius: 3
+                                    color: dialog.c.hairline
+                                    Rectangle {
+                                        width: Math.max(gauge.modelData.pct > 0 ? 6 : 0, parent.width * gauge.modelData.pct / 100)
+                                        height: parent.height; radius: 3
+                                        color: gauge.modelData.pct >= 90 ? dialog.c.danger : gauge.modelData.pct >= 80 ? dialog.c.saffron : dialog.c.accent
+                                    }
+                                }
+                            }
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            OButton {
+                                objectName: "planUpgrade"
+                                visible: !!(promo.account && promo.account.cta && promo.account.url)
+                                kind: "primary"; iconName: "sparkle"
+                                text: promo.account && promo.account.cta ? promo.account.cta : ""
+                                onClicked: promo.openUrl(promo.account.url)
+                            }
+                            OButton {
+                                visible: !!(promo.account && promo.account.manage_url)
+                                kind: "quiet"; iconName: "link"
+                                text: promo.account ? promo.account.manage || "" : ""
+                                onClicked: promo.openUrl(promo.account.manage_url)
+                            }
+                        }
+                    }
                 }
             }
 
