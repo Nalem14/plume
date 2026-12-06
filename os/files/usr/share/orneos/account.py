@@ -65,6 +65,10 @@ def sign_out():
     account = cloud.account()
     if account:
         server, user, password = account
+        try:     # the mail passwords Plume got with this app password (MailDevices on orneos.eu), before it goes
+            _request(server + "/ocs/v2.php/apps/orneos/api/v1/mail/device", auth=(user, password), method="DELETE")
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
         try:
             _request(server + "/ocs/v2.php/core/apppassword", auth=(user, password), method="DELETE")
         except (urllib.error.URLError, OSError, ValueError):

@@ -49,6 +49,20 @@ UNDO_MS = 6000
 READ_IDLE = 240                     # seconds after which the session that opens messages is made again (_job)
 THREAD_AT_ONCE = 4                  # from this many other messages, the opened one shows before them (open)
 ORNEOS = "orneos"
+DEVICE_API = "/ocs/v2.php/apps/orneos/api/v1/mail/device"
+DEVICE_RETRY = 600                              # seconds between two device passwords asked for the same account
+
+
+def device_label():
+    """« Plume · <computer> », as listed in Mon compte › Mots de passe d'application."""
+    return f"Plume · {socket.gethostname().split('.')[0] or 'ordinateur'}"[:120]
+
+
+def _quiet(fn, *args):
+    try:
+        fn(*args)
+    except Exception:  # noqa: BLE001 - best effort
+        pass
 ROLE_ORDER = ["inbox", "snoozed", "flagged", "drafts", "sent", "archive", "junk", "trash"]   # as Orneos Mail in the browser (inbox.js › ROLE_ORDER)
 # Exchange (Outlook.com, Microsoft 365) lists its own folders over IMAP: Outlook's notes, the outbox of its app and
 # "Sync Issues" with its subfolders; no mail of the user there, Outlook's web page does not show them either
@@ -286,6 +300,7 @@ class Mail(QObject):
         self.boxesChanged.connect(self._forget_folders)
         self._state = "loading"
         self._account = store.get("mail_account") or {}
+        self._device_tried = {}                 # (server, user) → when a device password was last asked
         self._boxes = {}
         self._oauth_apps = []                   # providers Plume can sign in with (their app is published)
         self._sign_in = None                    # the sign-in going on in the browser: {"cancel": Event, "flow"}
@@ -420,9 +435,51 @@ class Mail(QObject):
                 if password:
                     self._start(password)
                 else:
-                    self._set_state("setup")
+                    self._device_signin()
             self._run.emit(apply)
         threading.Thread(target=lookup, daemon=True).start()
+
+    def _device_signin(self):
+        """No password for the Orneos mailbox: a mail password of this device, asked to the cloud with the app password
+        (MailDevices on orneos.eu), checked on the server, then kept like a typed one. Nothing asked to the person. Once
+        in DEVICE_RETRY: an old cloud, Dovecot not ready, offline (409, 503, error) → the password is asked as before."""
+        account = self._plume.account()
+        now = time.monotonic()
+        # Agenda and Contacts of Orneos OS (passive) only read the wallet: Courrier makes the device password
+        if account is None or self._passive or now - self._device_tried.get(account[:2], -DEVICE_RETRY) < DEVICE_RETRY:
+            self._set_state("setup")
+            return
+        self._device_tried[account[:2]] = now
+        if self._state != "ready":
+            self._set_state("loading")
+        address = self._account.get("address", "")
+
+        def ask():
+            got, made = None, 0
+            try:
+                status, body = cloud.ocs(*account, DEVICE_API + "?format=json", "POST", {"label": device_label()})
+                data = ((body or {}).get("ocs") or {}).get("data") or {}
+                made = int(data.get("id") or 0) if status == 200 else 0
+                if made and str(data.get("password", "")).startswith("ornm-") and data.get("login"):
+                    imap.Connection(data["login"], data["password"], timeout=20).close()
+                    secrets.put(address or data["login"], data["password"])
+                    got = data
+            except Exception:  # noqa: BLE001 - offline, old cloud, refused: the password is asked as before
+                got = None
+            if got is None and made:     # made but refused by the server: not left behind
+                _quiet(cloud.ocs, *account, f"{DEVICE_API}/{made}?format=json", "DELETE")
+
+            def apply():
+                if account != self._plume.account():
+                    return
+                if got is None:
+                    self._set_state("setup")
+                    return
+                if not self._account.get("login"):
+                    self._account["login"] = got["login"]
+                self._start(got["password"])
+            self._run.emit(apply)
+        threading.Thread(target=ask, daemon=True).start()
 
     @Slot(str)
     def setup(self, password):
@@ -447,6 +504,10 @@ class Mail(QObject):
     @Slot()
     def forgetPassword(self):
         secrets.forget(self._account.get("address", ""))
+        account = self._plume.account()
+        if account:          # this device's mail password goes too (asked again by hand, as the person chose)
+            self._device_tried[account[:2]] = time.monotonic()
+            threading.Thread(target=lambda: _quiet(cloud.ocs, *account, DEVICE_API + "?format=json", "DELETE"), daemon=True).start()
         self._stop_box(ORNEOS)
         self._set_state("setup")
 
@@ -939,11 +1000,17 @@ class Mail(QObject):
     def _auth_failed(self, box):
         """The password changed (account settings, reset), or the provider no longer accepts the sign-in:
         asked again, once."""
+        if box.key == ORNEOS:
+            # another app of Orneos OS (or this one) already put a newer password in the wallet: that one
+            saved = secrets.get(box.address)
+            if saved and saved != box.password:
+                self._start(saved)
+                return
         secrets.forget(box.address)
         oauth.forget(box.address)
         if box.key == ORNEOS:
             self._stop_box(ORNEOS)
-            self._set_state("setup")
+            self._device_signin()        # a new mail password of this device; else asked (once per DEVICE_RETRY)
             return
         box.password = None
         box.status = "auth"
