@@ -20,7 +20,9 @@ Item {
     signal boardClicked()                     // the whiteboard: the week of the routines
     signal hint(string text)                  // Miette purrs, the radio is switched on or off
     readonly property var c: theme.c
-    readonly property real dpr: Screen.devicePixelRatio || 1
+    // the canvases are in item pixels: a Canvas already paints at the screen's density (Retina, 200 %); sized again
+    // by it, each showed a quarter of its picture, doubled (the room in pieces on a Mac, 07/12)
+    readonly property real dpr: 1
     property var panX: null                   // narrow: where the room was slid to (null: centred)
     readonly property var lay: Room.layout(width, height, panX)
     readonly property real s: lay.scale
