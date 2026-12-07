@@ -30,6 +30,33 @@ def _one_line(text: str) -> str:
     """A preview on one line: a message that starts with « Loïs,⏎⏎ » made rows overlap in the list (09/11)."""
     return " ".join(str(text or "").split())[:200]
 
+# the tool families the Atelier tells apart (a gesture, a screen, a label: a tool never moves a bot)
+TOOL_FAMILY = {"read": "read", "search": "read", "edit": "write", "delete": "write", "move": "write",
+               "execute": "run", "fetch": "web", "think": "think"}
+FILE_TOOLS = ("read", "search", "edit", "delete", "move")
+
+
+def kit_family(row: dict) -> str:
+    """What a tool call says of a bot's work, for the objects of its desk in the Atelier (ornis_bots.KIT): files,
+    code (a command), web, mail, agenda; "" otherwise. A connector's call is read from its name (mail, calendar…);
+    nothing of it is kept but this word."""
+    tool = str(row.get("tool") or "other")
+    if tool in FILE_TOOLS:
+        return "files"
+    if tool == "execute":
+        return "code"
+    if tool == "fetch":
+        return "web"
+    text = (str(row.get("title") or "") + " " + tool).lower()
+    if any(w in text for w in ("mail", "courriel", "imap", "smtp")):
+        return "mail"
+    if any(w in text for w in ("calendar", "agenda", "caldav", "kalender")):
+        return "agenda"
+    if any(w in text for w in ("browser", "ornis-search", "web_search", "search_web", "navigat")):
+        return "web"
+    return ""
+
+
 class Bots(QObject):
     changed = Signal()
     toast = Signal(str)
@@ -71,6 +98,10 @@ class Bots(QObject):
         self._group_anchor = ""           # where they were when they left (scrolled up), kept across restarts
         self._typing: dict[str, str] = {}   # bot id -> group id it is answering in
         self._stopping: set[str] = set()     # deliveries stopped by the person (no « could not answer » line)
+        self._was_busy: dict[str, bool] = {}  # bot id -> busy when last read (the Atelier: when it finished)
+        self._done_at: dict[str, float] = {}  # bot id -> when its last turn ended
+        self._kit: dict[str, set] = {}         # bot id -> the kinds of tools it has used (its profile's « kit »)
+        self._git: dict[str, bool] = {}        # a folder -> it is a Git repository (a second screen on the desk)
         # CodeChat changes at each streamed word: the roster (which reads every profile on disk) is told at most
         # every 300 ms, not at each word
         self._relay = QTimer(self)
@@ -190,6 +221,16 @@ class Bots(QObject):
             rows.append(self._row(b))
         return rows
 
+    @Property(int, notify=changed)
+    def roomCount(self):
+        """How many bots the room would show, without building their rows (the Atelier's entry, whether to show it)."""
+        return sum(1 for b in ornis_bots.list_bots(include_hidden=True) if not b.get("hidden"))
+
+    @Property("QVariantList", notify=changed)
+    def room(self):
+        """Every bot shown in the list, whatever is typed in the search (the Atelier's room)."""
+        return [self._row(b) for b in ornis_bots.list_bots(include_hidden=True) if not b.get("hidden")]
+
     @Property("QVariantList", notify=changed)
     def hidden(self):
         q = self._query.lower().strip()
@@ -227,7 +268,102 @@ class Bots(QObject):
             "unread": 0 if current == b["id"] else int(b.get("unread") or 0),
             "groups": [g["id"] for g in ornis_bots.groups_of(b["id"])],
             "paused": bool(b.get("paused")),
+            "accessory": str(b.get("accessory") or ""),
+            "born": time.strftime("%Y-%m-%d", time.localtime(float(b["created"]))) if b.get("created") else "",
+            "kit": self._kit_of(b),
+            **self._activity(b["id"], busy, bg),
         }
+
+    def _activity(self, bid: str, busy: bool, bg) -> dict:
+        """What the Atelier shows of a bot, read from what is already in memory (no model call): `asking` (a
+        permission or a question waits for the person), `tool` (the family of the tool running: read, write, run,
+        web, think, tool; "" between tools), `source` (what its turn is for: person, routine, meet, group, bot),
+        `doneAt` (when its last turn ended, epoch seconds; 0 before any)."""
+        rows, asking, source = [], False, ""
+        code = self._code
+        if getattr(code, "bot", "") == bid:
+            rows = code._items.rows
+            asking = bool(getattr(code, "_asked", None))
+            if getattr(code, "_cron_job", None):
+                source = "routine"
+        if bg:
+            rows = bg.get("rows") or rows
+        for w in self._workers:
+            if w.bot == bid and (w.busy or w._cron_job):
+                rows = w._items.rows
+                if w._cron_job:
+                    source = "routine"
+        asking = asking or any(r.get("permission") for r in rows)
+        ask_text = ""                                    # what it asks, for the Atelier's Demandes (shown, never kept)
+        if asking:
+            held = next((r for r in reversed(rows) if r.get("permission")), None)
+            if held:
+                ask_text = str(held["permission"].get("title") or held.get("title") or held.get("command") or "")
+            elif getattr(code, "bot", "") == bid and getattr(code, "_asked", None):
+                q = (code._asked.get("questions") or [{}])[0]
+                ask_text = str(q.get("question") or q.get("header") or "") if isinstance(q, dict) else ""
+        if rows:
+            self._note_kit(bid, rows[-12:])
+        tool = ""
+        for r in reversed(rows[-12:]):
+            if r.get("kind") == "tool" and str(r.get("status") or "pending") in ("pending", "in_progress"):
+                tool = TOOL_FAMILY.get(str(r.get("tool") or "other"), "tool")
+                break
+        cron = getattr(code, "_bot_cron", None)
+        if not source and cron and (cron.bg_bot(bid) or cron._iso_busy(bid)):
+            source = "routine"
+        p = next((p for p in self._pending.values() if p[0] == bid), None)      # a message it is answering
+        if not source and p:
+            source = "meet" if len(p) > 4 and p[4] else "group" if p[2] else "bot"
+        busy = busy or p is not None
+        if not source and busy:
+            source = "person"
+        busy = busy or asking
+        if self._was_busy.get(bid) and not busy:
+            self._done_at[bid] = time.time()
+        self._was_busy[bid] = busy
+        return {"busy": busy, "asking": asking, "askText": ask_text[:160], "tool": tool if busy else "", "source": source if busy else "",
+                "doneAt": self._done_at.get(bid, 0.0)}
+
+    def _kit_of(self, b: dict) -> list:
+        """The objects of its desk: the kinds of tools it has used, and code when its folder is a Git repository."""
+        kit = set(self._kit.setdefault(b["id"], set(b.get("kit") or [])))
+        folder = str(b.get("folder") or "")
+        if folder:
+            if folder not in self._git:
+                self._git[folder] = (Path(folder).expanduser() / ".git").exists()
+            if self._git[folder]:
+                kit.add("code")
+        return [k for k in ornis_bots.KIT if k in kit]
+
+    def _note_kit(self, bid: str, rows) -> None:
+        """A kind of tool seen for the first time: kept in the bot's profile (a word, never the call)."""
+        seen = self._kit.get(bid)
+        if seen is None:
+            b = ornis_bots.get(bid) or {}
+            seen = self._kit.setdefault(bid, set(b.get("kit") or []))
+        new = {f for f in (kit_family(r) for r in rows if r.get("kind") == "tool") if f} - seen
+        if not new:
+            return
+        seen |= new
+        try:
+            ornis_bots.update(bid, {"kit": sorted(seen)})
+        except Exception:  # noqa: BLE001
+            pass
+
+    @Slot(str, str)
+    def setAccessory(self, bot_id, accessory):
+        """What the bot wears in the Atelier (its quick card, its sheet)."""
+        try:
+            ornis_bots.update(bot_id, {"accessory": accessory})
+        except ValueError as err:
+            self.toast.emit(str(err))
+            return
+        self.changed.emit()
+
+    @Slot(result="QVariantList")
+    def accessories(self):
+        return list(ornis_bots.ACCESSORIES)
 
     @Property("QVariantMap", notify=changed)
     def current(self):

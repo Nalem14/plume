@@ -32,6 +32,37 @@ Item {
     // Discussions | Tâches (the switch atop the list): the conversations, or the tasks Ornis runs on its own. A task
     // shows its conversation (each run's answer) under its card; going back to Discussions opens the last one again.
     property string mode: "chats"         // chats | projects | tasks
+    // Bots › Atelier: the room (AtelierView), the open bot's CodeView beside it as its panel
+    readonly property bool atelier: mode === "projects" && view === "code" && sidebar.codeTab === "bots" && app.prefs.bots_atelier === true
+                                  && bots.roomCount > 0             // the last bot removed: back to the list
+    property string atelierRoomTab: ""            // the room's own panel (AtelierBoard): asks | week; "" the open bot's
+    readonly property bool atelierHasPane: atelier && (code.bot !== "" || atelierRoomTab !== "")
+    readonly property bool atelierPane: atelierHasPane && app.prefs.atelier_pane === "open"
+    readonly property bool atelierRail: atelierHasPane && app.prefs.atelier_pane !== "open"   // folded: its icons
+    // too narrow for the room and the panel side by side (a laptop with the sidebar): the panel takes the place, a strip
+    // on its left goes back to the room (the panel folds into its rail)
+    readonly property bool atelierStack: atelier && codeHost.width < 340 + 480
+    readonly property bool atelierBoard: atelier && atelierRoomTab !== ""
+    property real atelierDrag: -1                 // the panel's width while its edge is dragged (saved on release)
+    // a bot in the Atelier's panel, on a tab: its conversation, or one of BenchPanel's (the same as in Code)
+    function openInAtelier(id, tab) {
+        if (!id) return
+        if (code.bot !== id) bots.open(id)
+        atelierRoomTab = ""
+        app.setPref("atelier_pane", "open")
+        const known = ["routines", "files", "changes", "terminal"].concat(browser ? ["browser"] : [])
+        app.setPref("bench_tab", known.indexOf(tab) >= 0 ? tab : "")
+    }
+    // the room's panel: the requests of all the bots (the person's desk), the week of their routines (the whiteboard)
+    function openRoomTab(tab) {
+        atelierRoomTab = tab
+        app.setPref("atelier_pane", "open")
+    }
+    // what a bot is doing, the tab that shows it (as atelier/room.js deskTab, from a row of bots.room)
+    function screenTab(row) {
+        if (!row || !row.busy) return "chat"
+        return row.tool === "web" && browser ? "browser" : row.tool === "run" ? "terminal" : row.tool === "write" ? "changes" : "chat"
+    }
     // the list on the left: Chat or Code (Activité is a view over it, it does not replace it)
     property string listMode: "chats"
     onModeChanged: if (mode !== "tasks") listMode = mode
@@ -70,6 +101,12 @@ Item {
     function showBots() {
         if (codeLocked()) return
         mode = "projects"; sidebar.codeTab = "bots"; peek = false
+        if (app.prefs.bots_atelier === true) { view = "code"; bots.closeGroup() }
+    }
+    function showAtelier() {
+        if (codeLocked()) return
+        mode = "projects"; view = "code"; peek = false; sidebar.codeTab = "bots"; bots.closeGroup()
+        app.setPref("bots_atelier", true)
     }
     function showCode() {
         if (codeLocked()) return
@@ -328,7 +365,9 @@ Item {
             onCodeChosen: (folder, session) => win.openCode(folder, session)
             onCodeMenuRequested: (session, item, x, y) => codeMenu.openFor(session, item, x, y)
             onProjectPickRequested: codeFolderDialog.open()          // the Code tab: a folder to work in
-            onBotChosen: id => { if (win.codeLocked()) return; win.mode = "projects"; win.view = "code"; win.peek = false; sidebar.codeTab = "bots"; bots.closeGroup(); bots.open(id) }   // win.: the sidebar has a view of its own
+            onBotChosen: id => { if (win.codeLocked()) return; win.mode = "projects"; win.view = "code"; win.peek = false; sidebar.codeTab = "bots"; bots.closeGroup(); bots.open(id)
+                                  if (win.atelier) { win.atelierRoomTab = ""; app.setPref("atelier_pane", "open") } }   // win.: the sidebar has a view of its own
+            onAtelierChosen: win.showAtelier()
             onGroupChosen: id => win.openGroup(id)
             onGroupMenuRequested: (g, item, x, y) => groupMenu.openFor(g, item, x, y)
             onGroupCreateRequested: { if (codeLocked()) return; groupDialog.openNew("") }
@@ -362,13 +401,134 @@ Item {
                                                              item, 0, item.height + 4)
             }
             Scheduled { onAskRequested: text => win.ask(text); onDraftRequested: text => { win.newChat(); conversation.setComposerText(text) } }
-            CodeView {
-                id: codeView
-                onFolderPickRequested: codeFolderDialog.open()
-                onMenuRequested: item => codeMenu.openFor(code.recent.find(s => s.id === code.session && s.folder === code.folder)
-                                                          || { id: code.session, folder: code.folder, title: code.title }, item, 0, item.height + 4)
-                // Agent, Plan, Objectif or Recherche chosen in Code's mode menu: a new conversation of the Discussion in that mode
-                onLeaveRequested: uiMode => { win.mode = "chats"; win.view = "chat"; chat.newChat(); chat.setUiMode(uiMode); conversation.focusInput() }
+            Item {                                   // Code, or Bots › Atelier: the room, the open bot beside it
+                id: codeHost
+                // the Atelier's panel: dragged, or as it was left; never more than 60 % of the window
+                readonly property real paneW: win.atelierStack ? width - 52
+                                              : win.atelier ? Math.min(Math.max(340, win.atelierDrag >= 0 ? win.atelierDrag
+                                                            : (app.prefs.atelier_width || 400)), width * 0.6) : width
+                AtelierView {
+                    id: atelierView
+                    visible: win.atelier && !(win.atelierStack && win.atelierPane)
+                    anchors { left: parent.left; top: parent.top; bottom: parent.bottom; right: parent.right
+                              rightMargin: win.atelierPane ? codeHost.paneW : win.atelierRail ? 52 : 0 }
+                    paneShown: win.atelierPane
+                    paneAvailable: win.atelierHasPane
+                    onRoomTabRequested: tab => win.openRoomTab(tab)
+                    onBotRequested: (id, tab) => win.openInAtelier(id, tab)
+                    onBotMenuRequested: (id, item, x, y) => {
+                        const row = bots.room.find(b => b.id === id)
+                        if (row) botMenu.openFor(row, item, x, y, true)
+                    }
+                    onHint: text => toast.show(text)
+                    onCreateRequested: botDialog.openNew()
+                    onListRequested: app.setPref("bots_atelier", false)
+                    onPaneToggled: app.setPref("atelier_pane", win.atelierPane ? "rail" : "open")
+                }
+                // the panel folded: a rail of its tabs
+                Rectangle {
+                    id: atelierRail
+                    visible: win.atelierRail
+                    anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+                    width: 52
+                    color: win.c.chrome
+                    Rectangle {
+                        anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+                        width: 1; color: win.c.hairline
+                    }
+                    Column {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top; anchors.topMargin: 10
+                        spacing: 4
+                        OButton { kind: "quiet"; iconName: "sidebar"; iconSize: 16; tip: app.t.atelier_pane_show; onClicked: app.setPref("atelier_pane", "open") }
+                        Repeater {                       // the room's panel folded: its two tabs
+                            model: !win.atelierBoard ? [] : [{ key: "asks", label: app.t.atelier_tab_asks, icon: "inbox" },
+                                                            { key: "week", label: app.t.atelier_tab_week, icon: "calendar" }]
+                            OButton {
+                                required property var modelData
+                                kind: "quiet"; iconName: modelData.icon; iconSize: 16; tip: modelData.label
+                                onClicked: win.openRoomTab(modelData.key)
+                            }
+                        }
+                        AbstractButton {
+                            visible: !win.atelierBoard
+                            width: 36; height: 40
+                            onClicked: win.openInAtelier(code.bot, "chat")
+                            Accessible.name: (bots.current && bots.current.title) || ""
+                            contentItem: Item { BotFace { anchors.centerIn: parent; size: 26; face: (bots.current && bots.current.face) || ({}) } }
+                            background: null
+                        }
+                        Repeater {
+                            model: win.atelierBoard ? [] : [{ key: "chat", label: app.t.atelier_tab_chat, icon: "chat" },
+                                    { key: "routines", label: app.t.bots_routines, icon: "clock" },
+                                    { key: "files", label: app.t.bench_files, icon: "folder" },
+                                    { key: "changes", label: app.t.bench_changes, icon: "history" },
+                                    { key: "terminal", label: app.t.bench_terminal, icon: "terminal" }]
+                                   .concat(browser ? [{ key: "browser", label: app.t.bench_browser, icon: "globe" }] : [])
+                            OButton {
+                                required property var modelData
+                                kind: "quiet"; iconName: modelData.icon; iconSize: 16; tip: modelData.label
+                                onClicked: win.openInAtelier(code.bot, modelData.key)
+                            }
+                        }
+                    }
+                }
+                // stacked (narrow): the strip back to the room, where the room was
+                Rectangle {
+                    objectName: "atelierBackStrip"
+                    visible: win.atelierStack && win.atelierPane
+                    anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+                    width: 52
+                    color: win.c.chrome
+                    OButton {
+                        objectName: "atelierBackRoom"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top; anchors.topMargin: 10
+                        kind: "quiet"; iconName: "grid"; iconSize: 16; tip: app.t.atelier_back_room
+                        onClicked: app.setPref("atelier_pane", "rail")
+                    }
+                }
+                // the panel's edge: dragged, it widens or narrows the panel
+                MouseArea {
+                    visible: win.atelierPane && !win.atelierStack
+                    z: 5
+                    anchors { right: parent.right; rightMargin: codeHost.paneW - 3; top: parent.top; bottom: parent.bottom }
+                    width: 6
+                    cursorShape: Qt.SplitHCursor
+                    property real startX: 0
+                    property real startW: 0
+                    onPressed: mouse => { startX = mapToItem(null, mouse.x, 0).x; startW = codeHost.paneW; win.atelierDrag = startW }
+                    onPositionChanged: mouse => { if (pressed) win.atelierDrag = startW - (mapToItem(null, mouse.x, 0).x - startX) }
+                    onReleased: { app.setPref("atelier_width", Math.round(codeHost.paneW)); win.atelierDrag = -1 }
+                }
+                Rectangle {
+                    visible: win.atelierPane
+                    anchors { right: parent.right; rightMargin: codeHost.paneW; top: parent.top; bottom: parent.bottom }
+                    width: 1; color: win.c.hairline
+                }
+                AtelierBoard {
+                    id: atelierBoard
+                    objectName: "atelierBoard"
+                    visible: win.atelierPane && win.atelierBoard
+                    anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+                    width: codeHost.paneW
+                    tab: win.atelierRoomTab || "asks"
+                    onTabChosen: tab => win.openRoomTab(tab)
+                    onBotRequested: (id, tab) => win.openInAtelier(id, tab)
+                    onFoldRequested: app.setPref("atelier_pane", "rail")
+                    onCloseRequested: win.atelierRoomTab = ""
+                }
+                CodeView {
+                    id: codeView
+                    visible: !win.atelier || win.atelierPane && !win.atelierBoard
+                    anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+                    width: codeHost.paneW
+                    onFolderPickRequested: codeFolderDialog.open()
+                    onMenuRequested: item => codeMenu.openFor(code.recent.find(s => s.id === code.session && s.folder === code.folder)
+                                                              || { id: code.session, folder: code.folder, title: code.title }, item, 0, item.height + 4)
+                    // Agent, Plan, Objectif or Recherche chosen in Code's mode menu: a new conversation of the Discussion in that mode
+                    onLeaveRequested: uiMode => { win.mode = "chats"; win.view = "chat"; chat.newChat(); chat.setUiMode(uiMode); conversation.focusInput() }
+                }
             }
             ProjectView {
                 id: projectView
@@ -564,14 +724,89 @@ Item {
     OMenu {
         id: botMenu
         property var bot: ({})
+        property bool room: false             // opened from the Atelier (its quick card): its state and the panel's tabs first
         parent: Overlay.overlay
-        function openFor(b, item, px, py) {
+        heading: room ? (bot.title || "") : ""
+        subheading: !room ? "" : (bot.paused ? app.t.bots_paused : bot.asking ? app.t.atelier_asking
+                                  : bot.busy ? app.t.atelier_working : app.t.atelier_free) + (bot.description ? " · " + bot.description : "")
+        maxListHeight: room ? 600 : 440
+        function openFor(b, item, px, py, fromRoom) {
             bot = b
+            room = fromRoom === true
             const p = item.mapToItem(Overlay.overlay, px, py)
-            x = Math.min(p.x, Overlay.overlay.width - implicitWidth - 8)
-            y = Math.min(p.y, Overlay.overlay.height - implicitHeight - 8)
+            const place = () => {
+                x = Math.max(8, Math.min(p.x, Overlay.overlay.width - implicitWidth - 8))
+                y = Math.max(8, Math.min(p.y, Overlay.overlay.height - implicitHeight - 8))
+            }
+            place()
             open()
+            Qt.callLater(place)               // its height once the room's rows are laid out
         }
+        OMenuItem {
+            visible: botMenu.room; height: visible ? implicitHeight : 0
+            objectName: "atelierMenuChat"
+            text: app.t.atelier_tab_chat; iconName: "chat"
+            onTriggered: win.openInAtelier(botMenu.bot.id, "chat")
+        }
+        OMenuItem {
+            visible: botMenu.room; height: visible ? implicitHeight : 0
+            text: app.t.atelier_screen; iconName: "screen"
+            onTriggered: win.openInAtelier(botMenu.bot.id, win.screenTab(botMenu.bot))
+        }
+        OMenuItem {
+            visible: botMenu.room; height: visible ? implicitHeight : 0
+            text: app.t.bots_routines; iconName: "clock"
+            onTriggered: win.openInAtelier(botMenu.bot.id, "routines")
+        }
+        OMenuItem {
+            visible: botMenu.room; height: visible ? implicitHeight : 0
+            text: app.t.bench_files; iconName: "folder"
+            onTriggered: win.openInAtelier(botMenu.bot.id, "files")
+        }
+        Item {                                 // what it wears in the room (also in its sheet)
+            visible: botMenu.room
+            width: parent ? parent.width : 0
+            height: visible ? accFlow.implicitHeight + 30 : 0
+            Text {
+                x: 12; y: 6
+                text: app.t.atelier_accessory
+                font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
+                color: win.c.muted
+            }
+            Flow {
+                id: accFlow
+                x: 12; y: 24
+                width: parent.width - 24
+                spacing: 4
+                Repeater {
+                    model: bots.accessories()
+                    AbstractButton {
+                        id: accChip
+                        required property string modelData
+                        readonly property bool on: (botMenu.bot.accessory || "") === modelData
+                        objectName: "atelierAcc_" + (modelData || "none")
+                        hoverEnabled: true
+                        leftPadding: 8; rightPadding: 8; topPadding: 4; bottomPadding: 4
+                        onClicked: {
+                            bots.setAccessory(botMenu.bot.id, modelData)
+                            botMenu.bot = Object.assign({}, botMenu.bot, { accessory: modelData })
+                        }
+                        contentItem: Text {
+                            text: app.t["atelier_acc_" + (accChip.modelData || "none")] || accChip.modelData
+                            font.family: "Schibsted Grotesk"; font.pixelSize: 11
+                            font.weight: accChip.on ? Font.DemiBold : Font.Normal
+                            color: accChip.on ? win.c.text : win.c.muted
+                        }
+                        background: Rectangle {
+                            radius: 10
+                            color: accChip.on ? win.c.card : accChip.hovered ? win.c.hover : "transparent"
+                            border.width: 1; border.color: accChip.on ? win.c.famCommunicate : win.c.line
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { visible: botMenu.room; width: parent ? parent.width : 0; height: visible ? 1 : 0; color: win.c.hairline }
         OMenuItem {
             text: app.t.bots_edit; iconName: "edit"
             onTriggered: botDialog.openEdit(botMenu.bot.id)

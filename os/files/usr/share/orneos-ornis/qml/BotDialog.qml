@@ -21,6 +21,7 @@ ODialog {
     property string shape: "hexagon"
     property string color: "#7C5CFF"
     property bool lockFace: false
+    property string accessory: ""          // what it wears in the Atelier
     property bool advanced: false
 
     function randomizeFace() {
@@ -84,6 +85,7 @@ ODialog {
         soulField.text = bots.soul(id)
         const f = (row && row.face) || {}
         shape = f.shape || "hexagon"; color = f.color || "#7C5CFF"; lockFace = !!f.locked
+        accessory = (row && row.accessory) || ""
         advanced = false
         skillList.model = bots.skills(id)
         open()
@@ -242,11 +244,20 @@ ODialog {
                 color: "transparent"
                 border.width: dlg.shape === modelData ? 2 : 1
                 border.color: dlg.shape === modelData ? theme.c.saffron : theme.c.line
+                Accessible.role: Accessible.Button
+                Accessible.name: app.t["bot_bird_" + modelData] || modelData
                 BotFace {
                     anchors.centerIn: parent
                     face: ({ shape: modelData, color: dlg.color }); size: 26
                 }
-                MouseArea { anchors.fill: parent; onClicked: { dlg.shape = modelData; dlg.lockFace = true } }
+                MouseArea {
+                    id: birdArea
+                    anchors.fill: parent; hoverEnabled: true
+                    onClicked: { dlg.shape = modelData; dlg.lockFace = true }
+                }
+                ToolTip.visible: birdArea.containsMouse
+                ToolTip.text: app.t["bot_bird_" + modelData] || ""
+                ToolTip.delay: 400
             }
         }
     }
@@ -263,6 +274,26 @@ ODialog {
                 border.color: theme.c.text            // the chosen one: a ring that shows on both themes
                 MouseArea { anchors.fill: parent; onClicked: { dlg.color = modelData; dlg.lockFace = true } }
             }
+        }
+    }
+
+    // what it wears in the Atelier (also chosen from its quick card there)
+    RowLayout {
+        visible: !dlg.creating && !dlg.importing
+        Layout.fillWidth: true
+        spacing: 8
+        Text {
+            text: app.t.atelier_accessory
+            font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.c.muted
+        }
+        OComboBox {
+            id: accBox
+            Layout.fillWidth: true
+            model: bots.accessories().map(a => ({ value: a, text: app.t["atelier_acc_" + (a || "none")] || a }))
+            textRole: "text"
+            valueRole: "value"
+            currentIndex: Math.max(0, bots.accessories().indexOf(dlg.accessory))
+            onActivated: dlg.accessory = currentValue
         }
     }
 
@@ -419,6 +450,7 @@ ODialog {
                         enabled_skills: skillList.model.filter(s => !s.owned && s.on).map(s => s.name)
                     })
                     if (!saved || !saved.id) return
+                    if ((saved.accessory || "") !== dlg.accessory) bots.setAccessory(botId, dlg.accessory)
                     bots.setSoul(botId, soulField.text)
                     dlg.close()
                 }

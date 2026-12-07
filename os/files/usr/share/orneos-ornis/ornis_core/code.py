@@ -395,6 +395,7 @@ class CodeChat(QObject):
     gatewayAsk = Signal(str, str, "QVariantMap")
     gatewayAnswered = Signal(str, bool)      # the card was answered in Plume (request id, allowed): Meet is told
     unreadMarkAt = Signal(int)             # a bot's « Non lu » bar was placed at this row: the view goes there
+    spoke = Signal(str, str)               # the person wrote to a bot (id, text): the Atelier's bubble, never kept
     _update = Signal(object, str, object)   # the agent that sent it, session, update
     _permission = Signal(object, str, object, object)
     _question = Signal(object, str, object)   # request id, session, questions (Vibe's ask_user_question)
@@ -2040,6 +2041,8 @@ class CodeChat(QObject):
                                               "[Bot memory flush")):
             import ornis_bots
             ornis_bots.update(self._bot, {"peer_depth": 0, "group_depth": 0, "human_turn": time.time()})
+            if not text.startswith("/"):
+                self.spoke.emit(self._bot, text)
         shown, text = text, self._expand(text)    # the bubble keeps what the user wrote
         # A bot's durable chat: /new and /reset compact instead of forking
         if self._bot:

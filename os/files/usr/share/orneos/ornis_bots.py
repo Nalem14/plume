@@ -81,6 +81,9 @@ def _transaction(fn):
     return locked
 
 SHAPES = ("hexagon", "circle", "blob", "square", "triangle", "cloud", "teardrop", "pill")
+# the Atelier: what the bot wears (chosen by the person), and the kinds of tools it has really used (its desk's objects)
+ACCESSORIES = ("", "glasses", "cap", "beanie", "bow", "headphones", "crown")
+KIT = ("web", "code", "files", "mail", "agenda")
 COLORS = (
     "#7C5CFF", "#2F7D6D", "#1A5F7A", "#E85D4C", "#D4A017",
     "#C2185B", "#00897B", "#5C6BC0", "#EF6C00", "#6A1B9A",
@@ -405,6 +408,13 @@ def update(bot_id: str, fields: dict) -> dict:
         profile["title"] = str(profile.get("title") or bot_id)[:80]
     if "description" in fields:
         profile["description"] = str(profile.get("description") or "")[:500]
+    if "accessory" in fields:
+        acc = str(fields.get("accessory") or "")
+        if acc not in ACCESSORIES:
+            raise ValueError(f"unknown accessory: {acc}")
+        profile["accessory"] = acc
+    if "kit" in fields:
+        profile["kit"] = [k for k in KIT if k in set(fields.get("kit") or [])]
     if "badge" in fields:                    # « Secrétaire »: a title shown as a badge next to the name
         profile["badge"] = " ".join(str(profile.get("badge") or "").split())[:30]
     if "face" in fields and isinstance(fields["face"], dict):

@@ -114,6 +114,49 @@ class Cron(QObject):
         bot_id = str(bot_id or "").strip()
         return [self._view(t) for t in self._tasks if t.get("bot") == bot_id]
 
+    @staticmethod
+    def _week_day(schedule: str):
+        """Where a routine sits on the Atelier's week: (day, time). day: -1 every day, -2 Monday to Friday, 0…6
+        Monday…Sunday, -3 another rhythm (hourly, every N minutes, a date…: shown, never moved)."""
+        f = str(schedule or "").split()
+        if len(f) != 5 or f[2] != "*" or f[3] != "*" or not f[0].isdigit() \
+                or not all(h.isdigit() for h in f[1].split(",")):
+            return -3, ""
+        hm = ", ".join(f"{int(h)}:{int(f[0]):02d}" for h in f[1].split(","))
+        if f[4] == "*":
+            return -1, hm
+        if f[4] == "1-5":
+            return -2, hm
+        if f[4].isdigit():
+            return (int(f[4]) % 7 + 6) % 7, hm
+        return -3, hm
+
+    @Property("QVariantList", notify=changed)
+    def botWeek(self):
+        """Every bot's routines for the Atelier's week (its post-its): the view of each, plus `day` and `time`."""
+        out = []
+        for t in self._tasks:
+            if t.get("bot"):
+                day, hm = self._week_day(t.get("schedule") or "")
+                out.append({**self._view(t), "day": day, "time": hm})
+        return out
+
+    @Slot(str, int, result=str)
+    def moveDay(self, task_id, day):
+        """A post-it moved on the week: the same hour, another day (0…6 Monday…Sunday) or every day (-1). Saved as
+        the Manage sheet does (the cron mode's consent, its undo). Returns "" or an error."""
+        t = ornis_cron.get(str(task_id or ""))
+        if not t or not t.get("bot"):
+            return ""
+        was, _hm = self._week_day(t.get("schedule") or "")
+        day = int(day)
+        if was == -3 or day < -1 or day > 6 or day == was:
+            return ""
+        f = str(t["schedule"]).split()
+        f[4] = "*" if day == -1 else str((day + 1) % 7)
+        fields = {k: v for k, v in t.items() if k not in ("next_run", "force_run")}
+        return self.save({**fields, "schedule": " ".join(f)})
+
     @Property("QVariantMap", notify=consentChanged)
     def consent(self):
         return dict(self._consent) if self._consent else {}

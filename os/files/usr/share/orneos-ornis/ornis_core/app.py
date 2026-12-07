@@ -62,6 +62,10 @@ PREFS = {
     "projects_folded": [],       # project folders whose conversations are folded in the Projects list
     "bench_tab": "",             # the Code panel on the right: files | changes | plan | terminal, "" when closed
     "bench_width": 440,          # its width (dragged)
+    "bots_atelier": False,       # Bots shown as the Atelier (a room where they live) instead of the open bot alone
+    "atelier_pane": "open",      # the Atelier's panel on the right (the open bot: CodeView): open | rail (its tabs' icons)
+    "atelier_width": 400,        # its width (dragged)
+    "atelier_calm": False,       # Calme: the bots stay at their desks, nothing walks
     "plans_built": [],           # the plans already run (.ornis/plans/*.md): « Relancer » instead of « Exécuter »
 }
 TEXT_SIZES = {"small": 14, "normal": 15, "large": 17}

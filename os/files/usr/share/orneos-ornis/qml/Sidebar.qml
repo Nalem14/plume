@@ -35,6 +35,7 @@ Rectangle {
     signal botMenuRequested(var bot, Item item, real x, real y)
     signal groupMenuRequested(var group, Item item, real x, real y)
     signal groupChosen(string id)
+    signal atelierChosen()                // Bots: the Atelier, a room where the bots live (AtelierView)
     signal groupCreateRequested()
     signal taskChosen(string id)
     signal jobChosen(string session)
@@ -711,6 +712,66 @@ Rectangle {
             Layout.fillHeight: true
             spacing: 4
 
+            // the Atelier: the same bots, in a room (AtelierView); the list below stays as it is
+            AbstractButton {
+                id: atelierRow
+                objectName: "atelierEntry"
+                readonly property bool on: side.view === "code" && app.prefs.bots_atelier === true
+                visible: bots.roomCount > 0         // no bot yet: only the list, less to take in on arrival
+                Layout.fillWidth: true
+                Layout.bottomMargin: 4
+                implicitHeight: 48
+                hoverEnabled: true
+                // a switch: on, the room; touched again (or its switch), back to the list
+                function flip() { if (on) app.setPref("bots_atelier", false); else side.atelierChosen() }
+                onClicked: flip()
+                Accessible.name: app.t.atelier_title + ", " + app.t.atelier_sub
+                Accessible.checkable: true
+                Accessible.checked: on
+                background: Rectangle {
+                    radius: 8
+                    color: atelierRow.on ? side.c.card : atelierRow.hovered ? side.c.hover : "transparent"
+                    border.width: atelierRow.visualFocus ? 2 : 0; border.color: side.c.saffron
+                }
+                contentItem: RowLayout {
+                    spacing: 10
+                    Item { implicitWidth: 2 }
+                    Rectangle {
+                        implicitWidth: 30; implicitHeight: 30; radius: 9
+                        color: atelierRow.on ? side.c.famCommunicate : side.c.field
+                        border.width: atelierRow.on ? 0 : 1; border.color: side.c.line
+                        Icon { anchors.centerIn: parent; name: "grid"; size: 16; color: atelierRow.on ? "#FFFFFF" : side.c.famCommunicate }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: app.t.atelier_title
+                            elide: Text.ElideRight
+                            font.family: "Schibsted Grotesk"; font.pixelSize: 13
+                            font.weight: atelierRow.on ? Font.DemiBold : Font.Medium
+                            color: side.c.text
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: app.t.atelier_sub
+                            elide: Text.ElideRight
+                            font.family: "Schibsted Grotesk"; font.pixelSize: 12
+                            color: side.c.muted
+                        }
+                    }
+                    OSwitch {
+                        objectName: "atelierSwitch"
+                        checked: atelierRow.on
+                        padding: 0
+                        focusPolicy: Qt.NoFocus
+                        onClicked: { checked = Qt.binding(() => atelierRow.on); atelierRow.flip() }
+                        Accessible.ignored: true
+                    }
+                    Item { implicitWidth: 2 }
+                }
+            }
 
             // Groupes: several bots in one room (each answers as itself)
             RowLayout {
