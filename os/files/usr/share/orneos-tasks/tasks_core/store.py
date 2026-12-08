@@ -266,6 +266,16 @@ class Store:
                 return copy_key
             return ""
 
+    def set_local(self, key, done):
+        """A task of a read-only list changed through the cloud's own API (a card of Deck ticked through the Kanban):
+        shown at once here, never sent back (rev unchanged); the next sync brings the cloud's copy."""
+        with self.lock:
+            row = self.db.execute("SELECT ics FROM tasks WHERE key = ? AND deleted = 0", (key,)).fetchone()
+            if row is None:
+                return
+            ics, _ = todo.complete(row["ics"], done)
+            self._write(key, ics, bump=False)
+
     def move(self, key, list_href):
         """To another list: created there on the next sync, then removed from the first."""
         with self.lock:

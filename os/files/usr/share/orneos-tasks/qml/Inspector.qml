@@ -180,7 +180,8 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.leftMargin: 18; Layout.rightMargin: 18
                     spacing: 8
-                    visible: !!panel.d.mail || (panel.d.note || "") !== "" || (panel.d.parentTitle || "") !== ""
+                    visible: !!panel.d.mail || (panel.d.note || "") !== "" || (panel.d.parentTitle || "") !== "" || !!panel.d.deck
+                    OButton { visible: !!panel.d.deck; height_: 30; iconName: "kanban"; iconSize: 15; text: app.t.open_in_kanban; onClicked: tasks.openCard(panel.key) }
                     OButton { visible: !!panel.d.mail; height_: 30; iconName: "mail"; iconSize: 15; text: app.t.open_mail + (panel.d.mailFrom ? " · " + panel.d.mailFrom : ""); onClicked: tasks.openMail(panel.key) }
                     OButton { visible: (panel.d.note || "") !== ""; height_: 30; iconName: "note"; iconSize: 15; text: app.t.open_note; onClicked: tasks.openNote(panel.key) }
                     OButton { visible: (panel.d.parentTitle || "") !== ""; height_: 30; iconName: "subtask"; iconSize: 15; text: app.t.subtask_of.replace("%1", panel.d.parentTitle || ""); onClicked: win.select(panel.d.parentKey, true) }
@@ -224,7 +225,7 @@ Rectangle {
                                     color: panel.c.muted
                                 }
                                 AbstractButton {
-                                    visible: panel.editable
+                                    visible: panel.editable && !linkLine.modelData.fixed
                                     Layout.rightMargin: 6
                                     implicitWidth: 24; implicitHeight: 24
                                     hoverEnabled: true
@@ -436,9 +437,11 @@ Rectangle {
                     }
                     }
 
-                    Label_ { text: app.t.list; Layout.topMargin: 6 }
+                    // a read-only list is not among those one can move to: the combo would show another one
+                    Label_ { text: app.t.list; Layout.topMargin: 6; visible: panel.editable }
                     OComboBox {
                         id: listBox
+                        visible: panel.editable
                         Layout.fillWidth: true
                         enabled: panel.editable
                         model: tasks.writableLists.map(l => ({ text: l.name, value: l.href, color: Colors.display(l.color, theme.dark) }))

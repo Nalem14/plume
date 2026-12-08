@@ -20,10 +20,12 @@ import system
 
 MIME = "application/x-orneos-link"
 KINDS = ("mail", "note", "task", "photo", "meet")
-ICONS = {"mail": "mail", "note": "note", "task": "done", "photo": "image", "meet": "video"}
+ICONS = {"mail": "mail", "note": "note", "task": "done", "photo": "image", "meet": "video", "card": "kanban"}
 NOTE_PATH = re.compile(r"^https?://[^/]+(?:/index\.php)?/apps/notes/(?:#/)?note/(\d+)")
 TASK_PATH = re.compile(r"^https?://[^/]+(?:/index\.php)?/apps/tasks/#/calendars/([^/]+)/tasks/([^/?#]+)")
 PHOTO_PATH = re.compile(r"^https?://[^/]+(?:/index\.php)?/f/(\d+)$")
+# a card of the Kanban (or an older address of Deck): no native app, it opens in the cloud's Kanban
+CARD_PATH = re.compile(r"^https?://[^/]+(?:/index\.php)?/apps/(?:kanban/board/\d+/card|deck/(?:#/)?(?:board/\d+/)?card)/(\d+)")
 # a conversation of Meet: only our cloud's (another Nextcloud's call opens in the browser)
 MEET_PATH = re.compile(r"^https://(?:app\.orneos\.eu|cloud\.bucaille-thommy\.fr)(?:/index\.php)?/call/([a-z0-9]{4,30})"
                        r"(?:[/?#]|$)", re.I)
@@ -93,6 +95,9 @@ def parse(url):
     m = PHOTO_PATH.match(url)
     if m:
         return "photo", m.group(1)
+    m = CARD_PATH.match(url)
+    if m:
+        return "card", m.group(1)
     m = MEET_PATH.match(url)
     if m:
         # a link to one message of it (« Copier le lien du message »): "token#id", Meet opens it there
@@ -108,7 +113,10 @@ def is_link(url):
 # an orneos:// address (or the https address of a mail) written in a text (the notes of a task, an event's description): Tâches and Agenda show it
 # as a link with its title and take it out of the text, where it would be an unreadable address
 INLINE = re.compile(r"orneos://(?:mail|note|task|photo|meet|call)/[^\s<>\"']+"
-                    r"|https://(?:app\.orneos\.eu|cloud\.bucaille-thommy\.fr)(?:/index\.php)?/apps/orneos/mail/[^\s<>\"'?#]+")
+                    r"|https://(?:app\.orneos\.eu|cloud\.bucaille-thommy\.fr)(?:/index\.php)?/apps/orneos/mail/[^\s<>\"'?#]+"
+                    # a note, a task or a card of the cloud by its address (the description of a Kanban card, Deck's tasks)
+                    r"|https://(?:app\.orneos\.eu|cloud\.bucaille-thommy\.fr)(?:/index\.php)?/apps/(?:notes/note/\d+"
+                    r"|tasks/#/calendars/[^/\s]+/tasks/[^\s<>\"'?#]+|kanban/board/\d+/card/\d+)")
 # the line Plume wrote before it in an event (« Depuis le message « … » »): it goes with the address
 _LEAD = re.compile(r"^(?:Depuis le message|From the message|Aus der Nachricht) .{0,300}$")
 
@@ -162,6 +170,13 @@ def open_link(url):
         if _qt_open("orneos://mail/" + _mail_ref(ref) if kind == "mail" else f"orneos://{kind}/" + urllib.parse.quote(ref, safe="@.-_")):
             return True
         return system.launch(app, arg)
+    if kind == "card":
+        try:
+            import cloud
+            cloud.open_url(cloud.cloud_link(urllib.parse.urlsplit(str(url)).path))
+            return True
+        except Exception:
+            pass
     if str(url).startswith(("https://", "http://", "mailto:")):
         system.open_url(str(url))
         return True
@@ -207,6 +222,13 @@ def describe(url):
         if row is not None:
             try:
                 out["title"] = str(json.loads(row["data"] or "{}").get("displayName") or "")
+            except json.JSONDecodeError:
+                pass
+    elif kind == "card":
+        row = _query(DATA / "tasks.db", "SELECT data FROM tasks WHERE uid = ? LIMIT 1", ("deck-card-" + ref,))
+        if row is not None:
+            try:
+                out["title"] = str(json.loads(row["data"] or "{}").get("title") or "")
             except json.JSONDecodeError:
                 pass
     elif kind == "task":

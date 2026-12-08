@@ -8,6 +8,7 @@ sync also asks the cloud to bring the mails tagged « À faire » into the tasks
 every device), so they show here at once.
 """
 import json
+import re
 import threading
 import time
 import traceback
@@ -70,6 +71,7 @@ class Library(QObject):
         self._view = app.pref("view") or "today"
         self._query = ""
         self._tasks = {}
+        self._card_cache = {}            # card id → (when asked, its links in the Kanban)
         self._lists = []
         self._rows = []
         self._held = {}
@@ -299,9 +301,89 @@ class Library(QObject):
             self._tasks, self._lists = {}, []
         else:
             self._tasks = {t["key"]: t for t in self._store.tasks()}
-            self._lists = self._store.lists()
+            self._lists = [self._named(l) for l in self._store.lists()]
             self._version = self._store.version()
         self._rebuild()
+
+    # ---- the cards of Deck (its boards are read-only task lists: board-<id>, « Deck: <board> »), ticked and opened
+    # through the cloud's Kanban ------------------------------------------------------------------------------------
+    DECK_LIST = re.compile(r"/board-(\d+)/?$")
+
+    def _named(self, l):
+        if self.DECK_LIST.search(l.get("href") or "") and str(l.get("name") or "").startswith("Deck: "):
+            l = dict(l, name=self._app.t["kanban_list"].replace("%1", l["name"][6:]), deck=1)
+        return l
+
+    def _deck_card(self, t):
+        """(board id, card id) of a task that is a card of Deck, None for any other task."""
+        m = self.DECK_LIST.search(t.get("list") or "")
+        uid = str(t.get("uid") or "")
+        if m and uid.startswith("deck-card-") and uid[10:].isdigit():
+            return int(m.group(1)), int(uid[10:])
+        return None
+
+    def _card_url(self, deck):
+        return f"{self._server().rstrip('/')}/apps/kanban/board/{deck[0]}/card/{deck[1]}" if deck and self._server() else ""
+
+    def _deck_done(self, pairs, done):
+        """Cards ticked (or not) here: shown at once, then done through the Kanban (Deck's rights, its « done »
+        column); put back with a message when the cloud refuses."""
+        account = self._app.account()
+        if not account or self._store is None or not pairs:
+            return
+        for key, _ in pairs:
+            self._store.set_local(key, done)
+        if done and self._view != "completed":
+            now = time.monotonic()
+            self._lingering.update({k: now for k, _ in pairs})
+            self._linger.start(LINGER_MS)
+        self._changed_here()
+        server, user, password = account
+
+        def run():
+            failed = [k for k, card in pairs
+                      if cloud.rest(server, user, password, f"/index.php/apps/kanban/api/cards/{card}/done", method="PUT",
+                                    body={"done": done})[0] != 200]
+
+            def after():
+                if failed and self._store is not None:
+                    for k in failed:
+                        self._store.set_local(k, not done)
+                    self._changed_here()
+                    self.done.emit("sync", False, self._app.t["deck_refused"])
+                self.refresh()
+            self._ran.emit(after)
+        self._pool.submit(run)
+
+    def _card_links(self, key, deck):
+        """What the card links to in the Kanban (notes, tasks, files…), asked once a minute while its details are
+        open; [] until it is known."""
+        cached = self._card_cache.get(deck[1])
+        if cached is None or time.monotonic() - cached[0] > 60:
+            self._card_cache[deck[1]] = (time.monotonic(), cached[1] if cached else [])
+            account = self._app.account()
+            if account:
+                server, user, password = account
+
+                def run():
+                    status, body = cloud.rest(server, user, password, f"/index.php/apps/kanban/api/cards/{deck[1]}/links")
+                    if status == 200 and isinstance(body, list):
+                        found = [{"url": str(l.get("url") or ""), "title": str(l.get("title") or ""), "kind": str(l.get("kind") or "")}
+                                 for l in body if isinstance(l, dict) and l.get("url")]
+
+                        def after():
+                            self._card_cache[deck[1]] = (time.monotonic(), found)
+                            self.changed.emit()
+                        self._ran.emit(after)
+                self._pool.submit(run)
+        return (self._card_cache.get(deck[1]) or (0, []))[1]
+
+    @Slot(str)
+    def openCard(self, key):
+        """A card of Deck in the cloud's Kanban."""
+        url = self._card_url(self._deck_card(self._tasks.get(key) or {}))
+        if url:
+            links.open_link(url)
 
     def tasks_now(self):
         return dict(self._tasks)
@@ -595,6 +677,7 @@ class Library(QObject):
 
     def _row(self, t, depth=0, children=(), section="", label="", color=""):
         info = self._list_info(t["list"])
+        deck = self._deck_card(t)
         due, due_state = self._due_label(t)
         kids = [c for c in children]
         return {
@@ -611,6 +694,7 @@ class Library(QObject):
             "lingering": t["key"] in self._lingering, "taskSection": t.get("section", ""),
             "links": [{"url": l["url"], "title": l.get("title") or "", "icon": links.ICONS.get(links.parse(l["url"])[0], "link")}
                       for l in (t.get("links") or [])[:3]],
+            "deck": bool(deck), "cardUrl": self._card_url(deck),
         }
 
     def _section_row(self, href, name, key):
@@ -790,7 +874,7 @@ class Library(QObject):
                 "priorityValue": t.get("priority") or 0, "location": t.get("location", ""), "subtasks": subtasks,
                 "parentKey": parent["key"] if parent else "", "parentTitle": parent.get("title", "") if parent else "",
                 "created": t.get("created", 0), "modified": t.get("modified", 0), "listName": info["name"],
-                "mailId": t.get("mail", ""), "doneTs": t.get("done_ts", 0), "links": self._shown_links(t),
+                "mailId": t.get("mail", ""), "doneTs": t.get("done_ts", 0), "links": self._shown_links(t, key),
                 "rrule": t.get("rrule", ""), "repeatText": self.describeRule(t.get("rrule") if t.get("repeat") == "CUSTOM" else t.get("repeat", "")),
                 "alarmText": self._alarm_text(t), "alarmAt": self._alarm_at(t)}
 
@@ -904,14 +988,23 @@ class Library(QObject):
         account = self._app.account()
         return account[0] if account else ""
 
-    def _shown_links(self, t):
+    def _shown_links(self, t, key=""):
         out = []
+        deck = self._deck_card(t)
+        if deck and key:
+            # a card of Deck: what it links to in the Kanban (not removable here: the card is changed in the Kanban)
+            for link in self._card_links(key, deck):
+                kind = links.parse(link["url"])[0] or link["kind"]
+                out.append({"url": link["url"], "title": link["title"] or link["url"], "kind": kind,
+                            "icon": links.ICONS.get(kind, "link"), "fixed": True})
         # an address written in the notes (a task made by an older Plume): a link too, never shown as text
         inline = [{"url": u, "title": ""} for u in links.split_text(t.get("notes") or "")[1]
                   if u not in {l["url"] for l in t.get("links") or []}]
         for link in list(t.get("links") or []) + inline:
-            kind = links.parse(link["url"])[0]
-            title = link.get("title") or links.describe(link["url"])["title"] or link["url"]
+            kind, ref = links.parse(link["url"])
+            if any(o["kind"] == kind and links.parse(o["url"])[1] == ref for o in out if kind):
+                continue                       # the same thing twice (written in the card and linked to it)
+            title = link.get("title") or links.describe(link["url"])["title"] or self._app.t.get("link_kind_" + kind) or link["url"]
             out.append({"url": link["url"], "title": title, "kind": kind, "icon": links.ICONS.get(kind, "link")})
         return out
 
@@ -1140,6 +1233,10 @@ class Library(QObject):
         t = self._tasks.get(key)
         if not t or self._store is None:
             return
+        deck = self._deck_card(t)
+        if deck:
+            self._deck_done([(key, deck[1])], not t.get("done"))
+            return
         done = not t.get("done")
         if not done:
             self._store.complete(key, False)
@@ -1201,6 +1298,10 @@ class Library(QObject):
         if self._store is None:
             return
         keys = [k for k in keys if k in self._tasks and bool(self._tasks[k].get("done")) != done]
+        cards = [(k, self._deck_card(self._tasks[k])[1]) for k in keys if self._deck_card(self._tasks[k])]
+        if cards:
+            self._deck_done(cards, done)
+            keys = [k for k in keys if not self._deck_card(self._tasks[k])]
         if done:
             keys += [k for key in list(keys) for k in self._descendants(self._tasks[key]) if k not in keys and self._open(self._tasks[k])]
         before = {k: (self._store.task(k) or {}).get("ics") for k in keys}

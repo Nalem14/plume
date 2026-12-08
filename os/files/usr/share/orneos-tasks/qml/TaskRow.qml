@@ -66,7 +66,8 @@ AbstractButton {
             Layout.topMargin: 11
             implicitWidth: 22; implicitHeight: 22
             hoverEnabled: true
-            enabled: !row.r.readonly
+            // a card of Deck (read-only list) is ticked all the same: through the Kanban
+            enabled: !row.r.readonly || !!row.r.deck
             Accessible.name: row.r.done ? app.t.mark_open : app.t.mark_done
             onClicked: tasks.toggleDone(row.r.key)
             background: Rectangle {
@@ -155,7 +156,7 @@ AbstractButton {
                 spacing: 10
                 visible: (row.r.due || "") !== "" || (list.smart && (row.r.listName || "") !== "") || chips.count > 0 || !!row.r.alarm
                          || (row.r.repeat || "") !== "" || (row.r.children || 0) > 0 || !!row.r.mail || (row.r.note || "") !== ""
-                         || (row.r.links || []).length > 0
+                         || (row.r.links || []).length > 0 || !!row.r.deck
                 Text {
                     visible: (row.r.due || "") !== ""
                     text: row.r.due || ""
@@ -170,6 +171,24 @@ AbstractButton {
                     spacing: 5
                     Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 8; height: 8; radius: 4; color: row.tone }
                     Text { text: row.r.listName || ""; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.muted }
+                }
+                // a card of Deck: opens in the cloud's Kanban
+                AbstractButton {
+                    visible: !!row.r.deck
+                    implicitHeight: 22; implicitWidth: cardRow.implicitWidth + 14
+                    hoverEnabled: true
+                    onClicked: tasks.openCard(row.r.key)
+                    ToolTip.text: app.t.open_in_kanban; ToolTip.visible: hovered; ToolTip.delay: 500
+                    Accessible.name: app.t.open_in_kanban
+                    background: Rectangle { radius: 11; color: parent.hovered ? theme.c.tint : theme.c.card; border.width: 1; border.color: theme.c.line }
+                    contentItem: Item { Row {
+                        id: cardRow
+                        anchors.centerIn: parent
+                        spacing: 5
+                        Icon { anchors.verticalCenter: parent.verticalCenter; name: "kanban"; size: 13; color: theme.c.saffronInk }
+                        Text { text: "Kanban"; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.text }
+                        Icon { anchors.verticalCenter: parent.verticalCenter; name: "openExternal"; size: 11; color: theme.c.muted }
+                    } }
                 }
                 Repeater {
                     id: chips
@@ -323,6 +342,7 @@ AbstractButton {
         OMenuItem { visible: (row.r.note || "") !== "" && !menu.many; text: app.t.open_note; iconName: "note"; onTriggered: tasks.openNote(row.r.key) }
         OMenuItem { visible: (row.r.url || "") !== "" && !row.r.mail && !menu.many; text: app.t.open_link; iconName: "link"; onTriggered: app.openUrl(row.r.url) }
         OMenuItem { text: app.t.link_copy; iconName: "link"; onTriggered: tasks.copyLinks(row.keys) }
+        OMenuItem { visible: !!row.r.deck && !menu.many; text: app.t.open_in_kanban; iconName: "kanban"; onTriggered: tasks.openCard(row.r.key) }
         OMenuItem { visible: !row.r.readonly && !menu.many; text: app.t.link_to; iconName: "note"; onTriggered: win.linkTask(row.r.key) }
         OMenuItem { visible: !row.r.readonly; text: app.t.move_to + "…"; iconName: "move"; onTriggered: win.moveTasks(row.keys) }
         OMenuItem { visible: !row.r.readonly && tasks.view.indexOf("list:") === 0 && (row.r.depth || 0) === 0; text: app.t.section_move + "…"; iconName: "listBullet"; onTriggered: win.sectionTasks(row.keys) }
