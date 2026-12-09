@@ -1055,7 +1055,17 @@ def command_status(job, wait=30, stop=False, on_output=None):
     return ornis_shell.stop(job) if stop else ornis_shell.status(job, max(0, min(55, float(wait or 0))), on_output=on_output)
 
 
+def _cloud(a):
+    """A removal or a share in the Orneos cloud (ornis_cloud.window_confirm): prepared there, run on the user's yes."""
+    import ornis_cloud
+    try:
+        return a["_run"]()
+    except ornis_cloud.CloudError as error:
+        return {"error": str(error)}
+
+
 ACTIONS = {
+    "cloud": _cloud,
     "extensions": lambda a: ornis_extensions.catalogue(),
     "skill_read": lambda a: ornis_extensions.read_skill(a.get("name"), a.get("file")),
     "mcp_tools": lambda a: ornis_extensions.invoke(a.get("server"), "tools/list", {}),
@@ -1101,7 +1111,7 @@ ACTIONS = {
 # how much each action can change (ornis_consent): the commands are read one by one (ornis_shell.classify)
 LEVEL = {
     "extensions": "info", "skill_read": "info", "mcp_tools": "change", "mcp_call": "change",
-    "skill_install": "change", "mcp_add": "change", "extension_remove": "change",
+    "skill_install": "change", "mcp_add": "change", "extension_remove": "change", "cloud": "change",
     "status": "info", "find_files": "info", "grep_files": "info", "list_folder": "info", "read_file": "info", "processes": "info",
     "find_app": "info", "command_status": "info",
     "open": "light", "volume": "light", "brightness": "light", "appearance": "light", "clipboard": "light",
@@ -1128,7 +1138,7 @@ WORDS = {
            "setting": "Réglage : {name} → {value}", "find_app": "Chercher l'application « {query} »",
            "install_app": "Installer {app_id}", "remove_app": "Désinstaller {app_id}",
            "skill_install": "Installer la compétence « {name}{preset} »", "mcp_add": "Ajouter le serveur MCP « {name}{preset} »",
-           "extension_remove": "Retirer « {name} » ({kind})",
+           "extension_remove": "Retirer « {name} » ({kind})", "cloud": "Cloud Orneos : {what}",
            "run_command": "Exécuter une commande", "command_status": "Suivre une commande en cours",
            "open_terminal": "Ouvrir un terminal", "screenshot": "Capturer l'écran",
            "sleep": "Mettre en veille", "restart": "Redémarrer", "shutdown": "Éteindre", "logout": "Fermer la session de",
@@ -1148,7 +1158,7 @@ WORDS = {
            "setting": "Setting: {name} → {value}", "find_app": "Look for the app “{query}”",
            "install_app": "Install {app_id}", "remove_app": "Uninstall {app_id}",
            "skill_install": "Install the skill “{name}{preset}”", "mcp_add": "Add the MCP server “{name}{preset}”",
-           "extension_remove": "Remove “{name}” ({kind})",
+           "extension_remove": "Remove “{name}” ({kind})", "cloud": "Orneos cloud: {what}",
            "run_command": "Run a command", "command_status": "Follow a running command", "open_terminal": "Open a terminal",
            "screenshot": "Take a screenshot",
            "sleep": "Put to sleep", "restart": "Restart", "shutdown": "Shut down", "logout": "Log out of",
@@ -1168,7 +1178,7 @@ WORDS = {
            "setting": "Einstellung: {name} → {value}", "find_app": "App „{query}“ suchen",
            "install_app": "{app_id} installieren", "remove_app": "{app_id} deinstallieren",
            "skill_install": "Fähigkeit „{name}{preset}“ installieren", "mcp_add": "MCP-Server „{name}{preset}“ hinzufügen",
-           "extension_remove": "„{name}“ entfernen ({kind})",
+           "extension_remove": "„{name}“ entfernen ({kind})", "cloud": "Orneos-Cloud: {what}",
            "run_command": "Einen Befehl ausführen", "command_status": "Laufenden Befehl verfolgen",
            "open_terminal": "Ein Terminal öffnen", "screenshot": "Bildschirmfoto aufnehmen",
            "sleep": "Ruhezustand", "restart": "Neu starten", "shutdown": "Herunterfahren", "logout": "Abmelden",
@@ -1193,6 +1203,8 @@ def describe(action, args):
     w = _words()
     args = args if isinstance(args, dict) else {}
     values = {k: str(v)[:80] for k, v in args.items() if not isinstance(v, (list, dict))}
+    if action == "cloud":                          # the whole sentence: a path cut short would hide what goes
+        values["what"] = str(args.get("what") or "")[:300]
     values["count"] = len(args.get("paths") or [])
     values["action"] = w.get(str(args.get("action")), str(args.get("action")))
     values["mode"] = w.get(str(args.get("mode")), str(args.get("mode")))

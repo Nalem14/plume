@@ -189,6 +189,13 @@ def dispatch_helper():
         import ornis_bots_cli
         raise SystemExit(ornis_bots_cli.main(
             [a for a in sys.argv[1:] if not a.startswith('--ornis-helper=')]))
+    if name == 'cloud-mcp':                  # the Orneos account's cloud for Code (stdio, when the bridge is down)
+        import ornis_cloud
+        raise SystemExit(ornis_cloud.main())
+    if name == 'cloud-cli':                  # the `plume` command (ornis_cloud_cli)
+        import ornis_cloud_cli
+        raise SystemExit(ornis_cloud_cli.main(
+            [a for a in sys.argv[1:] if not a.startswith('--ornis-helper=')]))
     if name not in ('consent', 'computer'):
         raise SystemExit(2)
     import runpy

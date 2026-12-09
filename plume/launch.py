@@ -55,6 +55,11 @@ def log_file():
 
 
 sys.path.insert(0, os.path.join(SHARE, "orneos"))
+# `plume deck boards`, `plume help`…: the Orneos cloud from a terminal (ornis_cloud_cli), not the window. The .deb
+# links /usr/bin/plume here; on Orneos OS /usr/bin/plume runs the same script.
+CLI_WORDS = {"help", "files", "notes", "tasks", "deck", "kanban", "calendar", "contacts", "tables", "cloud"}
+if len(sys.argv) > 1 and (sys.argv[1] in CLI_WORDS or sys.argv[1].split("_", 1)[0] in CLI_WORDS - {"help"}):
+    sys.argv.insert(1, "--ornis-helper=cloud-cli")
 from ornis_local import dispatch_helper
 dispatch_helper()
 certificates()

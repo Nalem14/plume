@@ -258,7 +258,7 @@ RUN --mount=type=bind,source=vendor,target=/vendor set -eu; \
         done; \
     done; \
     chmod 755 /usr/libexec/orneos-* /usr/bin/orneos-rpm /usr/bin/orneos-updates /usr/bin/orneos-mail /usr/bin/orneos-calendar /usr/bin/orneos-contacts /usr/bin/orneos-passwords \
-        /usr/bin/orneos-notes /usr/bin/orneos-tasks /usr/bin/orneos-photos /usr/bin/orneos-meet /usr/bin/ornis \
+        /usr/bin/orneos-notes /usr/bin/orneos-tasks /usr/bin/orneos-photos /usr/bin/orneos-meet /usr/bin/ornis /usr/bin/plume \
         /usr/share/orneos-ornis/ornis.py /usr/share/orneos-rpm/rpm.py /usr/share/orneos-updates/updates.py /usr/share/orneos-plume/plume.py \
         /usr/share/orneos-passwords/passwords.py /usr/share/orneos-notes/notes.py /usr/share/orneos-tasks/tasks.py \
         /usr/share/orneos-photos/photos.py /usr/share/orneos-meet/meet.py; \

@@ -58,6 +58,9 @@ def _dispatch(kind: str, msg: dict, key: str = "") -> dict | None:
     if kind == "bots":
         import ornis_bots_mcp  # noqa: PLC0415
         return ornis_bots_mcp.handle(msg, _contexts.get(key))
+    if kind == "cloud":                     # the Orneos account's cloud (ornis_cloud): runs here, beside the keychain
+        import ornis_cloud  # noqa: PLC0415
+        return ornis_cloud.handle(msg, _contexts.get(key))
     if kind in _extra:
         return _extra[kind](msg, _contexts.get(key))
     return {"jsonrpc": "2.0", "id": msg.get("id"),
@@ -95,9 +98,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _parts(self) -> tuple[str | None, str]:
         path = urlparse(self.path).path.rstrip("/")
-        # /mcp/cron, /mcp/cron/<context key>, /mcp/search or /mcp/bots[/<key>]
+        # /mcp/cron, /mcp/cron/<context key>, /mcp/search, /mcp/bots[/<key>] or /mcp/cloud[/<key>]
         parts = [p for p in path.split("/") if p]
-        if len(parts) in (2, 3) and parts[0] == "mcp" and (parts[1] in ("cron", "search", "bots") or parts[1] in _extra):
+        if len(parts) in (2, 3) and parts[0] == "mcp" and (parts[1] in ("cron", "search", "bots", "cloud") or parts[1] in _extra):
             return parts[1], (parts[2] if len(parts) == 3 else "")
         return None, ""
 
@@ -167,14 +170,14 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def ensure() -> dict | None:
-    """Start the bridge once. Returns {base, token, cron_url, search_url, bots_url} or None."""
+    """Start the bridge once. Returns {base, token, cron_url, search_url, bots_url, cloud_url} or None."""
     global _server, _token, _base
     with _lock:
         if _server is not None and _base and _token:
             return {
                 "base": _base, "token": _token,
                 "cron_url": f"{_base}/cron", "search_url": f"{_base}/search",
-                "bots_url": f"{_base}/bots",
+                "bots_url": f"{_base}/bots", "cloud_url": f"{_base}/cloud",
             }
         try:
             # Bind loopback only; port chosen by the OS
@@ -199,7 +202,7 @@ def ensure() -> dict | None:
         return {
             "base": _base, "token": _token,
             "cron_url": f"{_base}/cron", "search_url": f"{_base}/search",
-            "bots_url": f"{_base}/bots",
+            "bots_url": f"{_base}/bots", "cloud_url": f"{_base}/cloud",
         }
 
 
