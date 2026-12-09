@@ -213,6 +213,7 @@ class Library(QObject):
     homeChanged = Signal()            # upcoming meetings, reminders, calendars (the home of Meet)
     meetingReady = Signal(str)        # « Nouvelle réunion »: its conversation, to call at once
     settingsChanged = Signal()        # the bots of the open conversation (its settings window)
+    hooksChanged = Signal()           # the webhooks of the open conversation (names and pictures of their messages)
     sharedChanged = Signal()          # what was shared in the open conversation (the details' tab)
     filesChanged = Signal()           # everything shared, for the tab « Fichiers » of a group
     tagsChanged = Signal()            # the account's tags of conversations
@@ -236,6 +237,7 @@ class Library(QObject):
         self._room = {}
         self._participants = []
         self._bots = []                   # the Ornis bots of the open conversation (BotGateway)
+        self._hooks = {"canManage": False, "items": []}   # its webhooks (MeetWebhooks)
         self._adding = False
         self._people = []
         self._people_query = ""
@@ -734,6 +736,134 @@ class Library(QObject):
         """The face of one of the conversation's bots (its messages: « bots » / « bot-… »), or null."""
         return next((b["face"] for b in self._bots if b["actorId"] and b["actorId"] == actor_id), None)
 
+    # ---- webhooks (MeetWebhooks): a secret address that writes here under its name ---------------------------------
+    def _set_hooks(self, hooks):
+        if hooks is not None:
+            self._hooks = hooks
+            self.hooksChanged.emit()
+
+    @js_property(notify=hooksChanged)
+    def webhooks(self):
+        """{canManage, items}: the moderators of a group see the addresses; everyone sees names and pictures."""
+        return self._hooks
+
+    @Slot(str, result="QVariant")
+    def webhookOf(self, actor_id):
+        """The webhook that wrote a message (« bots » / « bot-… »): {name, avatar}, or null."""
+        return next(({"name": h["name"], "avatar": h["avatar"]} for h in self._hooks["items"]
+                     if h["actorId"] and h["actorId"] == actor_id), None)
+
+    def _hook_edit(self, hook_id, change):
+        self._hooks = dict(self._hooks, items=[change(dict(h)) if h["id"] == hook_id else h for h in self._hooks["items"]])
+        self.hooksChanged.emit()
+
+    def _hook_call(self, call, before, then_ok=None, failed="hook_failed"):
+        """A change of a webhook: shown at once, put back with a word if the cloud says no."""
+        token, talk = self._current, self._talk
+        if not token or talk is None:
+            return
+
+        def then(result):
+            status, data = result if isinstance(result, tuple) else (0, None)
+            if token != self._current:
+                return
+            if status in (200, 201):
+                if then_ok and isinstance(data, dict):
+                    then_ok(data)
+                return
+            self._hooks = before if before is not None else self._hooks
+            self.hooksChanged.emit()
+            error = data.get("error") if isinstance(data, dict) else ""
+            self.done.emit("hook", False, self._t["offline_action"] if status == 0 else
+                           self._t["hook_limit"] if error == "limit" else self._t["hook_image"] if error == "image" else
+                           self._t[failed])
+        self._bg(lambda: call(talk, token), then)
+
+    def _hook_saved(self, data, temp_id=None):
+        row = _hook_row(data)
+        if row is None:
+            return
+        key = temp_id if temp_id is not None else row["id"]
+        items = [row if h["id"] == key else h for h in self._hooks["items"]]
+        if not any(h["id"] == row["id"] for h in items):
+            items.append(row)
+        self._hooks = dict(self._hooks, items=items)
+        self.hooksChanged.emit()
+
+    @Slot(str)
+    def createWebhook(self, name):
+        name = " ".join(name.split())[:60]
+        if not name:
+            return
+        before = self._hooks
+        temp = -int(time.time() * 1000) % 1000000000 - 1
+        self._hooks = dict(self._hooks, items=self._hooks["items"] + [
+            {"id": temp, "name": name, "actorId": "", "avatar": "", "url": "", "createdByName": self.app.profile.get("name", ""),
+             "createdAt": int(time.time()), "usedAt": 0, "uses": 0, "pending": True}])
+        self.hooksChanged.emit()
+        self._hook_call(lambda t, k: t.create_webhook(k, name), before, lambda d: self._hook_saved(d, temp))
+
+    @Slot(int, str)
+    def renameWebhook(self, hook_id, name):
+        name = " ".join(name.split())[:60]
+        if not name or hook_id <= 0:
+            return
+        before = self._hooks
+        self._hook_edit(hook_id, lambda h: dict(h, name=name))
+        self._hook_call(lambda t, k: t.rename_webhook(k, hook_id, name), before, self._hook_saved)
+
+    @Slot(int)
+    def regenerateWebhook(self, hook_id):
+        if hook_id <= 0:
+            return
+        before = self._hooks
+        self._hook_edit(hook_id, lambda h: dict(h, url=""))
+        self._hook_call(lambda t, k: t.regenerate_webhook(k, hook_id), before,
+                        lambda d: (self._hook_saved(d), self.done.emit("hook", True, self._t["hook_regenerated"])))
+
+    @Slot(int)
+    def deleteWebhook(self, hook_id):
+        if hook_id <= 0:
+            return
+        before = self._hooks
+        self._hooks = dict(self._hooks, items=[h for h in self._hooks["items"] if h["id"] != hook_id])
+        self.hooksChanged.emit()
+        self._hook_call(lambda t, k: t.delete_webhook(k, hook_id), before)
+
+    @Slot(int, str)
+    def setWebhookAvatar(self, hook_id, url):
+        """Any picture Qt reads: its centre in a square of 256 px, in PNG (the cloud takes 1 MB at most)."""
+        local = QUrl(url).toLocalFile() if url.startswith("file:") else url
+        talk, token = self._talk, self._current
+        if not local or talk is None or not token or hook_id <= 0:
+            return
+        before = self._hooks
+
+        def call(t, k):
+            from PySide6.QtGui import QImage  # noqa: PLC0415
+            image = QImage(local)
+            if image.isNull():
+                return (400, {"error": "image"})
+            side = min(image.width(), image.height())
+            image = image.copy((image.width() - side) // 2, (image.height() - side) // 2, side, side)
+            if side > 256:
+                image = image.scaled(256, 256, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            out = system.DATA / f"meet-hook-{uuid.uuid4().hex[:8]}.png"
+            image.save(str(out), "PNG")
+            try:
+                return t.set_webhook_avatar(k, hook_id, str(out))
+            finally:
+                out.unlink(missing_ok=True)
+        self._hook_call(call, before, self._hook_saved)
+
+    @Slot(int)
+    def removeWebhookAvatar(self, hook_id):
+        if hook_id <= 0:
+            return
+        before = self._hooks
+        self._hook_edit(hook_id, lambda h: dict(h, avatar=""))
+        self._hook_call(lambda t, k: t.remove_webhook_avatar(k, hook_id), before, self._hook_saved)
+
     @js_property(notify=peopleChanged)
     def people(self):
         return self._people
@@ -938,6 +1068,8 @@ class Library(QObject):
         self._set_detached(False)
         self._participants = []
         self._bots = []
+        self._hooks = {"canManage": False, "items": []}
+        self.hooksChanged.emit()
         self._settings = {"bots": [], "loaded": False}
         self._shared = {"loaded": False, "kinds": []}
         self._files = {"token": "", "loaded": False, "items": [], "more": {}}
@@ -957,14 +1089,15 @@ class Library(QObject):
             status, room = talk.room(token)
             status_m, messages = talk.messages(token, 0, future=False, limit=100)
             status_p, participants = talk.participants(token)
-            return status, room, status_m, messages, status_p, participants, _bots_of(talk, token)
+            return status, room, status_m, messages, status_p, participants, _bots_of(talk, token), _hooks_of(talk, token)
 
         def then(result):
             if isinstance(result, Exception) or gen != self._gen:
                 return
-            status, room, status_m, messages, status_p, participants, bots = result
+            status, room, status_m, messages, status_p, participants, bots, hooks = result
             if bots is not None:
                 self._bots = bots
+            self._set_hooks(hooks)
             if status == 404:
                 self.done.emit("open", False, self._t["room_gone"])
                 self._close_room()
@@ -1075,6 +1208,8 @@ class Library(QObject):
         self._room = {}
         self._participants = []
         self._bots = []
+        self._hooks = {"canManage": False, "items": []}
+        self.hooksChanged.emit()
         self.model.reset([])
         self.roomChanged.emit()
 
@@ -1179,16 +1314,17 @@ class Library(QObject):
         def then(result):
             if isinstance(result, Exception) or token != self._current:
                 return
-            (status, room), (status_p, participants), bots = result
+            (status, room), (status_p, participants), bots, hooks = result
             if bots is not None:
                 self._bots = bots
+            self._set_hooks(hooks)
             if status == 200 and isinstance(room, dict):
                 self._room = room
             if status_p == 200 and isinstance(participants, list):
                 self._participants = participants
             self.roomChanged.emit()
             self._load_extras(token)
-        self._bg(lambda: (talk.room(token), talk.participants(token), _bots_of(talk, token)), then)
+        self._bg(lambda: (talk.room(token), talk.participants(token), _bots_of(talk, token), _hooks_of(talk, token)), then)
 
     def _merge(self, token, messages):
         """New messages and updates of older ones, into the store and the model."""
@@ -3311,6 +3447,28 @@ def _bots_of(talk, token):
         out.append({"name": str(b["name"]).strip(), "actorId": str(b.get("actorId") or ""), "face": face,
                     "online": bool(b.get("online")), "mayWake": bool(b.get("mayWake"))})
     return out
+
+
+def _hook_row(h):
+    """One webhook as Meet shows it; its picture through image://meet/hook/<id>/<version> (fetched with the account)."""
+    if not isinstance(h, dict) or not str(h.get("name") or "").strip():
+        return None
+    hook_id = int(h.get("id") or 0)
+    version = re.search(r"[?&]v=(\d+)", str(h.get("avatar") or ""))
+    return {"id": hook_id, "name": str(h["name"]).strip(), "actorId": str(h.get("actorId") or ""),
+            "avatar": f"image://meet/hook/{hook_id}/{version.group(1)}" if version else "",
+            "url": str(h.get("url") or ""), "createdByName": str(h.get("createdByName") or h.get("createdBy") or ""),
+            "createdAt": int(h.get("createdAt") or 0), "usedAt": int(h.get("usedAt") or 0), "uses": int(h.get("uses") or 0),
+            "pending": False}
+
+
+def _hooks_of(talk, token):
+    """The conversation's webhooks, or None when the cloud could not say (kept as they were). An older cloud: none."""
+    status, data = talk.room_webhooks(token)
+    if status != 200 or not isinstance(data, dict):
+        return {"canManage": False, "items": []} if status in (403, 404) else None
+    return {"canManage": bool(data.get("canManage")),
+            "items": [r for r in (_hook_row(h) for h in data.get("webhooks") or []) if r is not None]}
 
 
 def _thread_line(message, me):

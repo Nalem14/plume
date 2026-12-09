@@ -1,8 +1,8 @@
 // The settings of the open conversation, in short pages (a column of pages on the left, like Slack's): what
 // it is (picture, name, description, link), what it does for me (notifications, important, sensitive, tags,
 // favourite, archive), then the moderators' pages: who may come in (accounts, guests by link, password, e-mail
-// invitations, lobby), what the participants may do, the messages (ephemeral, history), the bots, and at the
-// end leave or delete. A page only shows what this cloud and this role can change; only the open page is built.
+// invitations, lobby), what the participants may do, the messages (ephemeral, history), the bots, the
+// integrations (webhooks: a secret address that writes here under its name), and at the end leave or delete. A page only shows what this cloud and this role can change; only the open page is built.
 import QtCore as Std               // StandardPaths only: its Settings would hide ours
 import QtQuick
 import QtQuick.Controls
@@ -29,6 +29,7 @@ Popup {
         { id: "permissions", icon: "shield", text: app.t.rs_permissions, shown: mod && group && !!can.permissions },
         { id: "messages", icon: "chat", text: app.t.rs_messages, shown: mod },
         { id: "bots", icon: "sparkle", text: app.t.rs_bots, shown: mod && group && (meet.roomSettings.bots || []).length > 0 },
+        { id: "integrations", icon: "bolt", text: app.t.rs_integrations, shown: group && !!meet.webhooks.canManage },
         { id: "danger", icon: "warning", text: app.t.rs_danger, shown: room.canLeave !== false || room.canDelete === true || showPreserve }
     ].filter(p => p.shown)
 
@@ -301,7 +302,7 @@ Popup {
                     x: 28; y: 12
                     width: scroller.availableWidth - 56
                     sourceComponent: ({ general: generalPage, me: mePage, access: accessPage, permissions: permissionsPage,
-                                        messages: messagesPage, bots: botsPage, danger: dangerPage })[dialog.page] || generalPage
+                                        messages: messagesPage, bots: botsPage, integrations: integrationsPage, danger: dangerPage })[dialog.page] || generalPage
                     onLoaded: scroller.ScrollBar.vertical.position = 0
                 }
             }
@@ -777,6 +778,127 @@ Popup {
         }
     }
 
+    // ---- Intégrations: the webhooks of the conversation (MeetWebhooks of the cloud), for its moderators --------
+    Component {
+        id: integrationsPage
+        ColumnLayout {
+            id: hooks
+            spacing: 22
+            readonly property var items: meet.webhooks.items || []
+            readonly property var sample: items.find(h => h.url !== "") || null
+            Group {
+                title: app.t.hook_title
+                lead: app.t.hook_lead
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.margins: 8
+                    spacing: 8
+                    OTextField {
+                        id: newHook
+                        Layout.fillWidth: true
+                        maximumLength: 60
+                        placeholderText: app.t.hook_name_placeholder
+                        Accessible.name: app.t.hook_name_placeholder
+                        onAccepted: if (createHook.enabled) createHook.clicked()
+                    }
+                    OButton {
+                        id: createHook
+                        kind: "primary"; iconName: "plus"; text: app.t.hook_create
+                        enabled: newHook.text.trim() !== "" && hooks.items.length < 10
+                        onClicked: { meet.createWebhook(newHook.text); newHook.text = "" }
+                    }
+                }
+                Text {
+                    visible: hooks.items.length === 0
+                    Layout.fillWidth: true; Layout.leftMargin: 8; Layout.bottomMargin: 6
+                    textFormat: Text.PlainText; text: app.t.hook_none
+                    font.pixelSize: 13; color: dialog.c.muted; wrapMode: Text.Wrap
+                }
+                Repeater {
+                    model: hooks.items
+                    ColumnLayout {
+                        id: hookRow
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        spacing: 0
+                        Line { visible: hookRow.index > 0 }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 8; Layout.bottomMargin: 8
+                            spacing: 12
+                            RoomAvatar {
+                                Layout.leftMargin: 8
+                                size: 36
+                                source: hookRow.modelData.avatar || ""
+                                name: hookRow.modelData.name
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: hookRow.modelData.name
+                                       font.pixelSize: 14; font.weight: Font.DemiBold; color: dialog.c.text; elide: Text.ElideRight }
+                                Text {
+                                    textFormat: Text.PlainText; Layout.fillWidth: true
+                                    text: hookRow.modelData.pending ? app.t.hook_creating
+                                        : [hookRow.modelData.createdByName ? app.t.hook_by.replace("%1", hookRow.modelData.createdByName) : "",
+                                           hookRow.modelData.usedAt ? app.t.hook_last.replace("%1", app.ago(hookRow.modelData.usedAt)) : app.t.hook_never]
+                                          .filter(x => x).join(" · ")
+                                    font.pixelSize: 12; color: dialog.c.muted; elide: Text.ElideRight
+                                }
+                            }
+                            OButton {
+                                iconName: "copy"; text: app.t.hook_copy
+                                enabled: hookRow.modelData.url !== ""
+                                onClicked: { app.copy(hookRow.modelData.url); app.toast(app.t.hook_copied) }
+                            }
+                            OButton {
+                                Layout.rightMargin: 4
+                                kind: "quiet"; iconName: "more"; tip: app.t.more
+                                enabled: !hookRow.modelData.pending
+                                onClicked: hookMenu.openFor(hookRow.modelData, this)
+                            }
+                        }
+                    }
+                }
+            }
+            Group {
+                id: tryGroup
+                visible: hooks.sample !== null
+                title: app.t.hook_try_title
+                lead: app.t.hook_try_lead.replace("%1", hooks.sample ? hooks.sample.name : "")
+                readonly property string command: hooks.sample
+                    ? "curl -H \"Content-Type: application/json\" -d '{\"content\": \"" + app.t.hook_try_word + "\"}' " + hooks.sample.url : ""
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.margins: 8
+                    implicitHeight: commandText.implicitHeight + 20
+                    radius: 8
+                    color: dialog.c.field
+                    TextEdit {
+                        id: commandText
+                        anchors.fill: parent; anchors.margins: 10
+                        readOnly: true; selectByMouse: true
+                        textFormat: TextEdit.PlainText
+                        text: tryGroup.command
+                        wrapMode: TextEdit.WrapAnywhere
+                        font.family: "JetBrains Mono"; font.pixelSize: 12
+                        color: dialog.c.text
+                        selectionColor: dialog.c.tint; selectedTextColor: dialog.c.tintText
+                    }
+                }
+                RowLayout {
+                    Layout.leftMargin: 8; Layout.bottomMargin: 6
+                    spacing: 8
+                    OButton { iconName: "copy"; text: app.t.hook_copy_command
+                              onClicked: { app.copy(commandText.text); app.toast(app.t.hook_copied) } }
+                    OButton { kind: "quiet"; iconName: "book"; text: app.t.hook_docs
+                              onClicked: Qt.openUrlExternally(app.t.hook_docs_url) }
+                }
+            }
+        }
+    }
+
     // ---- Quitter, supprimer -------------------------------------------------------------------------------
     Component {
         id: dangerPage
@@ -857,6 +979,42 @@ Popup {
                     onTriggered: choice.ask(app.t.rs_tag_delete, app.t.rs_tag_delete_lead.replace("%1", tagMenu.tag.name), [
                         { id: "cancel", text: app.t.cancel }, { id: "delete", text: app.t.rs_tag_delete, kind: "danger" }],
                         id => { if (id === "delete") meet.deleteTag(tagMenu.tag.id) }) }
+    }
+    MeetMenu {
+        id: hookMenu
+        property var hook: ({})
+        function openFor(h, item) { hook = h; popupAt(item, true) }
+        OMenuItem { text: app.t.hook_rename; iconName: "edit"; onTriggered: hookRename.ask(hookMenu.hook) }
+        OMenuItem { text: app.t.hook_picture; iconName: "image"; onTriggered: hookPicture.open() }
+        OMenuItem { visible: !!hookMenu.hook.avatar; height: visible ? implicitHeight : 0
+                    text: app.t.hook_picture_remove; iconName: "close"; onTriggered: meet.removeWebhookAvatar(hookMenu.hook.id) }
+        OMenuItem { text: app.t.hook_regenerate; iconName: "refresh"
+                    onTriggered: choice.ask(app.t.hook_regenerate, app.t.hook_regenerate_lead, [
+                        { id: "cancel", text: app.t.cancel }, { id: "new", text: app.t.hook_regenerate, kind: "primary" }],
+                        id => { if (id === "new") meet.regenerateWebhook(hookMenu.hook.id) }) }
+        OMenuItem { text: app.t.hook_delete; iconName: "trash"; danger: true
+                    onTriggered: choice.ask(app.t.hook_delete, app.t.hook_delete_lead.replace("%1", hookMenu.hook.name), [
+                        { id: "cancel", text: app.t.cancel }, { id: "delete", text: app.t.hook_delete, kind: "danger" }],
+                        id => { if (id === "delete") meet.deleteWebhook(hookMenu.hook.id) }) }
+    }
+    FileDialog {
+        id: hookPicture
+        currentFolder: Std.StandardPaths.writableLocation(Std.StandardPaths.PicturesLocation)
+        title: app.t.hook_picture
+        nameFilters: [app.t.rs_images + " (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.heic *.avif)"]
+        onAccepted: meet.setWebhookAvatar(hookMenu.hook.id, String(selectedFile))
+    }
+    ODialog {
+        id: hookRename
+        property var hook: ({})
+        function ask(h) { hook = h; hookName.text = h.name; open(); hookName.forceActiveFocus(); hookName.selectAll() }
+        title: app.t.hook_rename
+        OTextField { id: hookName; Layout.fillWidth: true; maximumLength: 60; onAccepted: if (hookRenameOk.enabled) hookRenameOk.clicked() }
+        footer: [
+            OButton { text: app.t.cancel; onClicked: hookRename.close() },
+            OButton { id: hookRenameOk; kind: "primary"; text: app.t.save; enabled: hookName.text.trim() !== ""
+                      onClicked: { meet.renameWebhook(hookRename.hook.id, hookName.text); hookRename.close() } }
+        ]
     }
     ODialog {
         id: tagRename

@@ -4,6 +4,7 @@
   image://meet/room/<token>/<version>     a conversation's picture (kept until its version changes)
   image://meet/preview/<file id>          a shared file's preview (kept)
   image://meet/ref/<address, quoted>      the picture of a link's preview (the cloud's references, kept)
+  image://meet/hook/<id>/<version>        a webhook's picture (app orneos, kept until its version changes)
   …/dark                                  a picture for a dark background (the cloud draws both)
 
 Fetched on a small pool of threads; the cache is CACHE/meet (trimmed past 150 MB, oldest first). Photos and
@@ -169,6 +170,8 @@ class Provider(QQuickAsyncImageProvider):
             status, raw = talk.user_avatar(urllib.parse.unquote(parts[1]), 256, dark)
         elif kind == "room" and len(parts) >= 2:
             status, raw = talk.avatar(parts[1], dark)
+        elif kind == "hook" and len(parts) >= 3 and parts[1].isdigit() and parts[2].isdigit():
+            status, raw = talk.webhook_avatar(int(parts[1]), int(parts[2]))
         elif kind == "ref" and len(parts) >= 2:
             url = urllib.parse.unquote(parts[1])
             if not url.startswith(talk.server + "/"):       # the account's password goes to our cloud only

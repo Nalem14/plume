@@ -23,6 +23,8 @@ Item {
     // a group or a public conversation: the lines of a workspace, not bubbles
     readonly property bool channel: meet.room.type === 2 || meet.room.type === 3
     readonly property bool onRight: mine && !channel          // our bubble, on the right in Klein
+    // a webhook of the conversation wrote it (MeetWebhooks): its name without Talk's « (Bot) », its picture, a badge
+    readonly property var hook: m.actorType === "bots" && (meet.webhooks.items || []).length >= 0 ? meet.webhookOf(m.actorId || "") : null
     // the message's colours (richtext.THEMED): links and mention chips, read on our Klein bubble as on a row
     readonly property var ink: onRight
         ? { acc: "#FFFFFF", quo: "#D6DEF5", chf: "#FFFFFF", chb: String(Qt.tint(c.action, Qt.rgba(1, 1, 1, 0.24))),
@@ -157,8 +159,8 @@ Item {
                 RoomAvatar {
                     visible: !row.m.grouped && !parent.botFace
                     size: parent.implicitWidth
-                    source: row.m.avatar
-                    name: row.m.name
+                    source: row.hook ? row.hook.avatar : row.m.avatar
+                    name: row.hook ? row.hook.name : row.m.name
                 }
                 BotFace {
                     visible: !row.m.grouped && !!parent.botFace
@@ -187,13 +189,23 @@ Item {
                     visible: !row.onRight && !row.m.grouped
                     spacing: 8
                     Text {
+                        id: authorName
                         textFormat: Text.PlainText         // a guest names himself
-                        text: row.m.name
+                        text: row.hook ? row.hook.name : row.m.name
                         font.pixelSize: row.channel ? 15 : 13; font.weight: row.channel ? Font.Bold : Font.DemiBold
                         color: row.c.text
                     }
+                    Rectangle {
+                        visible: !!row.hook
+                        anchors.verticalCenter: authorName.verticalCenter
+                        implicitWidth: hookBadge.implicitWidth + 10; implicitHeight: hookBadge.implicitHeight + 2
+                        radius: 4
+                        color: row.c.tint
+                        Text { id: hookBadge; anchors.centerIn: parent; textFormat: Text.PlainText; text: app.t.hook_badge
+                               font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 0.3; color: row.c.tintText }
+                    }
                     Text {
-                        anchors.baseline: parent.children[0].baseline
+                        anchors.baseline: authorName.baseline
                         textFormat: Text.PlainText
                         text: app.clock(row.m.time)
                         font.pixelSize: row.channel ? 12 : 11; font.weight: Font.Normal

@@ -228,8 +228,8 @@ class Talk:
     def delete_avatar(self, token):
         return self._req("DELETE", f"{BASE}/v1/room/{token}/avatar")
 
-    def _upload(self, path, local, fields=None):
-        """A multipart POST of one file (field `file`): a picture, a CSV."""
+    def _upload(self, path, local, fields=None, field="file"):
+        """A multipart POST of one file (field `file` unless told): a picture, a CSV."""
         boundary = "orneos" + os.urandom(12).hex()
         name = os.path.basename(local)
         with open(local, "rb") as f:
@@ -239,7 +239,7 @@ class Talk:
         parts = []
         for key, value in (fields or {}).items():
             parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
-        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{name}"\r\n'
                      f'Content-Type: {mime}\r\n\r\n'.encode() + content + b"\r\n")
         parts.append(f"--{boundary}--\r\n".encode())
         status, raw = self._call(self.server + path, "POST", b"".join(parts),
@@ -301,6 +301,37 @@ class Talk:
         """The Ornis bots of a conversation (app orneos, BotGateway): Talk lists them neither among the participants
         nor in « @ ». An older cloud answers 404: none."""
         return self._req("GET", f"/ocs/v2.php/apps/orneos/api/v1/ornis/gateways/room/{urllib.parse.quote(token)}")
+
+    # ---- webhooks (app orneos, MeetWebhooks) ---------------------------------------------------------------------
+    def _hooks(self, token, rest=""):
+        return f"/ocs/v2.php/apps/orneos/api/v1/meet/{urllib.parse.quote(token)}/webhooks{rest}"
+
+    def room_webhooks(self, token):
+        """The webhooks of a conversation: {canManage, webhooks: [{id, name, actorId, avatar, url…}]}; the address
+        and the counters for its moderators only. An older cloud answers 404: none."""
+        return self._req("GET", self._hooks(token))
+
+    def create_webhook(self, token, name):
+        return self._req("POST", self._hooks(token), {"name": name})
+
+    def rename_webhook(self, token, hook_id, name):
+        return self._req("PUT", self._hooks(token, f"/{int(hook_id)}"), {"name": name})
+
+    def regenerate_webhook(self, token, hook_id):
+        return self._req("POST", self._hooks(token, f"/{int(hook_id)}/secret"))
+
+    def delete_webhook(self, token, hook_id):
+        return self._req("DELETE", self._hooks(token, f"/{int(hook_id)}"))
+
+    def set_webhook_avatar(self, token, hook_id, local):
+        return self._upload(self._hooks(token, f"/{int(hook_id)}/avatar"), local, field="image")
+
+    def remove_webhook_avatar(self, token, hook_id):
+        return self._req("DELETE", self._hooks(token, f"/{int(hook_id)}/avatar"))
+
+    def webhook_avatar(self, hook_id, version):
+        return self._call(f"{self.server}/index.php/apps/orneos/meet/webhooks/{int(hook_id)}/avatar?v={int(version)}",
+                          headers={"Accept": "image/*"})
 
     def add_participant(self, token, new, source="users"):
         """source: users | groups | circles (teams) | emails | federated_users"""
