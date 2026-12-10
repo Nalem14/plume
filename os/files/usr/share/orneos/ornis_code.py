@@ -77,8 +77,45 @@ def binary() -> Path | None:
     return exe if exe.is_file() and (_runtime_dir() / ".ok").is_file() else None
 
 
+_INSTALL = threading.Lock()   # one download at a time (a bot and the conversation started together, 10/12)
+
+
+def _sources(name: str) -> tuple[str, ...]:
+    """Where the archive is fetched: orneos.eu, then Mistral's own release (the same bytes: the sha256 decides)."""
+    return (BASE + name, f"https://github.com/mistralai/mistral-vibe/releases/download/v{VERSION}/{name}")
+
+
+def _fetch(url: str, part: Path, sha, on_progress) -> None:
+    """Download url into part, going on from what part already holds (Range), feeding sha with every byte."""
+    have = part.stat().st_size if part.is_file() else 0
+    headers = {"User-Agent": "Plume (Ornis Code)"}
+    if have:
+        headers["Range"] = f"bytes={have}-"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as response:
+        if have and response.status != 206:      # the server sends it all again: start over
+            have = 0
+        total = int(response.headers.get("Content-Length") or 0) + have
+        if have:
+            with open(part, "rb") as kept:
+                while chunk := kept.read(1 << 20):
+                    sha.update(chunk)
+        with open(part, "ab" if have else "wb") as out:
+            done = have
+            while chunk := response.read(1 << 20):
+                out.write(chunk)
+                sha.update(chunk)
+                done += len(chunk)
+                if on_progress:
+                    on_progress(done, total)
+
+
 def install(on_progress=None) -> Path:
     """Fetch, check and unpack the agent (about 70 to 120 MB, once). on_progress(done, total) in bytes."""
+    with _INSTALL:
+        return _install(on_progress)
+
+
+def _install(on_progress=None) -> Path:
     key = target()
     if key is None:
         raise Unavailable("system")
@@ -87,24 +124,45 @@ def install(on_progress=None) -> Path:
     name, digest = RUNTIME[key]
     ROOT.mkdir(parents=True, exist_ok=True)
     part = ROOT / (name + ".part")
+    try:                                         # what an earlier run left: never resumed (it may be anything)
+        part.unlink(missing_ok=True)
+    except OSError as error:                     # held by another program (an antivirus): its own name then
+        print("Ornis Code: cannot remove", part, error, flush=True)
+        part = ROOT / f"{name}.{os.getpid()}.part"
     import hashlib
-    sha = hashlib.sha256()
-    try:
-        with urllib.request.urlopen(BASE + name, timeout=60) as response, open(part, "wb") as out:
-            total = int(response.headers.get("Content-Length") or 0)
-            done = 0
-            while chunk := response.read(1 << 20):
-                out.write(chunk)
-                sha.update(chunk)
-                done += len(chunk)
-                if on_progress:
-                    on_progress(done, total)
-    except OSError as error:
-        part.unlink(missing_ok=True)
-        raise Unavailable("download") from error
-    if sha.hexdigest() != digest:
-        part.unlink(missing_ok=True)
-        raise Unavailable("integrity")
+    # The real cause goes to the app's log: « n'a pas pu être téléchargé » alone told nothing (Florian, 10/12:
+    # Windows, the request never reached orneos.eu). Each source is tried three times, resuming the cut download.
+    problem, sha = "download", None
+    for url in _sources(name):
+        for attempt in range(3):
+            sha = hashlib.sha256()
+            try:
+                _fetch(url, part, sha, on_progress)
+            except OSError as error:
+                print(f"Ornis Code: download {url} (attempt {attempt + 1}): {type(error).__name__}: {error}",
+                      flush=True)
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+                continue
+            if sha.hexdigest() == digest:
+                break
+            print(f"Ornis Code: {url} gave another file (sha256 {sha.hexdigest()})", flush=True)
+            problem = "integrity"
+            try:
+                part.unlink(missing_ok=True)
+            except OSError:
+                pass
+            break                                # this source is wrong: the next one
+        else:
+            try:                                 # three failures: the next source starts from nothing
+                part.unlink(missing_ok=True)
+            except OSError as error:
+                print("Ornis Code: cannot remove", part, error, flush=True)
+            continue
+        if sha.hexdigest() == digest:
+            break
+    else:
+        raise Unavailable(problem)
     work = ROOT / f".unpack-{os.getpid()}"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
