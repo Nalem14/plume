@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -115,7 +116,7 @@ def _clean_workspace(raw: str) -> str:
 def settings() -> dict:
     """{mode, until (0: no end), rules: [{kind, value, label, at}], workspace, workspace_auto, sandbox}."""
     try:
-        data = json.loads(CONFIG.read_text(encoding="utf-8"))
+        data = json.loads(_read(CONFIG))
     except (OSError, ValueError):
         data = {}
     if not isinstance(data, dict):
@@ -144,7 +145,7 @@ def _save(data: dict) -> None:
                    "workspace": _clean_workspace(data.get("workspace") or ""),
                    "workspace_auto": data.get("workspace_auto", True) is not False,
                    "sandbox": data.get("sandbox", True) is not False}
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1))
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, CONFIG)
     except OSError:
         pass
@@ -228,16 +229,27 @@ def rule_allows(request: dict, rules: list[dict]) -> bool:
     return False
 
 
+def _read(path: Path) -> str:
+    """UTF-8 text. Before Plume 1.28.2 these files were written in Windows' own encoding (cp1252): the « » of a
+    summary made the journal unreadable, every request then failed before asking, and the bot asked again forever
+    (Florian, 10/12). Such a file is still read, and written back in UTF-8."""
+    data = path.read_bytes()
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
 # ---- journal ----------------------------------------------------------------------------------------------------
 def log(entry: dict) -> str:
     """Adds a line to the journal; returns its id (to complete it with its outcome, `finish`)."""
     entry = {"id": f"{time.time():.6f}", "at": int(time.time()), **entry}
     try:
         STATE.mkdir(parents=True, exist_ok=True)
-        lines = JOURNAL.read_text(encoding="utf-8").splitlines() if JOURNAL.exists() else []
+        lines = _read(JOURNAL).splitlines() if JOURNAL.exists() else []
         lines = lines[-(JOURNAL_KEEP - 1):] + [json.dumps(entry, ensure_ascii=False)]
         tmp = JOURNAL.with_suffix(".tmp")
-        tmp.write_text("\n".join(lines) + "\n")
+        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
         os.replace(tmp, JOURNAL)
     except OSError:
         pass
@@ -246,7 +258,7 @@ def log(entry: dict) -> str:
 
 def finish(entry_id: str, **fields) -> None:
     try:
-        lines = JOURNAL.read_text(encoding="utf-8").splitlines()
+        lines = _read(JOURNAL).splitlines()
     except OSError:
         return
     out = []
@@ -260,7 +272,7 @@ def finish(entry_id: str, **fields) -> None:
         out.append(json.dumps(row, ensure_ascii=False))
     try:
         tmp = JOURNAL.with_suffix(".tmp")
-        tmp.write_text("\n".join(out) + "\n")
+        tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
         os.replace(tmp, JOURNAL)
     except OSError:
         pass
@@ -268,7 +280,7 @@ def finish(entry_id: str, **fields) -> None:
 
 def journal(limit: int = 100) -> list[dict]:
     try:
-        lines = JOURNAL.read_text(encoding="utf-8").splitlines()
+        lines = _read(JOURNAL).splitlines()
     except OSError:
         return []
     out = []
@@ -325,6 +337,7 @@ def ask(request: dict, words: dict, asker=None) -> dict:
             return answer
     if _graphical() or system.WINDOWS or system.MACOS or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         payload = dict(request, mode=settings()["mode"], seconds=ASK_SECONDS)
+        failed = ""
         try:
             from ornis_local import helper
             out = subprocess.run([DIALOG] if DIALOG != "/usr/libexec/orneos-ornis-consent" else helper("consent"), input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True,
@@ -332,10 +345,15 @@ def ask(request: dict, words: dict, asker=None) -> dict:
             answer = json.loads(out.stdout.strip().splitlines()[-1]) if out.stdout.strip() else {}
             if isinstance(answer, dict) and answer.get("answer") in ("allow", "always", "deny"):
                 return answer
-        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-            pass
+            failed = f"exit {out.returncode}: {(out.stderr or '').strip()[-400:]}"
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError) as error:
+            failed = f"{type(error).__name__}: {error}"
+        # Never a silent « no »: the agent heard « the user refused », asked again, and looped (Florian's bot, 10/12)
+        print(f"Ornis: the permission window did not open ({failed})", file=sys.stderr, flush=True)
+        if not shutil.which("notify-send"):
+            return {"answer": "deny", "failed": True}
     if not shutil.which("notify-send"):
-        return {"answer": "deny"}
+        return {"answer": "deny", "failed": True}
     cmd = ["notify-send", "-a", "Ornis", "-i", "eu.orneos.ornis", "-u", "critical", "--wait", "-t", str(ASK_SECONDS * 1000),
            f"--action=allow={words['allow']}"]
     if request.get("can_always"):

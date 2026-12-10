@@ -1186,6 +1186,9 @@ WORDS = {
            "ran": "Ornis hat auf dem Computer gehandelt", "blocked": "Ornis führt das nie aus"},
 }
 DENIED = "The user refused this action on the computer. Do not retry it unless they ask."
+NO_WINDOW = ("The window that asks the user could not open on this computer: nothing was done, and asking again will not "
+             "help. Tell them in one sentence to do it themselves in the app (for a card or a column: the Kanban), "
+             "and that the window's failure is written in Plume's log.")
 TIMEOUT = "The user did not answer on the computer within 90 seconds: nothing was done. Ask them whether to try again."
 BLOCKED = ("Refused on the computer, in every mode: this command could destroy the system or the user's files. "
            "Do not try another way; if the user really wants it, they can type it themselves in a terminal.")
@@ -1405,6 +1408,9 @@ def run(action, args, on_state=None, asker=None):
             on_state("asking", req)
         answer = ornis_consent.ask(req, _words(), asker)
         if answer.get("answer") not in ("allow", "always"):
+            if answer.get("failed"):
+                ornis_consent.log(dict(entry, decision="no window", outcome="refused"))
+                return {"refused": NO_WINDOW}
             ornis_consent.log(dict(entry, decision="timeout" if answer.get("timeout") else "denied", outcome="refused"))
             return {"refused": TIMEOUT if answer.get("timeout") else DENIED}
         edited = str(answer.get("command") or "").strip()

@@ -2348,7 +2348,12 @@ def window_confirm(what: str, action) -> dict:
     done = {}
 
     def ask():
-        done["result"] = ornis_desktop.run("cloud", {"what": what, "_run": action})
+        try:
+            done["result"] = ornis_desktop.run("cloud", {"what": what, "_run": action})
+        except Exception as error:  # noqa: BLE001 - an empty result made the bot ask again forever (10/12)
+            print(f"Ornis: the cloud request failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+            done["result"] = {"error": f"The request failed on this computer ({type(error).__name__}): it may or may "
+                                       "not have been done. Check (deck_board, notes_get…) before asking again."}
 
     worker = threading.Thread(target=ask, name="ornis-cloud-ask", daemon=True)
     worker.start()
@@ -2356,7 +2361,9 @@ def window_confirm(what: str, action) -> dict:
     if worker.is_alive():
         return {"asked": True, "note": "The user has not answered yet: the question stays open in its window, and it "
                                        "is done as soon as they allow it. Say so in one sentence."}
-    result = done.get("result") or {}
+    result = done.get("result")
+    if not result:
+        raise CloudError("The request failed on this computer: nothing to report. Check before asking again.")
     if isinstance(result, dict) and result.get("refused"):
         raise CloudError(result["refused"])
     if isinstance(result, dict) and result.get("error"):

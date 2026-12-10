@@ -112,7 +112,7 @@ class Suite(QObject):
         for kind in GRID:
             if kind in self._kinds:
                 icon = system.SHARE / "icons" / "hicolor" / "scalable" / "apps" / f"eu.orneos.{kind}.svg"
-                out.append({"key": kind, "name": self._plume.t.get(kind, kind), "glyph": NATIVE_ICONS.get(kind, "apps"),
+                out.append({"key": kind, "name": (getattr(self._plume, "_t", None) or {}).get(kind, kind), "glyph": NATIVE_ICONS.get(kind, "apps"),
                             "icon": QUrl.fromLocalFile(str(icon)).toString() if icon.is_file() else ""})
         return out
 
