@@ -318,6 +318,47 @@ def reaction_answer(emoji: str) -> bool | None:
     return None
 
 
+FILES_HEAD = "Files shared with this message (copied on this computer):"
+IMAGE_NOTE = " (image: attached to this message, you see it)"
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+MAX_IMAGES = 6                          # per turn (each one goes to the model whole)
+
+
+def is_image(path) -> bool:
+    return str(path).lower().endswith(IMAGE_SUFFIXES)
+
+
+def has_images(row: dict) -> bool:
+    """A Meet message with an image: it needs a turn of its own (a message read mid-turn is text only)."""
+    return any(is_image(f.get("path") or "") for p in row.get("parts") or [] for f in p.get("files") or [])
+
+
+def images_in(text: str, bot_id: str) -> list[Path]:
+    """The images of a Meet turn (the lines prompt() writes), when they are this bot's copies: given to the model as
+    images. A path alone it cannot see: Florian's bot tried an OCR of the screen instead (10/12/2026)."""
+    if not str(text or "").startswith("[Meet ·") or not bot_id:
+        return []
+    try:
+        base = (ornis_bots.bot_dir(bot_id) / "tmp" / "meet").resolve()
+    except (OSError, ValueError):
+        return []
+    out: list[Path] = []
+    listing = False
+    for line in str(text).splitlines():
+        if line == FILES_HEAD:
+            listing = True
+        elif listing and line.startswith("- ") and line.endswith(IMAGE_NOTE):
+            try:
+                path = Path(line[2:-len(IMAGE_NOTE)]).resolve()
+            except (OSError, ValueError):
+                continue
+            if path.parent == base and is_image(path) and path.is_file() and path not in out:
+                out.append(path)
+        elif not line.startswith("- "):
+            listing = False
+    return out[-MAX_IMAGES:]
+
+
 def prompt(row: dict) -> str:
     """The bot's turn for what was written in Meet (one or several messages; they come last: the model's cache stays)."""
     room = row.get("room_name") or "Meet"
@@ -337,8 +378,9 @@ def prompt(row: dict) -> str:
         out.append(text or "(fichier)")
         files = part.get("files") or []
         if files:
-            out.append("Files shared with this message (copied on this computer):")
-            out += [f"- {f['path']}" + (f" (voice message, transcript: « {f['transcript']} »)" if f.get("transcript") else "")
+            out.append(FILES_HEAD)
+            out += [f"- {f['path']}" + (f" (voice message, transcript: « {f['transcript']} »)" if f.get("transcript")
+                                         else IMAGE_NOTE if is_image(f["path"]) else "")
                     for f in files]
         if part.get("files_failed"):
             out.append("Not copied (too large or unavailable): " + ", ".join(part["files_failed"]))

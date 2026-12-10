@@ -1013,7 +1013,8 @@ class Bots(QObject):
         task = next((t for t, p in self._pending.items() if p[0] == bid and len(p) > 4 and p[4]
                      and p[4]["gateway"] == gid and int(p[4].get("thread") or 0) == thread), None)
         holder = self._holder(task) if task else None
-        if holder is not None and holder.task_running(task):
+        # an image waits for a turn of its own: read mid-turn, the bot would only get its path
+        if holder is not None and holder.task_running(task) and not ornis_gateway.has_images(row):
             ornis_bots.mark_inbound(bid, row["id"])  # taken: what comes next waits apart
             key = f"{bid}|{row['id']}"
             if holder.steer_external(bid, ornis_gateway.prompt(row), key):

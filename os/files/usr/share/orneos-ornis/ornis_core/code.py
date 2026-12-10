@@ -1248,6 +1248,16 @@ class CodeChat(QObject):
             if path.exists() and path.is_relative_to(Path(folder).resolve()) and str(path) not in seen:
                 seen.add(str(path))
                 blocks.append(ornis_code.file_block(path))
+        if self._bot and text.startswith("[Meet ·"):     # an image sent in Meet: the model sees it, not only its path
+            try:
+                import ornis_gateway  # noqa: PLC0415
+                for path in ornis_gateway.images_in(text, self._bot):
+                    image = ornis_code.image_block(path) if str(path) not in seen else None
+                    if image:
+                        seen.add(str(path))
+                        blocks.append(image)
+            except Exception:  # noqa: BLE001 - the turn still goes, with the paths
+                pass
         return blocks
 
     # ---- conversations ---------------------------------------------------------------------------------------------
