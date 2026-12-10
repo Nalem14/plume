@@ -329,6 +329,15 @@ class Talk:
     def remove_webhook_avatar(self, token, hook_id):
         return self._req("DELETE", self._hooks(token, f"/{int(hook_id)}/avatar"))
 
+    def message_cards(self, token, ids):
+        """The cards (Discord embeds) webhooks posted with these messages: {cards: {id: {content, embeds}}}. An older
+        cloud answers 404: none."""
+        return self._req("GET", f"/ocs/v2.php/apps/orneos/api/v1/meet/{urllib.parse.quote(token)}/cards",
+                         query={"ids": ",".join(str(int(i)) for i in ids)})
+
+    def card_picture(self, message, slot):
+        return self._call(f"{self.server}/index.php/apps/orneos/meet/cards/{int(message)}/{slot}", headers={"Accept": "image/*"})
+
     def webhook_avatar(self, hook_id, version):
         return self._call(f"{self.server}/index.php/apps/orneos/meet/webhooks/{int(hook_id)}/avatar?v={int(version)}",
                           headers={"Accept": "image/*"})

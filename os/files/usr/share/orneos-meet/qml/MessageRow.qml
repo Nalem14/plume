@@ -25,6 +25,14 @@ Item {
     readonly property bool onRight: mine && !channel          // our bubble, on the right in Klein
     // a webhook of the conversation wrote it (MeetWebhooks): its name without Talk's « (Bot) », its picture, a badge
     readonly property var hook: m.actorType === "bots" && (meet.webhooks.items || []).length >= 0 ? meet.webhookOf(m.actorId || "") : null
+    // the cards a webhook posted with it (MeetCards, meet.card): drawn instead of their Markdown in the text
+    property var card: m.actorType === "bots" && !m.deleted && m.id > 0 ? meet.card(m.id) : ({})
+    readonly property bool carded: !!(card && card.embeds && card.embeds.length)
+    Connections {
+        target: meet
+        enabled: row.m.actorType === "bots" && !row.carded
+        function onCardReady(id) { if (id === row.m.id) row.card = meet.card(id) }
+    }
     // the message's colours (richtext.THEMED): links and mention chips, read on our Klein bubble as on a row
     readonly property var ink: onRight
         ? { acc: "#FFFFFF", quo: "#D6DEF5", chf: "#FFFFFF", chb: String(Qt.tint(c.action, Qt.rgba(1, 1, 1, 0.24))),
@@ -525,7 +533,7 @@ Item {
 
                         // the text: with a table or a rule, its pieces
                         MarkdownBlocks {
-                            visible: !!row.blocks
+                            visible: !!row.blocks && !row.carded
                             Layout.fillWidth: true
                             maxWidth: bubbleColumn.Layout.maximumWidth - (bubble.flat ? 0 : 24)
                             blocks: row.blocks || []
@@ -538,7 +546,7 @@ Item {
                             onLinkActivated: link => row.openLink(link)
                         }
                         TextEdit {
-                            visible: !row.blocks && text !== "" && row.m.html !== "" && (row.m.gif === "" || gifImage.status === AnimatedImage.Error)
+                            visible: !row.blocks && !row.carded && text !== "" && row.m.html !== "" && (row.m.gif === "" || gifImage.status === AnimatedImage.Error)
                             Layout.fillWidth: true
                             Layout.preferredWidth: Math.min(implicitWidth, bubbleColumn.Layout.maximumWidth - (bubble.flat ? 0 : 24))
                             text: row.m.deleted ? "<i>" + app.t.deleted_message + "</i>" : row.blocks ? "" : row.paint(row.m.html)
@@ -552,6 +560,34 @@ Item {
                             selectedTextColor: row.onRight ? row.c.actionText : row.c.text
                             onLinkActivated: link => row.openLink(link)
                             HoverHandler { cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }
+                        }
+
+                        // a webhook's message with cards: its own text, then its cards
+                        TextEdit {
+                            visible: row.carded && !!row.card.html          // a rich text's « text » is never empty
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: Math.min(implicitWidth, bubbleColumn.Layout.maximumWidth - (bubble.flat ? 0 : 24))
+                            text: row.carded && row.card.html ? row.paint(row.card.html) : ""
+                            textFormat: TextEdit.RichText
+                            readOnly: true
+                            selectByMouse: true
+                            wrapMode: TextEdit.Wrap
+                            font.pixelSize: row.channel ? 14.5 : 14
+                            color: row.c.body
+                            selectionColor: row.c.tint
+                            selectedTextColor: row.c.text
+                            onLinkActivated: link => row.openLink(link)
+                            HoverHandler { cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }
+                        }
+                        Repeater {
+                            model: row.carded ? row.card.embeds : []
+                            EmbedCard {
+                                required property var modelData
+                                embed: modelData
+                                host: row
+                                maxWidth: bubbleColumn.Layout.maximumWidth - (bubble.flat ? 0 : 24)
+                                Layout.topMargin: 2
+                            }
                         }
 
                         // a GIF of Giphy (sent as its link, like Talk web): it moves here
@@ -593,7 +629,7 @@ Item {
                         enabled: row.m.link !== "" && !linkCard.info.title
                         function onPreviewReady(url) { if (url === row.m.link) linkCard.info = meet.preview(url) }
                     }
-                    visible: !row.m.deleted && !!(info.title || info.text)
+                    visible: !row.m.deleted && !row.carded && !!(info.title || info.text)
                     Layout.alignment: row.onRight ? Qt.AlignRight : Qt.AlignLeft
                     Layout.preferredWidth: Math.min(bubbleColumn.Layout.maximumWidth, 420)
                     implicitHeight: Math.max(linkText.implicitHeight + 20, info.image ? 84 : 0)

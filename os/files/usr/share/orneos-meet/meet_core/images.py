@@ -5,6 +5,7 @@
   image://meet/preview/<file id>          a shared file's preview (kept)
   image://meet/ref/<address, quoted>      the picture of a link's preview (the cloud's references, kept)
   image://meet/hook/<id>/<version>        a webhook's picture (app orneos, kept until its version changes)
+  image://meet/card/<message>/<n>-<slot>  a picture of a webhook's card (author, thumbnail, image, footer; through the cloud)
   …/dark                                  a picture for a dark background (the cloud draws both)
 
 Fetched on a small pool of threads; the cache is CACHE/meet (trimmed past 150 MB, oldest first). Photos and
@@ -156,7 +157,7 @@ class Provider(QQuickAsyncImageProvider):
                     pass
             elif path.exists():                # offline: the old copy is better than nothing
                 data = path.read_bytes()
-        image = decode(data, response.size, round_=not address.startswith(("preview/", "ref/"))) if data else QImage()
+        image = decode(data, response.size, round_=not address.startswith(("preview/", "ref/", "card/")) or address.endswith(("-author", "-footer"))) if data else QImage()
         response.deliver(image)
 
     def _fetch(self, address):
@@ -172,6 +173,8 @@ class Provider(QQuickAsyncImageProvider):
             status, raw = talk.avatar(parts[1], dark)
         elif kind == "hook" and len(parts) >= 3 and parts[1].isdigit() and parts[2].isdigit():
             status, raw = talk.webhook_avatar(int(parts[1]), int(parts[2]))
+        elif kind == "card" and len(parts) >= 3 and parts[1].isdigit() and re.fullmatch(r"\d-(author|thumbnail|image|footer)", parts[2]):
+            status, raw = talk.card_picture(int(parts[1]), parts[2])
         elif kind == "ref" and len(parts) >= 2:
             url = urllib.parse.unquote(parts[1])
             if not url.startswith(talk.server + "/"):       # the account's password goes to our cloud only

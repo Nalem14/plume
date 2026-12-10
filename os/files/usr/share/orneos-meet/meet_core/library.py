@@ -277,6 +277,12 @@ class Library(QObject):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.refresh)
         self._previews = {}           # link → its preview (None while asked)
+        self._cards = {}              # message id → its webhook cards ({} none, None while asked)
+        self._card_wait = {}          # message id → conversation, asked together a moment later
+        self._card_timer = QTimer(self)
+        self._card_timer.setSingleShot(True)
+        self._card_timer.setInterval(60)
+        self._card_timer.timeout.connect(self._ask_cards)
         self._gifs_loading = set()
         # our presence for the others (the cloud's user status): online while a window is in front, else away
         self._heartbeat = QTimer(self)
@@ -1933,6 +1939,7 @@ class Library(QObject):
     gifReady = Signal(str)            # a GIF of Giphy now in the cache (its id)
     gifsFound = Signal(str, "QVariantList")   # term, [{id, title, url}]
     previewReady = Signal(str)        # a link's preview now known (its address)
+    cardReady = Signal(int)           # the cards of a webhook's message now known (its id)
 
     @Slot(str, bool, result=str)
     def gif(self, gif_id, small):
@@ -1995,6 +2002,49 @@ class Library(QObject):
                     found.append({"id": gid, "title": str(e.get("title") or ""), "url": url})
             self.gifsFound.emit(term, found)
         self._bg(work, then)
+
+    @Slot(int, result="QVariantMap")
+    def card(self, message_id):
+        """The cards (Discord embeds) a webhook posted with this message, ready to draw: {html: its own text,
+        embeds: [{color, author, authorIcon, title, url, html, fields: [{name, html, inline}], thumbnail, image,
+        footer, footerIcon, time}]}; {} while they come (cardReady) or when there are none. Asked by many at once."""
+        if message_id <= 0:
+            return {}
+        if message_id in self._cards:
+            return self._cards[message_id] or {}
+        if self._room and self._talk:
+            self._cards[message_id] = None
+            self._card_wait[message_id] = self._room.get("token") or ""
+            self._card_timer.start()
+        return {}
+
+    def _ask_cards(self):
+        talk, waiting, self._card_wait = self._talk, self._card_wait, {}
+        if talk is None:
+            return
+        by_room = {}
+        for mid, token in waiting.items():
+            by_room.setdefault(token, []).append(mid)
+        me = talk.user
+        for token, ids in by_room.items():
+            for start in range(0, len(ids), 200):
+                chunk = ids[start:start + 200]
+
+                def work(chunk=chunk, token=token):
+                    return talk.message_cards(token, chunk)
+
+                def then(result, chunk=chunk):
+                    status, data = result if isinstance(result, tuple) else (0, None)
+                    found = data.get("cards") if status == 200 and isinstance(data, dict) and isinstance(data.get("cards"), dict) else {}
+                    for mid in chunk:
+                        raw = found.get(str(mid))
+                        if status == 0:
+                            self._cards.pop(mid, None)       # offline: asked again later
+                            continue
+                        self._cards[mid] = _card_view(raw, mid, me) if isinstance(raw, dict) else {}
+                        if self._cards[mid]:
+                            self.cardReady.emit(mid)
+                self._bg(work, then)
 
     @Slot(str, result="QVariantMap")
     def preview(self, url):
@@ -3460,6 +3510,34 @@ def _hook_row(h):
             "url": str(h.get("url") or ""), "createdByName": str(h.get("createdByName") or h.get("createdBy") or ""),
             "createdAt": int(h.get("createdAt") or 0), "usedAt": int(h.get("usedAt") or 0), "uses": int(h.get("uses") or 0),
             "pending": False}
+
+
+def _md(text, me):
+    """Markdown of a card as the HTML of a message (links, bold, lists, code), with the colours of the view."""
+    return richtext.render({"message": text or "", "messageParameters": {}, "markdown": True}, me, themed=True)["html"] if text else ""
+
+
+def _card_view(raw, mid, me):
+    embeds = []
+    for n, e in enumerate((raw.get("embeds") or [])[:10]):
+        if not isinstance(e, dict):
+            continue
+        pics = set(e.get("pictures") or [])
+        pic = lambda slot, n=n: f"image://meet/card/{mid}/{n}-{slot}" if slot in pics else ""  # noqa: E731
+        color = str(e.get("color") or "")
+        embeds.append({
+            "color": color if re.fullmatch(r"#[0-9A-Fa-f]{6}", color) else "",
+            "author": str(e.get("author") or ""), "authorUrl": str(e.get("authorUrl") or ""), "authorIcon": pic("author"),
+            "title": str(e.get("title") or ""), "url": str(e.get("url") or ""),
+            "html": _md(str(e.get("description") or ""), me),
+            "fields": [{"name": str(f.get("name") or ""), "html": _md(str(f.get("value") or ""), me), "inline": bool(f.get("inline"))}
+                       for f in (e.get("fields") or [])[:25] if isinstance(f, dict)],
+            "thumbnail": pic("thumbnail"), "image": pic("image"),
+            "footer": str(e.get("footer") or ""), "footerIcon": pic("footer"), "time": int(e.get("timestamp") or 0),
+        })
+    if not embeds:
+        return {}
+    return {"html": _md(str(raw.get("content") or ""), me), "embeds": embeds}
 
 
 def _hooks_of(talk, token):
