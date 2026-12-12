@@ -23,6 +23,7 @@ class Call {
         this.camera = false                           // a camera to turn on (its track is stopped while the video is off)
         this.cameraId = config.camera || ''           // the one to open again
         this.wantBlur = false                         // the blur, for when the camera is on again
+        this.backdrop = config.backdrop || ''         // a picture behind us instead of the blur (URL), '' = blurred
         this.hand = false
         this.speaking = false
         this.inCall = false
@@ -31,7 +32,13 @@ class Call {
         this.peers = new Map()                        // `${session}|${roomType}` -> {pc, stream, dc, sid}
         this.users = new Map()                        // session -> {userId, name, inCall, audio, video, speaking, hand, …}
         this.retries = new Map()                      // session -> interval asking again for an offer
-        this.view = new Grid(document.getElementById('stage'), this)
+        this.view = new Grid(config.stage || document.getElementById('stage'), this)
+        this.host = config.host || document.body      // where « preview » is told (Meet web: its call view)
+        // who is already in the room (Meet web: the conversation was open, its signaling already there)
+        Object.keys(config.sessions || {}).forEach((s) => {
+            const u = config.sessions[s] || {}
+            this.users.set(s, { inCall: 0, userId: u.userId || '', name: u.name || '' })
+        })
         this.signaling = null
         this.levelTimer = null
         this.ice = config.settings ? this.iceServers(config.settings) : []
@@ -41,7 +48,7 @@ class Call {
     // the camera and microphone first: without the cloud's settings yet, the page is the check before the call
     // (« Prêt à rejoindre ? »): our picture, the level of the microphone; « connect » brings the settings
     async start() {
-        document.body.classList.toggle('preview', !this.config.settings)
+        this.host.classList.toggle('preview', !this.config.settings)
         this.media = this.openMedia()
         await this.media
         if (this.left) return
@@ -63,8 +70,8 @@ class Call {
             this.nick = this.config.nick || this.nick
             this.ice = this.iceServers(data.settings)
         }
-        document.body.classList.remove('preview')
-        this.signaling = new Signaling(this.config.settings, {
+        this.host.classList.remove('preview')
+        const handlers = {
             connected: (resumed) => {
                 // the same session again: nothing was lost; a new one: the room is entered again (roomJoined)
                 if (resumed) { this.reconnecting = false; this.render() }
@@ -74,7 +81,26 @@ class Call {
             error: (code, scope) => this.emit({ type: 'error', code, room: scope === 'room' }),
             event: (event) => this.onEvent(event),
             message: (message) => this.onMessage(message),
-        })
+        }
+        if (this.config.signaling) {
+            // Meet web: the page's own connection, already in the conversation's room with the conversation's session
+            // (Talk keeps one session per room in the browser's session, and leaving the signaling room would end it).
+            // The call listens too, the page goes on hearing everything (typing, roomlist); « roomJoined » at once.
+            const shared = this.config.signaling, before = shared.on || {}
+            this.sharedOn = before
+            this.signaling = shared
+            shared.on = {}
+            ;['connected', 'lost', 'error', 'event', 'message'].forEach((k) => {
+                shared.on[k] = (...args) => { handlers[k](...args); if (before[k]) before[k](...args) }
+            })
+            this.connecting = false
+            Promise.resolve().then(() => {
+                if (!this.left) this.emit({ type: 'roomJoined', session: shared.sessionId, features: [...shared.features] })
+            })
+            this.render()
+            return
+        }
+        this.signaling = new Signaling(this.config.settings, handlers)
         this.signaling.connect()
         this.signaling.joinRoom(this.config.token, this.config.ncSession)
         this.render()
@@ -104,7 +130,9 @@ class Call {
         if (this.local) this.local.getTracks().forEach((t) => t.stop())
         if (this.levelTimer) clearInterval(this.levelTimer)
         if (this.audioContext) this.audioContext.close().catch(() => {})
-        if (this.signaling) {
+        if (this.signaling && this.sharedOn) {
+            this.signaling.on = this.sharedOn         // Meet web: the page keeps its connection and its room
+        } else if (this.signaling) {
             this.signaling.leaveRoom()
             this.signaling.close()
         }
@@ -301,7 +329,7 @@ class Call {
 
     async setOutput(deviceId) {
         this.outputId = deviceId
-        document.querySelectorAll('video, audio').forEach((el) => {
+        ;(this.view.root.parentElement || document).querySelectorAll('video, audio').forEach((el) => {
             if (el.setSinkId) el.setSinkId(deviceId).catch(() => {})
         })
     }
@@ -761,6 +789,11 @@ class Call {
     updateUser(u) {
         const session = u.sessionId || u.sessionid
         if (!session) return
+        // an internal client of the HPB (Talk's recording server filming the call): no tile, not counted, as in Talk
+        if (u.internal) {
+            if (this.users.has(session)) this.users.delete(session)
+            return
+        }
         const own = this.signaling.sessionId
         const user = this.users.get(session) || {}
         const wasIn = user.inCall || 0
@@ -819,6 +852,11 @@ class Call {
         return (user && (user.name || this.people[user.userId])) || ''
     }
 
+    // the picture behind us, asked early so the first blurred frames are few
+    picturePreload() {
+        if (this.backdrop) Blur.picture(this.backdrop)
+    }
+
     // ---- what QML and the grid see ---------------------------------------------------------------------------
     // batched in a microtask, not requestAnimationFrame: that one stops while the window is hidden or minimised
     render() {
@@ -849,7 +887,7 @@ class Call {
             session: own, inCall: this.inCall, audio: this.audioOn, video: this.videoOn,
             hasAudio: this.hasAudio(), hasVideo: this.hasVideo(), speaking: this.speaking, hand: this.hand,
             screen: !!this.screen, published: !!(this.publisher && this.publisher.pc.connectionState === 'connected'),
-            preview: !this.signaling, blur: !!Blur.active || this.wantBlur, reconnecting: !!this.reconnecting,
+            preview: !this.signaling, blur: !!Blur.active || this.wantBlur, backdrop: this.backdrop, reconnecting: !!this.reconnecting,
             people,
         }
     }
@@ -877,9 +915,13 @@ class Call {
             this.signaling.control(data.session, { action: 'forceMute', peerId: data.session })
             break
         case 'blur':
+            // on: blurred, or a picture behind us (image: its URL; Talk's backgrounds or one of ours)
             if (data.vision) this.config.vision = data.vision
+            if (data.image !== undefined) this.backdrop = data.image || ''
             if (!this.liveVideo()) { this.wantBlur = !!data.on; this.render(); break }     // when the camera is on
+            if (data.on) this.picturePreload()
             Blur.set(this, data.on ? 'blur' : '', this.config.vision)
+            this.render()
             break
         case 'connect': this.connect(data); break
         case 'rejoin':

@@ -9,7 +9,7 @@ Rectangle {
     id: rail
     readonly property var c: theme.c
     implicitWidth: 76
-    color: c.chrome
+    color: c.railBg                     // a step darker than the columns of the modules, as the web's rail
     signal appsRequested()
     signal ornisRequested()             // Ornis beside the module (Ctrl+J)
     signal linkDropped(string targetModule, var items)

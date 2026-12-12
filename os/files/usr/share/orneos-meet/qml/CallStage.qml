@@ -261,19 +261,51 @@ Rectangle {
                     }
                 }
             }
+            // the consent to the recording, when the cloud or the conversation asks it (Talk refuses the call without)
+            CheckBox {
+                id: consentBox
+                objectName: "consentBox"
+                text: app.t.consent_recording       // without a text, the Basic style centres the box over the words
+                visible: !!meet.room.needsConsent
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                Accessible.name: app.t.consent_recording
+                contentItem: Text { textFormat: Text.PlainText; leftPadding: consentBox.indicator.width + 8
+                    text: app.t.consent_recording; wrapMode: Text.Wrap; font.pixelSize: 13; color: "#F5D9A3"; verticalAlignment: Text.AlignVCenter }
+                background: Rectangle { radius: 11; color: Qt.rgba(0.94, 0.64, 0.01, 0.10); border.width: 1; border.color: Qt.rgba(0.94, 0.64, 0.01, 0.3) }
+                padding: 10
+            }
             RowLayout {
                 Layout.topMargin: 8
                 Layout.fillWidth: true
                 spacing: 10
-                OButton { text: app.t.cancel; height_: 44; onClicked: calls.hangup() }
+                // on the dark stage: outlined in its colours (OButton's card would be a white block here)
+                AbstractButton {
+                    id: cancelJoin
+                    implicitHeight: 48
+                    implicitWidth: cancelText.implicitWidth + 32
+                    hoverEnabled: true
+                    onClicked: calls.hangup()
+                    Accessible.name: app.t.cancel
+                    background: Rectangle {
+                        radius: 12
+                        color: cancelJoin.hovered ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.06)
+                        border.width: cancelJoin.visualFocus ? 2 : 1
+                        border.color: cancelJoin.visualFocus ? "#F0A202" : Qt.rgba(1, 1, 1, 0.16)
+                    }
+                    contentItem: Text { id: cancelText; text: app.t.cancel; font.pixelSize: 15; font.weight: Font.DemiBold
+                        color: stage.ink; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                }
                 AbstractButton {
                     id: joinButton
                     Layout.fillWidth: true
                     implicitHeight: 48
                     hoverEnabled: true
                     focus: stage.preview
-                    onClicked: calls.join()
-                    Keys.onReturnPressed: calls.join()
+                    enabled: !consentBox.visible || consentBox.checked
+                    opacity: enabled ? 1 : 0.5
+                    onClicked: calls.join(consentBox.checked)
+                    Keys.onReturnPressed: if (enabled) calls.join(consentBox.checked)
                     Accessible.name: app.t.join_now
                     background: Rectangle {
                         radius: 12
@@ -333,6 +365,27 @@ Rectangle {
                 implicitWidth: brText.implicitWidth + 16; implicitHeight: 22; radius: 11
                 color: Qt.rgba(0.49, 0.58, 1, 0.22)
                 Text { id: brText; anchors.centerIn: parent; text: app.t.kind_breakout; font.pixelSize: 11; font.weight: Font.DemiBold; color: "#C3CEFF" }
+            }
+            // the call is recorded (or about to be): seen by everyone in it
+            Rectangle {
+                id: recPill
+                readonly property int st: meet.current === calls.token ? (meet.room.callRecording || 0) : 0
+                visible: st >= 1 && st <= 4
+                implicitWidth: recRow.implicitWidth + 16; implicitHeight: 22; radius: 11
+                color: st <= 2 ? Qt.rgba(0.85, 0.19, 0.25, 0.25) : Qt.rgba(1, 1, 1, 0.10)
+                Accessible.role: Accessible.StaticText
+                Accessible.name: recText.text
+                RowLayout {
+                    id: recRow
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Rectangle {
+                        implicitWidth: 8; implicitHeight: 8; radius: 4; color: "#FF5A67"
+                        SequentialAnimation on opacity { running: recPill.visible && recPill.st >= 3; loops: Animation.Infinite
+                            NumberAnimation { to: 0.3; duration: 600 } NumberAnimation { to: 1; duration: 600 } }
+                    }
+                    Text { id: recText; text: recPill.st <= 2 ? app.t.rec_on : app.t.rec_starting; font.pixelSize: 11; font.weight: Font.DemiBold; color: "#FFD0D4" }
+                }
             }
             Text {
                 visible: calls.elapsed > 0
@@ -640,6 +693,29 @@ Rectangle {
             iconName: "sparkle"
             enabled: stage.s.hasVideo !== false && !calls.blurLoading
             onTriggered: calls.setBlur(!stage.s.blur)
+        }
+        // the recording (moderators, when the cloud has a recording server): video or sound, cancel while it starts, stop
+        OMenuItem {
+            width: devices.implicitWidth - 12
+            visible: !!meet.room.canRecord && [0, 5].indexOf(meet.room.callRecording || 0) >= 0
+            text: app.t.rec_video
+            iconName: "video"
+            onTriggered: calls.startRecording(1)
+        }
+        OMenuItem {
+            width: devices.implicitWidth - 12
+            visible: !!meet.room.canRecord && [0, 5].indexOf(meet.room.callRecording || 0) >= 0
+            text: app.t.rec_audio
+            iconName: "mic"
+            onTriggered: calls.startRecording(2)
+        }
+        OMenuItem {
+            width: devices.implicitWidth - 12
+            visible: !!meet.room.canRecord && (meet.room.callRecording || 0) >= 1 && (meet.room.callRecording || 0) <= 4
+            text: (meet.room.callRecording || 0) >= 3 ? app.t.rec_cancel : app.t.rec_stop
+            iconName: "stop"
+            danger: true
+            onTriggered: calls.stopRecording()
         }
         OMenuItem {
             width: devices.implicitWidth - 12

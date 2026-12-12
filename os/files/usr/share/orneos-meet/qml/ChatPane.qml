@@ -14,6 +14,8 @@ Rectangle {
     readonly property var extras: meet.extras
     readonly property bool typing: composer.typing
     property bool compact: false
+    // the smallest window: the name of the conversation first, search and details move into « Plus »
+    readonly property bool narrow: width < 560
     property bool infoOpen: false
     readonly property bool channel: room.type === 2 || room.type === 3
     // a group's tab: the chat, or in its place everything shared (FilesPane) or the people (PeoplePane)
@@ -154,7 +156,7 @@ Rectangle {
                 anchors.leftMargin: pane.compact ? 12 : 20; anchors.rightMargin: 12
                 spacing: 14
                 Item {
-                    visible: !pane.compact
+                    visible: !pane.compact && !pane.narrow
                     implicitWidth: 48; implicitHeight: 48
                     Rectangle {
                         anchors.fill: parent; anchors.margins: -3
@@ -212,8 +214,8 @@ Rectangle {
                     onClicked: pane.callWanted(true)
                 }
                 OButton { id: ornisButton; kind: "quiet"; iconName: "ornis"; tip: app.t.ornis_menu; onClicked: ornisMenu.popupAt(ornisButton, true) }
-                OButton { kind: "quiet"; iconName: "search"; tip: app.t.search_in_conversation + " (Ctrl+F)"; onClicked: pane.openSearch(); visible: !pane.compact }
-                OButton { kind: pane.infoOpen ? "secondary" : "quiet"; iconName: "info"; tip: app.t.details + " (Ctrl+I)"; onClicked: pane.infoWanted(); visible: !pane.compact }
+                OButton { kind: "quiet"; iconName: "search"; tip: app.t.search_in_conversation + " (Ctrl+F)"; onClicked: pane.openSearch(); visible: !pane.compact && !pane.narrow }
+                OButton { kind: pane.infoOpen ? "secondary" : "quiet"; iconName: "info"; tip: app.t.details + " (Ctrl+I)"; onClicked: pane.infoWanted(); visible: !pane.compact && !pane.narrow }
                 OButton { id: moreButton; kind: "quiet"; iconName: "more"; tip: app.t.more; visible: !pane.compact; onClicked: moreMenu.popupAt(moreButton, true) }
             }
         }
@@ -418,6 +420,57 @@ Rectangle {
                         OButton { kind: "quiet"; iconName: "send"; height_: 30; tip: app.t.send_now; onClicked: meet.sendScheduledNow(later.modelData.id) }
                         OButton { kind: "quiet"; iconName: "edit"; height_: 30; tip: app.t.edit; onClicked: pane.scheduledEdit(later.modelData) }
                         OButton { kind: "quiet"; iconName: "trash"; height_: 30; tip: app.t.delete_message; onClicked: meet.deleteScheduled(later.modelData.id) }
+                    }
+                }
+            }
+        }
+
+        // a recording of the call ready (Talk tells who started it): shared here, or let be; the cloud's own actions
+        Repeater {
+            model: pane.extras.recordings || []
+            Surface {
+                id: recCard
+                required property var modelData
+                Layout.fillWidth: true
+                Layout.leftMargin: pane.compact ? 8 : 16; Layout.rightMargin: pane.compact ? 8 : 16; Layout.topMargin: 10
+                implicitHeight: recCol.implicitHeight + 20
+                radius: 10
+                Rectangle { width: 3; radius: 1.5; color: pane.c.saffron; anchors { left: parent.left; top: parent.top; bottom: parent.bottom; topMargin: 9; bottomMargin: 9 } }
+                ColumnLayout {
+                    id: recCol
+                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 14; rightMargin: 10 }
+                    spacing: 8
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Icon { size: 18; color: pane.c.saffronInk
+                               // what the file is: sound only, a transcript or summary, or the video
+                               readonly property string file: recCard.modelData.file ? String(recCard.modelData.file.name || "").toLowerCase() : ""
+                               name: /\.(ogg|opus|m4a|mp3|wav)$/.test(file) ? "mic" : /\.(md|txt)$/.test(file) ? "note" : "video" }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: recCard.modelData.title || app.t.recording_ready
+                                   font.pixelSize: 13; font.weight: Font.DemiBold; color: pane.c.text; elide: Text.ElideRight }
+                            Text { Layout.fillWidth: true; visible: text !== ""; textFormat: Text.PlainText
+                                   text: recCard.modelData.file ? recCard.modelData.file.name || "" : ""
+                                   font.pixelSize: 12; color: pane.c.muted; elide: Text.ElideMiddle }
+                        }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {
+                            model: recCard.modelData.actions || []
+                            OButton {
+                                required property var modelData
+                                required property int index
+                                kind: modelData.primary ? "primary" : "secondary"
+                                height_: 32
+                                text: modelData.label
+                                onClicked: meet.recordingAction(recCard.modelData.id, index)
+                            }
+                        }
                     }
                 }
             }
@@ -987,6 +1040,8 @@ Rectangle {
 
     MeetMenu {
         id: moreMenu
+        OMenuItem { text: app.t.search_in_conversation; iconName: "search"; visible: pane.narrow; onTriggered: pane.openSearch() }
+        OMenuItem { text: app.t.details; iconName: "info"; visible: pane.narrow; onTriggered: pane.infoWanted() }
         OMenuItem { text: app.t.plan_this_meeting; iconName: "calendar"; visible: pane.room.type !== 6; onTriggered: pane.planWanted() }
         OMenuItem { text: app.t.send_later; iconName: "clock"; visible: pane.room.canPost !== false; onTriggered: pane.laterWanted("") }
         OMenuItem { text: app.t.breakout_rooms; iconName: "grid"; visible: !!pane.room.moderator && pane.room.type !== 1 && pane.room.type !== 6 || (pane.room.breakoutMode || 0) > 0 || !!pane.room.breakout; onTriggered: pane.breakoutWanted() }

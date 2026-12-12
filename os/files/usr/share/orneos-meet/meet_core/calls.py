@@ -141,6 +141,7 @@ class Calls(QObject):
         call.ended.connect(self._ended)
         self._call = call
         self.library.in_call = token
+        self.library.loadAutoshare()                  # for the words after « Stop » (shared by itself or not)
         self.changed.emit()
         if preview:
             call.preview()
@@ -168,10 +169,20 @@ class Calls(QObject):
         self._quality = {"level": 0, "loss": 0.0, "rtt": 0}
 
     @Slot()
-    def join(self):
-        """« Rejoindre » of the check before the call."""
+    @Slot(bool)
+    def join(self, consent=False):
+        """« Rejoindre » of the check before the call (consent: to the recording, when it was asked)."""
         if self._call is not None and self._call.phase == "preview":
+            self._call.recording_consent = bool(consent)
             self._call.prepare()
+
+    @Slot(int)
+    def startRecording(self, status):
+        self.library.startRecording(self._token, status)
+
+    @Slot()
+    def stopRecording(self):
+        self.library.stopRecording(self._token)
 
     @Slot()
     @Slot(bool)
@@ -266,6 +277,15 @@ class Calls(QObject):
         if data.get("type") == "stats":
             self._read_stats(data.get("stats") or {})
             return
+        if data.get("type") == "roomMessage" and isinstance(data.get("data"), dict) and data["data"].get("type") == "recording":
+            # Talk tells the call the state of its recording (started, filming, stopped, failed): here at once
+            status = int((data["data"].get("recording") or {}).get("status") or 0)
+            before = int(self.library.room.get("callRecording") or 0) if self.library.current == self._token else -1
+            self.library.patch_room(self._token, {"callRecording": status})
+            if status == 5 and before != 5:
+                self.failed.emit(self.app.t["recording_failed"])
+            if status == 0 and before in (1, 2):
+                self.library.watchRecordings(self._token)
         if data.get("type") == "devices":
             self._devices = data.get("devices") or []
             self.stateChanged.emit()

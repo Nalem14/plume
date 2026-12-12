@@ -30,6 +30,48 @@ ODialog {
     Option { key: "join_audio"; text: app.t.join_with_mic }
     Option { key: "join_video"; text: app.t.join_with_camera }
     Option { key: "sounds"; text: app.t.ring_sounds }
+    // the recordings: the preference of Meet web (the cloud shares them itself, for Plume and the web alike)
+    RowLayout {
+        visible: meet.recordingAutoshare >= 0
+        Layout.fillWidth: true
+        Layout.leftMargin: 22; Layout.rightMargin: 22
+        spacing: 12
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 0
+            Text { Layout.fillWidth: true; text: app.t.rec_autoshare; font.pixelSize: 14; color: dialog.c.text; wrapMode: Text.Wrap }
+            Text { Layout.fillWidth: true; text: app.t.rec_autoshare_lead; font.pixelSize: 12; color: dialog.c.muted; wrapMode: Text.Wrap }
+        }
+        OSwitch { checked: meet.recordingAutoshare === 1; onToggled: meet.setAutoshare(checked); Accessible.name: app.t.rec_autoshare }
+    }
+    onAboutToShow: meet.loadAutoshare()
+    // the list: in sections (Groupes, Conversations, Bots) or one list; its order. The same as Meet web.
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.leftMargin: 22; Layout.rightMargin: 22; Layout.topMargin: 6
+        spacing: 12
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 0
+            Text { Layout.fillWidth: true; text: app.t.list_sections; font.pixelSize: 14; color: dialog.c.text; wrapMode: Text.Wrap }
+            Text { Layout.fillWidth: true; text: app.t.list_sections_lead; font.pixelSize: 12; color: dialog.c.muted; wrapMode: Text.Wrap }
+        }
+        OSwitch { checked: meet.sectioned; onToggled: meet.setSectioned(checked); Accessible.name: app.t.list_sections }
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.leftMargin: 22; Layout.rightMargin: 22
+        spacing: 12
+        Text { Layout.fillWidth: true; text: app.t.list_sort; font.pixelSize: 14; color: dialog.c.text; wrapMode: Text.Wrap }
+        OComboBox {
+            Layout.preferredWidth: 230
+            textRole: "text"; valueRole: "value"
+            model: [{ text: app.t.sort_activity, value: "activity" }, { text: app.t.sort_alpha, value: "alphabetical" }]
+            Accessible.name: app.t.list_sort
+            currentIndex: meet.listSort === "alphabetical" ? 1 : 0
+            onActivated: meet.setSort(currentValue)
+        }
+    }
     Text { Layout.leftMargin: 22; Layout.topMargin: 10; text: app.t.settings_chat; font.pixelSize: 12; font.weight: Font.DemiBold; color: dialog.c.muted }
     Option { key: "enter_sends"; text: app.t.enter_sends; lead: app.t.enter_sends_lead }
     Option { key: "notify"; text: app.t.notify_messages; lead: app.t.notify_messages_lead }

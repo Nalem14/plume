@@ -73,6 +73,7 @@ var t = {
     },
     "light": {
         "chrome": "#EDF0F5",
+        "railBg": "#E2E7EF",
         "bg": "#F5F6F9",
         "card": "#FFFFFF",
         "line": "#E1E5EE",
@@ -128,6 +129,7 @@ var t = {
     },
     "dark": {
         "chrome": "#0A1424",
+        "railBg": "#060D18",
         "bg": "#0A1424",
         "card": "#101D33",
         "line": "#1E2E4A",

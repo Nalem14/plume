@@ -71,6 +71,8 @@ Surface {
                 Text { textFormat: Text.PlainText;
                     visible: hero.meta !== ""
                     text: hero.meta
+                    width: Math.min(implicitWidth, parent.width)      // a narrow window: cut, never past the card
+                    elide: Text.ElideRight
                     height: 20; verticalAlignment: Text.AlignVCenter
                     font.family: "JetBrains Mono"; font.pixelSize: 13
                     color: hero.c.muted

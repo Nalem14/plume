@@ -1,6 +1,7 @@
-// The home of Meet, when no conversation is open: the day on a card of the family (who is waiting, what comes),
-// three ways to meet (now, by a link, later), the meetings of the calendar that have a conversation, the
-// reminders set on messages.
+// The home of Meet, when no conversation is open, as Meet web's meet-home.js: the day on a card of the family (the
+// meetings, who is waiting, a bot waiting for an approval; « Rejoindre » and « Nouvelle réunion »), three ways to start
+// (meet now, schedule, a new conversation; keys N, P, C), the meetings of the calendar (« Ouvrir l'agenda »), your bots,
+// and what waits for you (mentions, unread conversations of two, invitations from other clouds) with the reminders.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -11,7 +12,14 @@ Rectangle {
     readonly property var c: theme.c
     readonly property var events: meet.home.events || []
     readonly property var reminders: meet.home.reminders || []
-    readonly property int todayCount: events.filter(e => app.day(e.start) === app.t.today).length
+    readonly property int todayCount: events.filter(e => app.day(e.start) === app.t.today && e.end * 1000 > now).length
+    readonly property var coming: events.filter(e => e.end * 1000 > now).slice(0, 8)
+    readonly property bool anyToday: coming.some(e => app.day(e.start) === app.t.today)
+    readonly property var bots: meet.home.bots || []
+    readonly property var invitations: meet.home.invitations || []
+    readonly property var waiting: meet.waiting
+    readonly property bool wide: width > 860
+    readonly property bool typing: !!(Window.activeFocusItem && Window.activeFocusItem.hasOwnProperty("cursorPosition"))
     property double now: Date.now()
     signal newConversation()
     signal callRoom(string token, bool video)
@@ -37,6 +45,7 @@ Rectangle {
         id: way
         property string iconName
         property string lead
+        property string key
         property color tint: home.c.famCommunicate
         implicitHeight: 104
         hoverEnabled: true
@@ -72,6 +81,13 @@ Rectangle {
                 Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: way.text; font.pixelSize: 15; font.weight: Font.DemiBold; color: home.c.text; elide: Text.ElideRight }
                 Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: way.lead; font.pixelSize: 13; color: home.c.muted; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
             }
+            Rectangle {
+                visible: way.key !== ""
+                Layout.alignment: Qt.AlignTop
+                implicitWidth: 22; implicitHeight: 22; radius: 5
+                color: "transparent"; border.width: 1; border.color: home.c.line
+                Text { anchors.centerIn: parent; text: way.key; font.family: "JetBrains Mono"; font.pixelSize: 11; color: home.c.muted }
+            }
         }
         leftPadding: 14; rightPadding: 14
     }
@@ -104,7 +120,9 @@ Rectangle {
                 kicker: app.day(Math.round(home.now / 1000)) + " · " + app.clock(Math.round(home.now / 1000))
                 title: home.greeting()
                 meta: [home.todayCount ? app.plural("meetings_today", home.todayCount) : app.t.no_meeting_today,
-                       (meet.counts.unread || 0) ? app.plural("waiting_count", meet.counts.unread) : ""].filter(x => x).join(" · ")
+                       home.waiting.length ? app.plural("waiting_count", home.waiting.length) : "",
+                       (home.bots.find(b => b.online && b.waiting) || {}).name ? app.t.bot_waits.replace("%1", home.bots.find(b => b.online && b.waiting).name) : ""]
+                      .filter(x => x).join(" · ")
                 offline: meet.state === "offline"
                 offlineText: app.t.offline
                 leading: Rectangle {
@@ -113,8 +131,14 @@ Rectangle {
                     border.width: 2; border.color: Qt.alpha(home.c.famCommunicate, 0.35)
                     Icon { anchors.centerIn: parent; name: "video"; size: 24; color: home.c.famCommunicate }
                 }
+                // narrow: the two buttons as icons (their names in the tooltip), the greeting keeps its room
                 OButton {
-                    kind: "primary"; iconName: "video"; text: app.t.meet_now
+                    objectName: "homeJoin"
+                    kind: "secondary"; iconName: "link"; text: home.width < 640 ? "" : app.t.home_join; tip: app.t.home_join
+                    onClicked: joinDialog.open()
+                }
+                OButton {
+                    kind: "primary"; iconName: "video"; text: home.width < 640 ? "" : app.t.meet_now; tip: app.t.meet_now
                     onClicked: meet.meetNow(app.t.meeting_of.replace("%1", app.profile.name || ""))
                 }
             }
@@ -125,127 +149,281 @@ Rectangle {
                 rowSpacing: 12; columnSpacing: 12
                 Way {
                     Layout.fillWidth: true; Layout.preferredWidth: 1
-                    iconName: "video"; text: app.t.meet_now; lead: app.t.meet_now_lead
+                    iconName: "video"; text: app.t.home_instant; lead: app.t.home_instant_lead; key: "N"
                     onClicked: meet.meetNow(app.t.meeting_of.replace("%1", app.profile.name || ""))
                 }
                 Way {
                     Layout.fillWidth: true; Layout.preferredWidth: 1
-                    iconName: "calendar"; text: app.t.plan_meeting; lead: app.t.plan_meeting_lead
+                    iconName: "calendar"; text: app.t.home_plan; lead: app.t.plan_meeting_lead; key: "P"
                     tint: home.c.famOrganize
                     onClicked: home.planWanted()
                 }
                 Way {
+                    objectName: "homeNewConv"
                     Layout.fillWidth: true; Layout.preferredWidth: 1
-                    iconName: "link"; text: app.t.join_link; lead: app.t.join_link_lead
+                    iconName: "people"; text: app.t.new_conversation; lead: app.t.home_new_conv_lead; key: "C"
                     tint: home.c.famDocs
-                    onClicked: joinDialog.open()
+                    onClicked: home.newConversation()
                 }
             }
 
-            Heading { text: app.t.upcoming }
-            Surface {
-                visible: home.events.length === 0
+            GridLayout {
                 Layout.fillWidth: true
-                implicitHeight: 76
-                raised: false
-                color: Qt.alpha(home.c.card, 0.6)
-                RowLayout {
-                    anchors.fill: parent; anchors.margins: 18
-                    spacing: 14
-                    Icon { name: "calendar"; size: 22; color: home.c.faint }
-                    Text { Layout.fillWidth: true; text: app.t.no_upcoming; wrapMode: Text.WordWrap; font.pixelSize: 13; color: home.c.muted }
-                }
-            }
-            Repeater {
-                model: home.events
-                Surface {
-                    id: event
-                    required property var modelData
-                    readonly property bool now: home.soon(modelData)
-                    Layout.fillWidth: true
-                    implicitHeight: 84
-                    gradient: now ? live : null
-                    Gradient {
-                        id: live
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0; color: Qt.tint(home.c.card, Qt.alpha(home.c.ok, theme.dark ? 0.18 : 0.10)) }
-                        GradientStop { position: 0.6; color: home.c.card }
-                    }
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 18; anchors.rightMargin: 14
-                        spacing: 16
-                        ColumnLayout {
-                            Layout.preferredWidth: 78
-                            spacing: 0
-                            Text { textFormat: Text.PlainText;
-                                text: app.clock(event.modelData.start)
-                                font.family: "JetBrains Mono"; font.pixelSize: 22; font.weight: Font.Medium; font.letterSpacing: -0.6
-                                color: event.now ? home.c.ok : home.c.text
-                            }
-                            Text { textFormat: Text.PlainText;
-                                text: app.day(event.modelData.start)
-                                font.pixelSize: 12; color: home.c.muted
-                                elide: Text.ElideRight; Layout.maximumWidth: 90
-                            }
-                        }
-                        Rectangle { implicitWidth: 1; Layout.fillHeight: true; Layout.topMargin: 16; Layout.bottomMargin: 16; color: home.c.hairline }
-                        RoomAvatar { size: 36; source: event.modelData.avatar; name: event.modelData.room }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: event.modelData.title; elide: Text.ElideRight; font.pixelSize: 15; font.weight: Font.DemiBold; color: home.c.text }
-                            Text { textFormat: Text.PlainText;
-                                Layout.fillWidth: true
-                                text: event.now ? (event.modelData.active ? app.t.call_ongoing : app.t.starting_soon)
-                                      : app.t.until.replace("%1", app.clock(event.modelData.end)) + (event.modelData.invited ? " · " + app.plural("invited_count", event.modelData.invited) : "")
-                                elide: Text.ElideRight
-                                font.pixelSize: 13
-                                color: event.now ? home.c.okInk : home.c.muted
-                            }
-                        }
-                        OButton {
-                            text: app.t.open; kind: "quiet"
-                            onClicked: meet.open(event.modelData.token)
-                        }
-                        OButton {
-                            kind: event.now ? "primary" : "secondary"
-                            iconName: "video"; text: app.t.join_call
-                            onClicked: home.callRoom(event.modelData.token, true)
-                        }
-                    }
-                }
-            }
+                columns: home.wide ? 2 : 1
+                columnSpacing: 20; rowSpacing: 14
 
-            Heading { text: app.t.reminders; visible: home.reminders.length > 0 }
-            Repeater {
-                model: home.reminders
-                Surface {
-                    id: reminder
-                    required property var modelData
-                    Layout.fillWidth: true
-                    implicitHeight: 64
-                    radius: 10
+                // the meetings, then the bots
+                ColumnLayout {
+                    Layout.fillWidth: true; Layout.preferredWidth: 3
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 12
                     RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 16; anchors.rightMargin: 12
-                        spacing: 12
-                        Icon { name: "clock"; size: 18; color: home.c.saffronInk }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 1
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: reminder.modelData.name + " · " + app.when(reminder.modelData.at); font.pixelSize: 12; font.weight: Font.DemiBold; color: home.c.saffronInk; elide: Text.ElideRight }
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: reminder.modelData.text; font.pixelSize: 13; color: home.c.body; elide: Text.ElideRight }
+                        Layout.fillWidth: true
+                        Heading { text: home.anyToday ? app.t.today : app.t.upcoming; Layout.fillWidth: true }
+                        Text {
+                            objectName: "homeCalendar"
+                            Layout.topMargin: 10
+                            text: "<a href='#'>" + app.t.open_calendar + "</a>"
+                            textFormat: Text.StyledText; linkColor: home.c.action; font.pixelSize: 13
+                            onLinkActivated: app.openCloud("/apps/calendar/")
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
                         }
-                        OButton {
-                            text: app.t.see; kind: "quiet"
-                            onClicked: { meet.open(reminder.modelData.token); Qt.callLater(() => meet.jumpTo(reminder.modelData.id)) }
+                    }
+                    Surface {
+                        visible: home.coming.length === 0
+                        Layout.fillWidth: true
+                        implicitHeight: emptyCol.implicitHeight + 40
+                        raised: false
+                        color: Qt.alpha(home.c.card, 0.6)
+                        ColumnLayout {
+                            id: emptyCol
+                            anchors.centerIn: parent
+                            width: parent.width - 48
+                            spacing: 10
+                            Rectangle {
+                                Layout.alignment: Qt.AlignHCenter
+                                implicitWidth: 44; implicitHeight: 44; radius: 12
+                                color: Qt.alpha(home.c.famCommunicate, theme.dark ? 0.22 : 0.10)
+                                Icon { anchors.centerIn: parent; name: "calendar"; size: 20; color: home.c.famCommunicate }
+                            }
+                            Text { Layout.fillWidth: true; text: app.t.home_no_upcoming; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 13; color: home.c.muted }
+                            OButton { Layout.alignment: Qt.AlignHCenter; iconName: "calendar"; height_: 30; text: app.t.home_plan; onClicked: home.planWanted() }
+                        }
+                    }
+                    Repeater {
+                        model: home.coming
+                        Surface {
+                            id: event
+                            required property var modelData
+                            readonly property bool now: home.soon(modelData)
+                            Layout.fillWidth: true
+                            implicitHeight: 84
+                            gradient: now ? live : null
+                            Gradient {
+                                id: live
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: Qt.tint(home.c.card, Qt.alpha(home.c.ok, theme.dark ? 0.18 : 0.10)) }
+                                GradientStop { position: 0.6; color: home.c.card }
+                            }
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18; anchors.rightMargin: 14
+                                spacing: 14
+                                ColumnLayout {
+                                    Layout.preferredWidth: 70
+                                    spacing: 0
+                                    Text { textFormat: Text.PlainText; text: app.clock(event.modelData.start)
+                                           font.family: "JetBrains Mono"; font.pixelSize: 20; font.weight: Font.Medium; font.letterSpacing: -0.6
+                                           color: event.now ? home.c.ok : home.c.text }
+                                    Text { textFormat: Text.PlainText; text: app.day(event.modelData.start); font.pixelSize: 12; color: home.c.muted
+                                           elide: Text.ElideRight; Layout.maximumWidth: 80 }
+                                }
+                                Rectangle { implicitWidth: 1; Layout.fillHeight: true; Layout.topMargin: 16; Layout.bottomMargin: 16; color: home.c.hairline }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: event.modelData.title; elide: Text.ElideRight; font.pixelSize: 15; font.weight: Font.DemiBold; color: home.c.text }
+                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true
+                                           text: event.now ? (event.modelData.active ? app.t.call_ongoing : app.t.starting_soon)
+                                                 : app.t.until.replace("%1", app.clock(event.modelData.end)) + (event.modelData.invited ? " · " + app.plural("invited_count", event.modelData.invited) : "")
+                                           elide: Text.ElideRight; font.pixelSize: 13; color: event.now ? home.c.okInk : home.c.muted }
+                                }
+                                OButton {
+                                    kind: event.now ? "primary" : "quiet"
+                                    iconName: event.now ? "video" : ""
+                                    text: event.now ? app.t.join_call : app.t.open
+                                    onClicked: event.now ? home.callRoom(event.modelData.token, true) : meet.open(event.modelData.token)
+                                }
+                            }
+                        }
+                    }
+
+                    Heading { text: app.t.your_bots; visible: home.bots.length > 0 }
+                    Flow {
+                        visible: home.bots.length > 0
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Repeater {
+                            model: home.bots
+                            AbstractButton {
+                                id: botCard
+                                required property var modelData
+                                objectName: "homeBot"
+                                width: Math.max(180, (parent.width - 24) / 3)
+                                implicitHeight: 72
+                                enabled: modelData.alive && modelData.token !== ""
+                                hoverEnabled: true
+                                Accessible.name: modelData.name
+                                onClicked: meet.open(modelData.token)
+                                background: Surface { raised: true; radius: 12; color: botCard.hovered ? Qt.tint(home.c.card, Qt.alpha(home.c.famCommunicate, 0.06)) : home.c.card
+                                                      opacity: botCard.enabled ? 1 : 0.55 }
+                                contentItem: RowLayout {
+                                    spacing: 12
+                                    BotFace { Layout.leftMargin: 14; face: botCard.modelData.face; size: 40; busy: botCard.modelData.online && botCard.modelData.busy }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true; Layout.rightMargin: 12
+                                        spacing: 2
+                                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: botCard.modelData.name; elide: Text.ElideRight; font.pixelSize: 14; font.weight: Font.DemiBold; color: home.c.text }
+                                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; font.pixelSize: 12; color: home.c.muted
+                                               text: botCard.modelData.room && botCard.modelData.room !== botCard.modelData.name
+                                                     ? (botCard.modelData.online ? app.t.bot_online_in : app.t.bot_offline_in).replace("%1", botCard.modelData.room)
+                                                     : (botCard.modelData.online ? app.t.bot_online : app.t.bot_offline) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // what waits for you, then the reminders
+                ColumnLayout {
+                    Layout.fillWidth: true; Layout.preferredWidth: 2
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 8
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Heading { text: app.t.waiting_you; Layout.fillWidth: true }
+                        Text {
+                            visible: home.waiting.length > 6
+                            Layout.topMargin: 10
+                            text: "<a href='#'>" + app.t.see_all_unread + "</a>"
+                            textFormat: Text.StyledText; linkColor: home.c.action; font.pixelSize: 13
+                            onLinkActivated: meet.setFilter("unread")
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                        }
+                    }
+                    Repeater {
+                        model: home.invitations
+                        Surface {
+                            id: invite
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: 64; radius: 10
+                            RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10
+                                spacing: 10
+                                Rectangle { implicitWidth: 36; implicitHeight: 36; radius: 18; color: Qt.alpha(home.c.famCommunicate, 0.14)
+                                            Icon { anchors.centerIn: parent; name: "globe"; size: 16; color: home.c.famCommunicate } }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 1
+                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: invite.modelData.room; elide: Text.ElideRight; font.pixelSize: 14; font.weight: Font.DemiBold; color: home.c.text }
+                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; font.pixelSize: 12; color: home.c.muted
+                                           text: app.t.invitation_from.replace("%1", invite.modelData.from).replace("%2", invite.modelData.server) }
+                                }
+                                OButton { kind: "primary"; height_: 28; text: app.t.accept_invitation; onClicked: meet.answerInvitation(invite.modelData.id, true) }
+                                OButton { kind: "quiet"; height_: 28; text: app.t.decline; onClicked: meet.answerInvitation(invite.modelData.id, false) }
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: home.waiting.slice(0, 6)
+                        AbstractButton {
+                            id: wait
+                            required property var modelData
+                            objectName: "homeWaiting"
+                            Layout.fillWidth: true
+                            implicitHeight: 60
+                            hoverEnabled: true
+                            Accessible.name: modelData.name
+                            onClicked: meet.open(modelData.token)
+                            background: Surface { radius: 10; color: wait.hovered ? Qt.tint(home.c.card, Qt.alpha(home.c.famCommunicate, 0.06)) : home.c.card }
+                            contentItem: RowLayout {
+                                spacing: 10
+                                RoomAvatar { Layout.leftMargin: 12; size: 36; source: wait.modelData.avatar; name: wait.modelData.name }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 1
+                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: wait.modelData.name; elide: Text.ElideRight; font.pixelSize: 14; font.weight: Font.DemiBold; color: home.c.text }
+                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: wait.modelData.preview; elide: Text.ElideRight; font.pixelSize: 12; color: home.c.muted }
+                                }
+                                Rectangle {
+                                    Layout.rightMargin: 12
+                                    implicitWidth: Math.max(22, waitCount.implicitWidth + 12); implicitHeight: 20; radius: 10
+                                    color: wait.modelData.mention && wait.modelData.type !== 1 ? home.c.saffron : home.c.action
+                                    Text { id: waitCount; anchors.centerIn: parent; font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Bold
+                                           text: wait.modelData.mention && wait.modelData.type !== 1 ? "@" : (wait.modelData.unread > 99 ? "99+" : wait.modelData.unread)
+                                           color: wait.modelData.mention && wait.modelData.type !== 1 ? home.c.saffronText : home.c.actionText }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        objectName: "homeCaughtUp"
+                        visible: home.waiting.length === 0 && home.invitations.length === 0
+                        Layout.fillWidth: true
+                        implicitHeight: caught.implicitHeight + 28
+                        radius: 10
+                        color: "transparent"
+                        border.width: 1; border.color: home.c.line
+                        RowLayout {
+                            id: caught
+                            anchors.fill: parent; anchors.margins: 14
+                            spacing: 12
+                            Rectangle { implicitWidth: 36; implicitHeight: 36; radius: 10; color: Qt.alpha(home.c.ok, theme.dark ? 0.24 : 0.14)
+                                        Icon { anchors.centerIn: parent; name: "check"; size: 16; color: home.c.ok } }
+                            ColumnLayout {
+                                Layout.fillWidth: true; spacing: 2
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.all_caught_up; font.pixelSize: 14; font.weight: Font.DemiBold; color: home.c.text }
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.all_caught_up_lead; wrapMode: Text.WordWrap; font.pixelSize: 12; color: home.c.muted }
+                            }
+                        }
+                    }
+
+                    Heading { text: app.t.reminders; visible: home.reminders.length > 0 }
+                    Repeater {
+                        model: home.reminders
+                        Surface {
+                            id: reminder
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: 64
+                            radius: 10
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 16; anchors.rightMargin: 12
+                                spacing: 12
+                                Icon { name: "clock"; size: 18; color: home.c.saffronInk }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: reminder.modelData.name + " · " + app.when(reminder.modelData.at); font.pixelSize: 12; font.weight: Font.DemiBold; color: home.c.saffronInk; elide: Text.ElideRight }
+                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: reminder.modelData.text; font.pixelSize: 13; color: home.c.body; elide: Text.ElideRight }
+                                }
+                                OButton {
+                                    text: app.t.see; kind: "quiet"
+                                    onClicked: { meet.open(reminder.modelData.token); Qt.callLater(() => meet.jumpTo(reminder.modelData.id)) }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
+
+    // N, P, C as on the web (not while typing, not over a dialog)
+    Shortcut { sequence: "N"; enabled: home.visible && !home.typing; onActivated: meet.meetNow(app.t.meeting_of.replace("%1", app.profile.name || "")) }
+    Shortcut { sequence: "P"; enabled: home.visible && !home.typing; onActivated: home.planWanted() }
+    Shortcut { sequence: "C"; enabled: home.visible && !home.typing; onActivated: home.newConversation() }
 
     ODialog {
         id: joinDialog

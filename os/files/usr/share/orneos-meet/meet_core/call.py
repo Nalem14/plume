@@ -70,6 +70,7 @@ class Call(QObject):
         self._rejoins = 0               # a long cut: the session of the conversation asked again (twice at most)
         self.detail = ""                # the last failure as the server told it (for the logs, never shown)
         self._phase = "idle"            # idle | preview | preparing | ready | joining | in_call | leaving | ended
+        self.recording_consent = False  # the person agreed to the recording (the check before the call, when asked)
         self.bridge = None
         self.channel = None
         self._done.connect(lambda cb, result: cb(result), Qt.ConnectionType.QueuedConnection)
@@ -245,11 +246,15 @@ class Call(QObject):
                 self._set_phase("ended")
                 self.send("leave")
                 self._bg(lambda: self.talk.leave(self.token), lambda _r: None)
-                self.failed.emit("network" if status == 0 else "call")
+                data = result[1] if isinstance(result, tuple) and len(result) > 1 else None
+                # Talk refuses the call without the consent to the recording, when the cloud or the conversation asks it
+                refused = isinstance(data, dict) and data.get("error") == "consent"
+                self.failed.emit("network" if status == 0 else ("consent" if refused else "call"))
                 return
             self._set_phase("in_call")
             self.send("inCall")
-        self._bg(lambda: self.talk.join_call(self.token, flags), then)
+        consent = self.recording_consent
+        self._bg(lambda: self.talk.join_call(self.token, flags, recording_consent=consent), then)
 
     @Slot(str, "QVariant")
     def send(self, cmd, value=None):

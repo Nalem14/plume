@@ -23,6 +23,17 @@ SYSTEM = ("You are Ornis, the assistant of Orneos, built into Meet, its chat and
           "Never invent facts that are not in the messages you were given.")
 
 
+# « Envoyer vers… »: what the message becomes, and how to write it (the same in Meet web's meet-ornis.js)
+SENDTO = {
+    "task": ("a task in their to-do list", "a short title starting with a verb, and in « text » the useful details "
+             "(who, what, context) in one to three short sentences."),
+    "note": ("a note", "a short title, and in « text » the content as a clear note in light Markdown (bullet points "
+             "when there are several items)."),
+    "card": ("a card of a Kanban board", "a short title starting with a verb, and in « text » a description in light Markdown."),
+    "event": ("an event in their calendar", "a short title for the event, and in « text » a short description."),
+}
+
+
 def _clean(text):
     text = re.sub(r"(?s)^\s*<think>.*?</think>", "", text or "").strip()
     return re.sub(r"(?s)^```[a-z]*\n(.*)\n```$", r"\1", text).strip()
@@ -49,7 +60,7 @@ class Ornis(QObject):
     @Slot(str, "QVariantMap", result=int)
     def ask(self, kind, data):
         """kind: summary | minutes | tasks | replies | ask {room, lines: ["Name (HH:MM): text"], question, me}
-        | translate {text}. tasks and replies answer JSON (as text)."""
+        | translate {text} | sendto {target, text, author, room, today} (a JSON object). tasks and replies answer JSON (as text)."""
         data = {k: (v.toVariant() if hasattr(v, "toVariant") else v) for k, v in dict(data).items()}
         self._next += 1
         request = self._next
@@ -104,6 +115,13 @@ class Ornis(QObject):
                     f"In {lang}, sum them up for them in a few bullet points: what was said or decided, who asks "
                     "them something (with their name), and what is still open. Short, light Markdown, no headings.\n\n"
                     + lines)
+        if kind == "sendto":
+            goal = SENDTO.get(data.get("target"), SENDTO["task"])
+            return (f"Here is a message from « {data.get('author', '')} » in the conversation « {room} ». The person wants "
+                    f"to turn it into {goal[0]}. In {lang}, write {goal[1]} Answer with a JSON object only: "
+                    '{"title": "...", "text": "...", "date": "YYYY-MM-DD or empty", "time": "HH:MM or empty"}; date and '
+                    "time only when the message says when (« tomorrow », « Monday »… counted from today), never invented."
+                    "\n\nThe message: " + str(data.get("text") or "")[:LIMIT] + "\n\nToday: " + str(data.get("today") or ""))
         return (f"Translate this message into {lang}. If it is already in {lang}, translate it into English. "
                 "Keep the tone, the names, the emojis and the Markdown.\n\n" + str(data.get("text") or "")[:LIMIT])
 

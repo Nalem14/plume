@@ -378,7 +378,8 @@ Rectangle {
                     TextArea {
                         id: field
                         objectName: "composerField"
-                        placeholderText: meet.room.name ? app.t.write_to.replace("%1", meet.room.name) : app.t.write
+                        // narrow: « Écrire… » alone (the name of the conversation would wrap the line)
+                        placeholderText: meet.room.name && composer.width >= 520 ? app.t.write_to.replace("%1", meet.room.name) : app.t.write
                         placeholderTextColor: composer.c.faint
                         wrapMode: TextArea.Wrap
                         font.pixelSize: 14

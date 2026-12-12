@@ -59,6 +59,7 @@ Item {
             else if (message) toast.show(message)
         }
         function onMeetingReady(token) { win.startCall(token, true) }
+        function onSendToWanted(message, place) { sendTo.start(message, place) }
         function onRoomChanged() { if (meet.thread.token && meet.thread.token !== meet.current) meet.closeThread() }
     }
     Connections {
@@ -302,4 +303,10 @@ Item {
         footer: [OButton { kind: "primary"; text: app.t.ok; onClicked: problem.close() }]
     }
     Toast { id: toast }
+    // « Envoyer vers… » on a message (MessageRow, from the chat or a thread)
+    SendToDialog {
+        id: sendTo
+        objectName: "sendToDialog"
+        onCreated: (text, url) => toast.show(text, url ? app.t.st_open : "", url ? () => app.openUrl(url) : null, 8)
+    }
 }

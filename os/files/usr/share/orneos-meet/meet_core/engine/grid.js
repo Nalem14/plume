@@ -201,14 +201,15 @@ class Grid {
     }
 
     alone(on) {
-        let el = document.querySelector('.alone')
+        const host = this.root.parentElement || document.body
+        let el = host.querySelector(':scope > .alone')
         if (on && !el) {
             el = document.createElement('div')
             el.className = 'alone'
             el.innerHTML = '<strong></strong><span></span>'
             el.querySelector('strong').textContent = Grid.text('aloneTitle')
             el.querySelector('span').textContent = Grid.text('aloneBody')
-            document.body.appendChild(el)
+            host.appendChild(el)
         } else if (!on && el) {
             el.remove()
         }

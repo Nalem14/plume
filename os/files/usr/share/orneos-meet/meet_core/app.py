@@ -37,6 +37,14 @@ PREFS = {
     "badge": True,
     "quick_reactions": ["👍", "👀", "🎉"],   # pinned beside a message (made for work: « vu », « bravo »)
     "recent_emojis": [],         # the last ones used, first in the picker
+    # the list (kept here too: without Meet web, this computer is where they live)
+    "sidebar": "",               # the sections last read from Meet web (JSON), shown before it answers
+    "sort": "activity",          # activity | alpha
+    "list_sections": "yes",      # Groupes / Conversations / Bots
+    "fold_groups": "no",
+    "fold_direct": "no",
+    "fold_bots": "no",
+    "sendto": "{}",              # « Envoyer vers… »: the last place, list, folder, board, column, calendar (JSON)
 }
 
 

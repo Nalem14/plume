@@ -210,6 +210,7 @@ class Library(QObject):
     searchDone = Signal("QVariantList")
     typingChanged = Signal()
     extrasChanged = Signal()          # pinned message, scheduled, bans, breakout rooms, threads of the open one
+    autoshareChanged = Signal()       # « Partager mes enregistrements dans la conversation » (Meet web's preference)
     homeChanged = Signal()            # upcoming meetings, reminders, calendars (the home of Meet)
     meetingReady = Signal(str)        # « Nouvelle réunion »: its conversation, to call at once
     settingsChanged = Signal()        # the bots of the open conversation (its settings window)
@@ -231,6 +232,10 @@ class Library(QObject):
         self._store = None
         self._state = "loading"       # loading | ready | offline | signed_out
         self._rooms = []              # as Talk gives them
+        # the list in sections (Meet web's: GET /apps/meet/api/sidebar), the last one read kept for the next start
+        self._sidebar = {"sections": [], "rooms": {}, "bots": [], "prefs": {}}
+        self._sidebar_ok = False      # the account has Meet web (its own sections, kept on the server)
+        self._last_sidebar = 0.0
         self._filter = app.pref("filter")
         self._query = ""
         self._current = ""
@@ -256,7 +261,7 @@ class Library(QObject):
         self._reactors = {}           # (token, message id) -> {emoji: [names]}
         self._jump_after = 0          # a link to a message: shown once the conversation is open
         self._typing = {}
-        self._extras = {"pinned": {}, "scheduled": [], "bans": [], "breakout": [], "threads": []}
+        self._extras = {"pinned": {}, "scheduled": [], "bans": [], "breakout": [], "threads": [], "recordings": []}
         self._followed = []
         self._settings = {"bots": [], "loaded": False}
         self._shared = {"loaded": False, "kinds": []}
@@ -361,6 +366,15 @@ class Library(QObject):
         except sqlite3.Error:
             self._store = Store(user, path=system.DATA / f"meet-{uuid.uuid4().hex[:6]}.db")
         self._rooms = self._store.rooms()
+        try:                                          # the last list in sections read, until the server answers
+            cached = json.loads(self.app.pref("sidebar") or "null")
+        except ValueError:
+            cached = None
+        if isinstance(cached, dict) and isinstance(cached.get("rooms"), dict):
+            self._sidebar, self._sidebar_ok = cached, True
+        else:
+            self._sidebar = {"sections": [], "rooms": {}, "bots": [],
+                             "prefs": {"sort": self.app.pref("sort") or "activity", "list-sections": self.app.pref("list_sections") or "yes"}}
         self._set_state("ready" if self._rooms else "loading")
         self.changed.emit()
         self._publish_badge()
@@ -575,9 +589,267 @@ class Library(QObject):
             if self._query and self._query not in (r.get("displayName") or "").lower():
                 continue
             rows.append(self._room_row(r))
-        # favourites first, then by activity (Talk's order)
-        rows.sort(key=lambda row: (not row["favorite"], -row["activity"]))
+        # favourites first, then by activity (Talk's order) or by name (« Par nom », the same choice as the web)
+        if (self._sidebar.get("prefs") or {}).get("sort") == "alphabetical":
+            rows.sort(key=lambda row: (not row["favorite"], row["name"].lower()))
+        else:
+            rows.sort(key=lambda row: (not row["favorite"], -row["activity"]))
+        if self._filter == "all" and not self._query and self.sectioned:
+            return self._in_sections(rows)
         return rows
+
+    # ---- the list in sections, as Meet web: Groupes (and the person's own sections), Conversations, Bots ----------
+    @Property(bool, notify=changed)
+    def sectioned(self):
+        return (self._sidebar.get("prefs") or {}).get("list-sections", "yes") != "no"
+
+    @Property(bool, notify=changed)
+    def ownSections(self):
+        """The person may make their own sections (their account has Meet web, which keeps them)."""
+        return self._sidebar_ok
+
+    @Property(str, notify=changed)
+    def listSort(self):
+        return (self._sidebar.get("prefs") or {}).get("sort") or "activity"
+
+    @js_property(notify=changed)
+    def sections(self):
+        return [dict(x) for x in self._sidebar.get("sections") or []]
+
+    def _kind(self, row):
+        if row["token"] in (self._sidebar.get("bots") or []):
+            return "bots"
+        return "groups" if row["type"] in (api.GROUP, api.PUBLIC) else "direct"
+
+    def _folded(self, key):
+        prefs = self._sidebar.get("prefs") or {}
+        if self._sidebar_ok:
+            return prefs.get("fold-" + key) == "yes"
+        return self.app.pref("fold_" + key) == "yes"          # without Meet web: kept on this computer
+
+    def _in_sections(self, rows):
+        """Rows and titles in one list (a title: {"header": …}); a folded section keeps its unread conversations and
+        the open one in sight."""
+        def asks(r):
+            return r["token"] == self._current or (r["unread"] and not r["muted"]) or r["mention"]
+
+        def head(key, label, inside, folded, sub=False, section_id=0, first=False):
+            unread = sum(r["unread"] for r in inside if not r["muted"])
+            return {"header": key, "token": "", "label": label, "folded": folded, "sub": sub, "sectionId": section_id,
+                    "unread": unread, "at": any(r["mention"] for r in inside), "empty": not inside, "first": first,
+                    # what a conversation's row reads (the delegate holds both, the row hidden): no undefined
+                    "name": label, "favorite": False, "muted": False, "hasCall": False, "preview": "", "mention": False}
+
+        by = {"groups": [], "direct": [], "bots": []}
+        for r in rows:
+            r["kind"] = self._kind(r)
+            by[r["kind"]].append(r)
+        own = self._sidebar.get("sections") or []
+        placed = self._sidebar.get("rooms") or {}
+        ids = [int(x["id"]) for x in own]
+        out, first = [], True
+        if by["groups"] or own:
+            folded = self._folded("groups")
+            out.append(head("groups", self._t["sec_groups"], by["groups"], folded, first=True))
+            first = False
+            loose = [r for r in by["groups"] if int(placed.get(r["token"]) or 0) not in ids]
+            for sec in own:
+                sid = int(sec["id"])
+                order = self._sidebar.get("order") or {}
+                inside = sorted([r for r in by["groups"] if int(placed.get(r["token"]) or 0) == sid],
+                                key=lambda r: int(order.get(r["token"]) or 0))     # the person's own order (dragged)
+                if folded:
+                    out += [dict(r, sectionId=sid) for r in inside if asks(r)]
+                    continue
+                out.append(head("section", sec["name"], inside, bool(sec.get("collapsed")), True, sid))
+                out += [dict(r, sectionId=sid) for r in inside if not sec.get("collapsed") or asks(r)]
+            if own and loose and not folded:
+                out.append(head("other", self._t["sec_other"], loose, False, True))
+            out += [r for r in loose if not folded or asks(r)]
+        for key in ("direct", "bots"):
+            if by[key]:
+                folded = self._folded(key)
+                out.append(head(key, self._t["sec_" + key], by[key], folded, first=first))
+                first = False
+                out += [r for r in by[key] if not folded or asks(r)]
+        return out
+
+    @Slot()
+    def loadSidebar(self):
+        talk = self._talk
+        if talk is None:
+            return
+        self._last_sidebar = time.time()
+
+        def then(result):
+            status, data = result if isinstance(result, tuple) else (0, None)
+            if talk is not self._talk or status == 0:
+                return                 # offline: the last one read stays
+            if status == 200 and isinstance(data, dict):
+                rooms = data.get("rooms")
+                order = data.get("order")
+                self._sidebar = {"sections": list(data.get("sections") or []), "rooms": rooms if isinstance(rooms, dict) else {},
+                                 "order": order if isinstance(order, dict) else {},
+                                 "bots": list(data.get("bots") or []), "prefs": dict(data.get("prefs") or {})}
+                self._sidebar_ok = True
+            else:                      # no Meet web for this account: groups and conversations apart, no own sections
+                self._sidebar = {"sections": [], "rooms": {}, "bots": [], "prefs": {}}
+                self._sidebar_ok = False
+            self.app.setPref("sidebar", json.dumps(self._sidebar) if self._sidebar_ok else "")
+            self.changed.emit()
+        self._bg(lambda: talk.sidebar(), then)
+
+    def _sidebar_change(self, apply, call, revert=None):
+        """Changed here at once, then on the server; put back if it refuses."""
+        before = json.loads(json.dumps(self._sidebar))
+        apply(self._sidebar)
+        self.changed.emit()
+        talk = self._talk
+
+        def then(result):
+            status = result[0] if isinstance(result, tuple) else 0
+            if status in (200, 201):
+                self.app.setPref("sidebar", json.dumps(self._sidebar))
+                return
+            self._sidebar = before
+            self.changed.emit()
+            self.done.emit("sections", False, self._t["offline_action"] if status == 0 else self._t["room_action_failed"])
+        if talk is not None:
+            self._bg(lambda: call(talk), then)
+
+    @Slot(str, int)
+    def foldSection(self, key, section_id):
+        """A title of the list clicked: folded or unfolded (kept on the server, the same on the web)."""
+        if key in ("section",):
+            def apply(sb):
+                for x in sb["sections"]:
+                    if int(x["id"]) == section_id:
+                        x["collapsed"] = not x.get("collapsed")
+            now = not next((x.get("collapsed") for x in self._sidebar["sections"] if int(x["id"]) == section_id), False)
+            self._sidebar_change(apply, lambda t: t.update_section(section_id, collapsed=now))
+            return
+        if key not in ("groups", "direct", "bots"):
+            return
+        value = "no" if self._folded(key) else "yes"
+        if not self._sidebar_ok:
+            self.app.setPref("fold_" + key, value)
+            self.changed.emit()
+            return
+        self._sidebar_change(lambda sb: sb["prefs"].__setitem__("fold-" + key, value),
+                             lambda t: t.set_meet_pref("fold-" + key, value))
+
+    @Slot(str)
+    @Slot(str, str)
+    def newSection(self, name, token=""):
+        talk, name = self._talk, " ".join(name.split())[:40]
+        if talk is None or not name or not self._sidebar_ok:
+            return
+
+        def then(result):
+            status, data = result if isinstance(result, tuple) else (0, None)
+            if status in (200, 201) and isinstance(data, dict) and data.get("id"):
+                self._sidebar["sections"].append({"id": int(data["id"]), "name": data.get("name") or name, "collapsed": False})
+                if self._folded("groups"):
+                    self._sidebar["prefs"]["fold-groups"] = "no"
+                    self._bg(lambda: talk.set_meet_pref("fold-groups", "no"))
+                self.changed.emit()
+                if token:
+                    self.placeRoom(token, int(data["id"]))
+                return
+            self.done.emit("sections", False, self._t["offline_action"] if status == 0 else self._t["section_limit"])
+        self._bg(lambda: talk.create_section(name), then)
+
+    @Slot(int, str)
+    def renameSection(self, section_id, name):
+        name = " ".join(name.split())[:40]
+        if not name:
+            return
+
+        def apply(sb):
+            for x in sb["sections"]:
+                if int(x["id"]) == section_id:
+                    x["name"] = name
+        self._sidebar_change(apply, lambda t: t.update_section(section_id, name=name))
+
+    @Slot(int, int)
+    def moveSection(self, section_id, delta):
+        ids = [int(x["id"]) for x in self._sidebar["sections"]]
+        if section_id not in ids:
+            return
+        i = ids.index(section_id)
+        j = max(0, min(len(ids) - 1, i + delta))
+        if i == j:
+            return
+
+        def apply(sb):
+            sb["sections"].insert(j, sb["sections"].pop(i))
+        self._sidebar_change(apply, lambda t: t.order_sections([int(x["id"]) for x in self._sidebar["sections"]]))
+
+    @Slot(int)
+    def deleteSection(self, section_id):
+        def apply(sb):
+            sb["sections"] = [x for x in sb["sections"] if int(x["id"]) != section_id]
+            sb["rooms"] = {k: v for k, v in sb["rooms"].items() if int(v) != section_id}
+        self._sidebar_change(apply, lambda t: t.delete_section(section_id))
+
+    @Slot(str, int)
+    def placeRoom(self, token, section_id):
+        """« Ranger dans… »: a group into one of the person's sections (0: none)."""
+        if not token or int(self._sidebar["rooms"].get(token) or 0) == section_id:
+            return
+
+        def apply(sb):
+            if section_id:
+                sb["rooms"][token] = section_id
+            else:
+                sb["rooms"].pop(token, None)
+        self._sidebar_change(apply, lambda t: t.place_room(token, section_id))
+
+    @Slot(str, int, str, bool)
+    def putRoomAt(self, token, section_id, near, before):
+        """A group dragged next to another one of a section: into it, at that place (the same as the web)."""
+        placed = self._sidebar["rooms"]
+        order = self._sidebar.setdefault("order", {})
+        tokens = [r["token"] for r in sorted((r for r in self._rooms if int(placed.get(r["token"]) or 0) == section_id
+                                              and r["token"] != token), key=lambda r: int(order.get(r["token"]) or 0))]
+        i = tokens.index(near) if near in tokens else len(tokens)
+        tokens.insert(i if before else i + 1, token)
+
+        def apply(sb):
+            sb["rooms"][token] = section_id
+            sb.setdefault("order", {}).update({tk: k + 1 for k, tk in enumerate(tokens)})
+        self._sidebar_change(apply, lambda t: t.order_rooms(section_id, tokens))
+
+    @Slot(str, result=str)
+    def roomKind(self, token):
+        row = next((r for r in self._rooms if r["token"] == token), None)
+        return self._kind(self._room_row(row)) if row else ""
+
+    @Slot(str, result=int)
+    def roomSection(self, token):
+        return int(self._sidebar["rooms"].get(token) or 0)
+
+    @Slot(str)
+    def setSort(self, value):
+        """« Par activité » or « Par nom », the same as the web when the account has it."""
+        if value not in ("activity", "alphabetical"):
+            return
+        if not self._sidebar_ok:
+            self._sidebar["prefs"]["sort"] = value
+            self.app.setPref("sort", value)
+            self.changed.emit()
+            return
+        self._sidebar_change(lambda sb: sb["prefs"].__setitem__("sort", value), lambda t: t.set_meet_pref("sort", value))
+
+    @Slot(bool)
+    def setSectioned(self, on):
+        value = "yes" if on else "no"
+        if not self._sidebar_ok:
+            self._sidebar["prefs"]["list-sections"] = value
+            self.app.setPref("list_sections", value)
+            self.changed.emit()
+            return
+        self._sidebar_change(lambda sb: sb["prefs"].__setitem__("list-sections", value), lambda t: t.set_meet_pref("list-sections", value))
 
     @js_property(notify=changed)
     def allRooms(self):
@@ -684,6 +956,16 @@ class Library(QObject):
             "parentToken": str(r.get("objectId") or "") if r.get("objectType") == "room" else "",
             "threads": bool(self._talk and self._talk.has("threads")),
             "canBan": bool(self._talk and self._talk.has("ban-v1")),
+            # the recording of the call (Talk: 0 none, 1 video, 2 audio, 3/4 starting, 5 failed) and the consent it asks
+            "callRecording": int(r.get("callRecording") or 0),
+            "recordingConsent": int(r.get("recordingConsent") or 0),
+            "canRecord": bool(self._talk and self._talk.has("recording-v1") and self._talk.config("call", "recording", False)
+                              and ptype in (api.OWNER, api.MODERATOR) and int(r.get("type") or 0) not in (api.CHANGELOG, api.NOTE_TO_SELF)),
+            # consent asked before joining: always (cloud at 1), or when the conversation asks it (cloud at 2)
+            "needsConsent": bool(self._talk and self._talk.has("recording-consent")
+                                 and (int(self._talk.config("call", "recording-consent", 0) or 0) == 1
+                                      or (int(self._talk.config("call", "recording-consent", 0) or 0) == 2
+                                          and int(r.get("recordingConsent") or 0) > 0))),
             # the settings of Talk web (ConversationSettings.qml), each one only when the cloud has it
             "notifyCalls": int(r.get("notificationCalls") or 0) == 1,
             "important": bool(r.get("isImportant")), "sensitive": bool(r.get("isSensitive")),
@@ -947,6 +1229,9 @@ class Library(QObject):
                 if last.get("actorId") != self._talk.user and not last.get("systemMessage"):
                     self._tell(r, last)
             self._missed_check(r, old)
+        # a conversation new to the list (a bot set up, a group joined): is it a bot's? asked again
+        if (before and any(r["token"] not in before for r in rooms)) or time.time() - self._last_sidebar > 300:
+            self.loadSidebar()
         if self._current:
             room = next((r for r in rooms if r["token"] == self._current), None)
             if room is None:
@@ -1083,7 +1368,7 @@ class Library(QObject):
         self.settingsChanged.emit()
         self.sharedChanged.emit()
         self._loading_older = False
-        self._extras = {"pinned": {}, "scheduled": [], "bans": [], "breakout": [], "threads": []}
+        self._extras = {"pinned": {}, "scheduled": [], "bans": [], "breakout": [], "threads": [], "recordings": []}
         self.extrasChanged.emit()
         cached = self._store.messages(token) if self._store else []
         self.model.reset(self._rows(cached, pending=self._store.outbox(token) if self._store else []))
@@ -1208,7 +1493,7 @@ class Library(QObject):
         self._gen += 1
         self._jump_after = 0
         self.presence.follow("")
-        self._extras = {"pinned": {}, "scheduled": [], "bans": [], "breakout": [], "threads": []}
+        self._extras = {"pinned": {}, "scheduled": [], "bans": [], "breakout": [], "threads": [], "recordings": []}
         self.extrasChanged.emit()
         self._current = ""
         self._room = {}
@@ -1940,6 +2225,9 @@ class Library(QObject):
     gifsFound = Signal(str, "QVariantList")   # term, [{id, title, url}]
     previewReady = Signal(str)        # a link's preview now known (its address)
     cardReady = Signal(int)           # the cards of a webhook's message now known (its id)
+    sendToWanted = Signal("QVariantMap", str)    # « Envoyer vers… » on a message: {id, plain, name}, the place
+    sendToLoaded = Signal(str, "QVariantList")   # what a place offers: lists, calendars, folders, boards, columns
+    sentTo = Signal(bool, str, str)              # created?, the message (or why not), the link to open it
 
     @Slot(str, bool, result=str)
     def gif(self, gif_id, small):
@@ -2403,6 +2691,206 @@ class Library(QObject):
                                                     for b in self._settings["bots"]])
         self.settingsChanged.emit()
         self._act(lambda t, k: t.set_bot(k, bot_id, on), "bot", reload_extras=False)
+
+    # ---- « Envoyer vers… » (as Meet web's meet-sendto.js): a task, a note, a Kanban card, an event ---------------
+    @js_property(notify=roomChanged)
+    def sendTargets(self):
+        """The places the account has: task and event always (the calendar of the cloud), note with Notes, card with
+        Deck (the Kanban)."""
+        talk = self._talk
+        if talk is None:
+            return []
+        out = ["task"]
+        if talk.has_app("notes"):
+            out.append("note")
+        if talk.has_app("deck"):
+            out.append("card")
+        return out + ["event"]
+
+    @Slot("QVariantMap", str)
+    def askSendTo(self, message, target):
+        self.sendToWanted.emit(message, target)
+
+    @Slot(result="QVariantMap")
+    def sendToMemory(self):
+        try:
+            data = json.loads(self.app.pref("sendto") or "{}")
+        except (TypeError, ValueError):
+            data = {}
+        return data if isinstance(data, dict) else {}
+
+    def _send_remember(self, **patch):
+        data = self.sendToMemory()
+        data.update(patch)
+        self.app.setPref("sendto", json.dumps(data))
+
+    @Slot(str)
+    def sendToLoad(self, what):
+        """What a place offers, then sendToLoaded(what, [{value, text}]): task (lists), event (calendars), note
+        (folders in use), card (boards). A list of tasks or a calendar the account lacks is offered as « new »."""
+        talk = self._talk
+        if talk is None:
+            return
+
+        def work():
+            if what in ("task", "event"):
+                cals = talk.calendars()
+                if cals is None:
+                    return None
+                mine = [{"value": c["href"], "text": c["name"]} for c in cals if c["tasks" if what == "task" else "events"]]
+                return mine or [{"value": "new", "text": self._t["st_new_list" if what == "task" else "st_new_cal"]}]
+            if what == "note":
+                cats = talk.notes_categories()
+                return None if cats is None else [{"value": c, "text": c} for c in cats]
+            if what == "card":
+                boards = talk.deck_boards()
+                return None if boards is None else [{"value": str(b["id"]), "text": b["title"]} for b in boards]
+            return []
+
+        def then(result):
+            if isinstance(result, Exception) or result is None:
+                self.sendToLoaded.emit(what + ":failed", [])
+            else:
+                self.sendToLoaded.emit(what, result)
+        self._bg(work, then)
+
+    @Slot(str)
+    def sendToStacks(self, board):
+        talk = self._talk
+        if talk is None or not board:
+            return
+
+        def then(result):
+            ok = not isinstance(result, Exception) and result is not None
+            self.sendToLoaded.emit("stacks:" + board if ok else "stacks:failed",
+                                   [{"value": str(x["id"]), "text": x["title"]} for x in result] if ok else [])
+        self._bg(lambda: talk.deck_stacks(board), then)
+
+    @staticmethod
+    def _ics(text):
+        return str(text).replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r\n", "\\n").replace("\n", "\\n")
+
+    @staticmethod
+    def _fold(line):
+        """An iCalendar line folded at 75 octets (RFC 5545)."""
+        out, cur, size = [], "", 0
+        for ch in line:
+            n = len(ch.encode("utf-8"))
+            if size + n > (74 if out else 75):
+                out.append(cur)
+                cur, size = "", 0
+            cur += ch
+            size += n
+        out.append(cur)
+        return "\r\n ".join(out)
+
+    @staticmethod
+    def _utc(date, clock):
+        """A local day and time (YYYY-MM-DD, HH:MM) as an iCalendar UTC time."""
+        local = datetime.datetime.strptime(f"{date} {clock}", "%Y-%m-%d %H:%M").astimezone()
+        return local.astimezone(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+    @Slot("QVariantMap")
+    def sendTo(self, form):
+        """Create what the dialog holds: {target, title, text, withLink, messageId, author, list, due, dueTime,
+        folder, board, stack, cardDue, calendar, date, start, end, allDay}. Then sentTo(ok, message, url)."""
+        form = {k: (v.toVariant() if hasattr(v, "toVariant") else v) for k, v in dict(form).items()}
+        talk, token = self._talk, self._current
+        if talk is None or not token:
+            return
+        target = form.get("target") or "task"
+        title = str(form.get("title") or "").strip()[:255]
+        body = str(form.get("text") or "").strip()
+        room = (self._room or {}).get("name") or "Meet"
+        if (self._room or {}).get("type") == api.NOTE_TO_SELF:
+            room = self._t["note_to_self"] if "note_to_self" in self._t else room
+        link = f"{talk.server}/call/{token}#message_{int(form.get('messageId') or 0)}"
+        source = self._t["st_from"].replace("%1", str(form.get("author") or "")).replace("%2", room)
+        details = ((body + "\n\n") if body else "") + source + "\n" + link if form.get("withLink") else body
+        t = self._t
+        tz = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+        def calendar(kind, href):
+            if href != "new":
+                return href
+            return talk.make_calendar(kind, t["st_list_name" if kind == "task" else "st_cal_name"])
+
+        def work():
+            if target in ("task", "event"):
+                href = calendar(target, str(form.get("list" if target == "task" else "calendar") or ""))
+                if not href:
+                    return False, t["st_failed"].replace("%1", t["offline_action"]), ""
+                uid = uuid.uuid4().hex + "-meet"
+                lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Orneos//Meet//FR",
+                         "BEGIN:VTODO" if target == "task" else "BEGIN:VEVENT", f"UID:{uid}", f"DTSTAMP:{tz}", f"CREATED:{tz}",
+                         "SUMMARY:" + self._ics(title)]
+                if target == "task":
+                    lines.append("STATUS:NEEDS-ACTION")
+                    due = str(form.get("due") or "")
+                    if re.match(r"^\d{4}-\d{2}-\d{2}$", due):
+                        clock = str(form.get("dueTime") or "")
+                        lines.append("DUE:" + self._utc(due, clock) if re.match(r"^\d{2}:\d{2}$", clock) else "DUE;VALUE=DATE:" + due.replace("-", ""))
+                else:
+                    day = str(form.get("date") or "")
+                    if form.get("allDay"):
+                        nxt = (datetime.date.fromisoformat(day) + datetime.timedelta(days=1)).isoformat()
+                        lines += ["DTSTART;VALUE=DATE:" + day.replace("-", ""), "DTEND;VALUE=DATE:" + nxt.replace("-", "")]
+                    else:
+                        begin, finish = str(form.get("start") or "09:00"), str(form.get("end") or "10:00")
+                        # 23:00 → 00:30: it ends the next day
+                        last = (datetime.date.fromisoformat(day) + datetime.timedelta(days=1)).isoformat() if finish < begin else day
+                        lines += ["DTSTART:" + self._utc(day, begin), "DTEND:" + self._utc(last, finish)]
+                if details:
+                    lines.append("DESCRIPTION:" + self._ics(details))
+                if form.get("withLink"):
+                    lines.append("URL:" + link)
+                lines += ["END:VTODO" if target == "task" else "END:VEVENT", "END:VCALENDAR"]
+                status = talk.put_ics(href, uid, "\r\n".join(self._fold(x) for x in lines) + "\r\n")
+                if status not in (200, 201, 204):
+                    return False, t["st_failed"].replace("%1", t["offline_action"] if status == 0 else str(status)), ""
+                uri = href.rstrip("/").rsplit("/", 1)[-1]
+                if target == "task":
+                    return True, href, f"{talk.server}/index.php/apps/tasks/#/calendars/{urllib.parse.quote(uri)}/tasks/{uid}.ics"
+                return True, href, f"{talk.server}/index.php/apps/calendar/timeGridDay/{form.get('date')}"
+            if target == "note":
+                folder = str(form.get("folder") or "").strip().strip("/")
+                content = f"# {title}\n\n" + (f"{body}\n\n" if body else "") + (f"[{source}]({link})\n" if form.get("withLink") else "")
+                status, note = talk.create_note(re.sub(r"[\\/]", "-", title)[:100], content, folder)
+                if status == 404:
+                    return False, t["st_none_note"], ""
+                if status != 200 or not isinstance(note, dict):
+                    return False, t["st_failed"].replace("%1", t["offline_action"] if status == 0 else str(status)), ""
+                return True, folder, f"{talk.server}/index.php/apps/notes/note/{note.get('id')}"
+            board, stack = str(form.get("board") or ""), str(form.get("stack") or "")
+            due = str(form.get("cardDue") or "")
+            duedate = ""
+            if re.match(r"^\d{4}-\d{2}-\d{2}$", due):
+                duedate = datetime.datetime.strptime(due + " 18:00", "%Y-%m-%d %H:%M").astimezone().isoformat()
+            status, card = talk.deck_card(board, stack, title, details, duedate)
+            if status != 200 or not isinstance(card, dict):
+                return False, t["st_failed"].replace("%1", t["offline_action"] if status == 0 else str(status)), ""
+            return True, board + ":" + stack, f"{talk.server}/index.php/apps/kanban/board/{board}/card/{card.get('id')}"
+
+        def then(result):
+            if isinstance(result, Exception):
+                self.sentTo.emit(False, t["st_failed"].replace("%1", t["offline_action"]), "")
+                return
+            ok, where, url = result
+            if not ok:
+                self.sentTo.emit(False, where, "")
+                return
+            if target == "task":
+                self._send_remember(target=target, task=where)
+            elif target == "event":
+                self._send_remember(target=target, event=where)
+            elif target == "note":
+                self._send_remember(target=target, folder=where)
+            else:
+                b, _, st = where.partition(":")
+                self._send_remember(target=target, board=b, stack=st)
+            label = str(form.get("whereLabel") or "")
+            self.sentTo.emit(True, t["st_done_" + target].replace("%1", label), url)
+        self._bg(work, then)
 
     # tags: the account's, to sort its conversations (the list filters by one)
     @js_property(notify=tagsChanged)
@@ -2945,6 +3433,114 @@ class Library(QObject):
             self.jumped.emit(message_id)
         self._bg(lambda: talk.context(token, message_id), then)
 
+    # ---- recording of a call (Talk's recording server films it, the file goes to the Drive of who started it) ----
+    def patch_room(self, token, fields):
+        """Fields of a conversation changed by the signaling (the state of the recording): here at once."""
+        if self._room and self._room.get("token") == token:
+            self._room.update(fields)
+            self.roomChanged.emit()
+        for r in self._rooms:
+            if r["token"] == token:
+                r.update(fields)
+
+    def _recording(self, token, call, state, ok_text=""):
+        talk = self._talk
+        if talk is None or not token:
+            return
+        before = next((int(r.get("callRecording") or 0) for r in self._rooms if r["token"] == token),
+                      int(self._room.get("callRecording") or 0) if self._room.get("token") == token else 0)
+        self.patch_room(token, {"callRecording": state})
+
+        def then(result):
+            status = result[0] if isinstance(result, tuple) else 0
+            if status in (200, 201):
+                if ok_text:
+                    self.done.emit("recording", True, ok_text)
+                if state == 0:
+                    self.watchRecordings(token)
+                return
+            self.patch_room(token, {"callRecording": before})
+            self.done.emit("recording", False, self._t["offline_action"] if status == 0 else self._t["recording_failed"])
+        self._bg(lambda: call(talk, token), then)
+
+    @Slot(str, int)
+    def startRecording(self, token, status):
+        """status 1: video, 2: audio only. « Starting » (3/4) until the recorder films (the signaling says so)."""
+        self._recording(token, lambda t, k: t.start_recording(k, status), 3 if status == 1 else 4)
+
+    @Slot(str)
+    def stopRecording(self, token):
+        state = next((int(r.get("callRecording") or 0) for r in self._rooms if r["token"] == token),
+                     int(self._room.get("callRecording") or 0) if self._room.get("token") == token else 0)
+        # stopped before the recorder filmed: nothing is kept; otherwise the file comes (shared by itself, or a card)
+        said = self._t["recording_cancelled"] if state in (3, 4) else \
+            self._t["recording_stopped_auto"] if self.recordingAutoshare == 1 else self._t["recording_stopped"]
+        self._recording(token, lambda t, k: t.stop_recording(k), 0, said)
+
+    @Slot(str)
+    def watchRecordings(self, token):
+        """The file of a recording comes a little after « Stop » (the recorder uploads it): its card looked for again
+        meanwhile, as the web does (20 s to ~7 min)."""
+        for delay in (20, 45, 90, 150, 240, 400):
+            QTimer.singleShot(delay * 1000, lambda token=token: token == self._current and self._load_extras(token))
+
+    # « Partager mes enregistrements dans la conversation »: the preference of Meet web (the cloud shares the file
+    # itself, for every app); -1 while unknown, or when the account has no Meet web (the switch is not shown)
+    @Property(int, notify=autoshareChanged)
+    def recordingAutoshare(self):
+        return getattr(self, "_autoshare", -1)
+
+    @Slot()
+    def loadAutoshare(self):
+        talk = self._talk
+        if talk is None or not talk.has("recording-v1") or not talk.config("call", "recording", False):
+            return
+
+        def then(result):
+            status, value = result if isinstance(result, tuple) else (0, None)
+            self._autoshare = (1 if value == "yes" else 0) if status == 200 else -1
+            self.autoshareChanged.emit()
+        self._bg(lambda: talk.meet_pref("recording-autoshare"), then)
+
+    @Slot(bool)
+    def setAutoshare(self, on):
+        talk, before = self._talk, self.recordingAutoshare
+        if talk is None or before < 0:
+            return
+        self._autoshare = 1 if on else 0
+        self.autoshareChanged.emit()
+
+        def then(result):
+            status = result[0] if isinstance(result, tuple) else 0
+            if status != 200:
+                self._autoshare = before
+                self.autoshareChanged.emit()
+                self.done.emit("autoshare", False, self._t["offline_action"] if status == 0 else self._t["room_action_failed"])
+        self._bg(lambda: talk.set_meet_pref("recording-autoshare", "yes" if on else "no"), then)
+
+    @Slot(int, int)
+    def recordingAction(self, notice_id, index):
+        """« Partager dans la conversation » or « Ignorer » of a recording ready: the cloud's own action."""
+        talk, token = self._talk, self._current
+        notice = next((n for n in self._extras.get("recordings") or [] if n.get("id") == notice_id), None)
+        if talk is None or notice is None or not (0 <= index < len(notice.get("actions") or [])):
+            return
+        action = notice["actions"][index]
+        self._extras = dict(self._extras, recordings=[n for n in self._extras["recordings"] if n.get("id") != notice_id])
+        self.extrasChanged.emit()
+
+        def then(result):
+            status = result[0] if isinstance(result, tuple) else 0
+            if status in (200, 201):
+                if action.get("primary"):
+                    self.done.emit("recording", True, self._t["recording_shared"])
+                return
+            if token == self._current:
+                self._extras = dict(self._extras, recordings=[notice] + list(self._extras.get("recordings") or []))
+                self.extrasChanged.emit()
+            self.done.emit("recording", False, self._t["offline_action"] if status == 0 else self._t["room_action_failed"])
+        self._bg(lambda: talk.notification_action(action["link"], action["type"]), then)
+
     # ---- around the open conversation: pinned message, scheduled ones, bans, breakout rooms, threads ------
     @js_property(notify=extrasChanged)
     def extras(self):
@@ -2967,7 +3563,7 @@ class Library(QObject):
             return items if status == 200 and isinstance(items, list) else []
 
         def work():
-            out = {"pinned": {}, "scheduled": [], "bans": [], "breakout": [], "threads": []}
+            out = {"pinned": {}, "scheduled": [], "bans": [], "breakout": [], "threads": [], "recordings": []}
             if pinned:
                 raw = shown
                 if raw is None:
@@ -2992,6 +3588,12 @@ class Library(QObject):
                 out["breakout"] = [{"token": b.get("token"), "name": b.get("displayName") or "",
                                     "hasCall": bool(b.get("hasCall")),
                                     "assistance": int(b.get("breakoutRoomStatus") or 0) == 2} for b in items]
+            # a recording of this conversation ready (Talk tells its organiser only): share it here, or let it be
+            if talk.has("recording-v1"):
+                try:
+                    out["recordings"] = talk.recording_notices(token)[1]
+                except Exception:  # noqa: BLE001 (the bell's app missing: nothing to show)
+                    out["recordings"] = []
             if talk.has("threads"):
                 items = listed(talk.threads(token, 50))       # Talk refuses more (400)
                 me = talk.user
@@ -3335,6 +3937,34 @@ class Library(QObject):
     def home(self):
         return self._home
 
+    @js_property(notify=changed)
+    def waiting(self):
+        """What waits for the person, as the web's home: a mention, or an unread conversation of two (not archived, not
+        the notes or Talk's news), mentions first, then the latest."""
+        rows = [self._room_row(r) for r in self._rooms if not r.get("isArchived")
+                and int(r.get("type") or 0) not in (api.CHANGELOG, api.NOTE_TO_SELF)
+                and (r.get("unreadMention") or r.get("unreadMentionDirect")
+                     or (int(r.get("type") or 0) == api.ONE_TO_ONE and int(r.get("unreadMessages") or 0) > 0))]
+        rows.sort(key=lambda x: (not x["mention"], -x["activity"]))
+        return rows
+
+    @Slot(int, bool)
+    def answerInvitation(self, invitation, accept):
+        """An invitation from another cloud: accepted (its conversation comes in the list) or declined."""
+        talk = self._talk
+        if talk is None:
+            return
+        path = f"{api.BASE}/v1/federation/invitation/{int(invitation)}"
+
+        def then(result):
+            status = result[0] if isinstance(result, tuple) else 0
+            if status == 200:
+                self.loadHome()
+                self.refresh()
+            else:
+                self.done.emit("invitation", False, self._t["offline_action"])
+        self._bg(lambda: talk._req("POST" if accept else "DELETE", path), then)
+
     @Slot()
     def loadHome(self):
         talk = self._talk
@@ -3361,6 +3991,20 @@ class Library(QObject):
                                          "at": int(r.get("reminderTimestamp") or 0)})
             if not out["calendars"]:
                 out["calendars"] = self._calendars(talk)
+            # « Vos bots » (the gateways of Ornis's bots in Meet, as the web's home) and the invitations from other clouds
+            status, gateways = talk._req("GET", "/ocs/v2.php/apps/orneos/api/v1/ornis/gateways")
+            items = (gateways or {}).get("gateways") if isinstance(gateways, dict) else gateways
+            out["bots"] = [{"name": g.get("botName") or "", "room": g.get("roomName") or "", "token": g.get("room") or "",
+                            "face": g.get("face") or {}, "online": bool(g.get("online")), "busy": bool(g.get("busy")),
+                            "waiting": bool(g.get("waiting")), "alive": bool(g.get("alive", True))}
+                           for g in (items if isinstance(items, list) else []) if isinstance(g, dict)][:6]
+            out["invitations"] = []
+            if talk.has("federation-v1") and talk.config("federation", "enabled", False):
+                status, invites = talk._req("GET", f"{api.BASE}/v1/federation/invitation")
+                out["invitations"] = [{"id": int(i.get("id") or 0), "room": i.get("roomName") or "",
+                                       "from": i.get("inviterDisplayName") or i.get("inviterCloudId") or "",
+                                       "server": i.get("remoteServerUrl") or ""}
+                                      for i in (invites if isinstance(invites, list) else []) if isinstance(i, dict) and int(i.get("state") or 0) == 0]
             return out
 
         def then(result):

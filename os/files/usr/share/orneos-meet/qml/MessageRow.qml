@@ -877,6 +877,8 @@ Item {
 
     EmojiPicker { id: picker; reactions: true; onPicked: emoji => meet.react(row.m.id, emoji) }
 
+    function sendTo(place) { meet.askSendTo({ id: row.m.id, plain: row.m.plain || "", name: row.m.name || "" }, place) }
+
     property var menuFile: null      // the picture the menu's « Copier l'image » copies
     MeetMenu {
         id: moreMenu
@@ -894,13 +896,9 @@ Item {
         OMenuItem { text: row.m.pinned ? app.t.unpin : app.t.pin; iconName: "pushpin"
                     visible: !row.inThread && (!!meet.room.moderator || meet.room.type === 1)
                     onTriggered: meet.pin(row.m.id, !row.m.pinned) }
-        OMenuItem { text: app.t.to_notes; iconName: "note"; visible: row.m.plain !== ""
-                    onTriggered: app.toast(app.toNotes((row.m.name || app.t.app_name) + " · " + (meet.room.name || ""),
-                                 row.m.plain + "\n\n[" + (meet.room.name || "Meet") + "](" + meet.room.link + "#message_" + row.m.id + ")")
-                                 ? app.t.sent_to_notes : app.t.notes_unavailable) }
-        OMenuItem { text: app.t.to_task; iconName: "checklist"; visible: row.m.plain !== ""
-                    onTriggered: app.toast(app.toTasks([{ title: row.m.plain.split("\n")[0].slice(0, 120) }], meet.room.link + "#message_" + row.m.id)
-                                 ? app.t.tasks_added : app.t.tasks_unavailable) }
+        // « Envoyer vers… » a task, a note, a Kanban card, an event (SendToDialog), as Meet web
+        OMenuItem { text: app.t.send_to; iconName: "send"; visible: row.m.id > 0 && meet.sendTargets.length > 0
+                    onTriggered: row.sendTo("") }      // straight to its window, on the place used last (its tabs change it)
         OMenuItem { text: app.t.remind_hour; iconName: "clock"; onTriggered: meet.remind(row.m.id, 3600) }
         OMenuItem { text: app.t.remind_tomorrow; iconName: "clock"; onTriggered: meet.remind(row.m.id, row.secondsToTomorrow()) }
         OMenuItem { text: app.t.edit; iconName: "edit"; visible: row.mine && !row.m.files.length && !row.m.poll; onTriggered: row.editWanted(row.m) }

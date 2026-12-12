@@ -141,9 +141,8 @@ def main():
         if not m:
             sys.exit(f"apps.py: no '{glyph_id}' glyph in the sprite")
         bg, fg = FAMILY[family]
-        glyph = re.sub(r"var\(--ai-accent, ([^)]+)\)", r"\1", m.group(1)).replace("currentColor", fg)  # Qt SVG has no var()
-        if key == "meet":
-            glyph = glyph.replace('<path d="M15 9l6-3v9l-6-3"/>', '<path d="M15 9l6-3v9l-6-3z" stroke="#F0A202" stroke-linejoin="round"/>')
+        glyph = re.sub(r"var\(--meet-accent, [^)]+\)", "#F0A202", m.group(1))  # Meet: the lens of its camera in saffron
+        glyph = re.sub(r"var\(--ai-accent, ([^)]+)\)", r"\1", glyph).replace("currentColor", fg)  # Qt SVG has no var()
         (icons / f"eu.orneos.{key}.svg").write_text(tile(bg, glyph, key))
 
         # Mail, calendar and contacts open Courrier, Agenda and Contacts; passwords, notes, tasks and photos open

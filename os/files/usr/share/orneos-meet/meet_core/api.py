@@ -52,6 +52,7 @@ class Talk:
         self.server, self.user, self.password = server.rstrip("/"), user, password
         self._features = None
         self._config = {}
+        self._apps = set()               # the cloud's apps that say so in its capabilities (notes, deck…)
         self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
     def _call(self, url, method="GET", data=None, headers=None, timeout=20):
@@ -96,12 +97,18 @@ class Talk:
             if status == 200:
                 self._features = set(spreed.get("features") or [])
                 self._config = spreed.get("config") or {}
+                self._apps = set(((data or {}).get("capabilities") or {}).keys())
             else:
                 return set()
         return self._features
 
     def has(self, feature):
         return feature in self.features()
+
+    def has_app(self, name):
+        """An app of the cloud that tells its capabilities (notes, deck…), read with the features."""
+        self.features()
+        return name in self._apps
 
     def config(self, section, key, default=None):
         self.features()
@@ -526,8 +533,166 @@ class Talk:
         """Where and how to reach the signaling server (HPB), the STUN/TURN servers and the hello ticket."""
         return self._req("GET", f"{BASE}/v3/signaling/settings", query={"token": token})
 
-    def join_call(self, token, flags=IN_CALL | WITH_AUDIO | WITH_VIDEO, silent=False):
-        return self._req("POST", f"{BASE}/v4/call/{token}", {"flags": flags, "silent": silent})
+    def join_call(self, token, flags=IN_CALL | WITH_AUDIO | WITH_VIDEO, silent=False, recording_consent=False):
+        """recording_consent: the person agreed to the recording (Talk refuses the call without it when the cloud or
+        the conversation asks for it, `recording-consent`)."""
+        body = {"flags": flags, "silent": silent}
+        if recording_consent:
+            body["recordingConsent"] = True
+        return self._req("POST", f"{BASE}/v4/call/{token}", body)
+
+    # ---- recording (Talk's recording server films the call, then keeps the file in the Drive of who started it) ----
+    def start_recording(self, token, status):
+        """status 1: video, 2: audio only. The room goes to « starting » (3/4), then to 1/2 once the server films."""
+        return self._req("POST", f"{BASE}/v1/recording/{token}", {"status": int(status)})
+
+    def stop_recording(self, token):
+        return self._req("DELETE", f"{BASE}/v1/recording/{token}")
+
+    def dismiss_recording(self, token, timestamp):
+        return self._req("DELETE", f"{BASE}/v1/recording/{token}/notification", query={"timestamp": int(timestamp)})
+
+    def recording_notices(self, token):
+        """The cloud's notifications of this conversation's recordings (Talk's « Share to chat » and « Dismiss »; also
+        transcripts and summaries), as the web reads them: [{id, subject, title, message, file, datetime, actions}]."""
+        status, data = self._req("GET", "/ocs/v2.php/apps/notifications/api/v2/notifications")
+        if status != 200 or not isinstance(data, list):
+            return status, []
+        out = []
+        for n in data:
+            if not isinstance(n, dict) or n.get("app") != "spreed" or n.get("object_type") != "recording" or n.get("object_id") != token:
+                continue
+            params = n.get("messageRichParameters") or {}
+            f = params.get("file") if isinstance(params, dict) else None
+            out.append({"id": int(n.get("notification_id") or 0), "subject": n.get("subject") or "",
+                        "title": n.get("subject") or "", "message": n.get("message") or "",
+                        "file": {"id": str((f or {}).get("id") or ""), "name": (f or {}).get("name") or "",
+                                 "path": (f or {}).get("path") or ""} if isinstance(f, dict) else None,
+                        "datetime": n.get("datetime") or "",
+                        "actions": [{"label": a.get("label") or "", "link": a.get("link") or "", "type": a.get("type") or "GET",
+                                     "primary": bool(a.get("primary"))} for a in n.get("actions") or [] if isinstance(a, dict)]})
+        return 200, out
+
+    def meet_pref(self, key):
+        """A preference of Meet web (our cloud app), when the account has it: (status, value). 404 without Meet."""
+        status, data = self._req("GET", f"/index.php/apps/meet/api/preferences/{urllib.parse.quote(key)}")
+        return status, (data or {}).get("value") if isinstance(data, dict) else None
+
+    def set_meet_pref(self, key, value):
+        return self._req("PUT", f"/index.php/apps/meet/api/preferences/{urllib.parse.quote(key)}", {"value": value})
+
+    # ---- « Envoyer vers… » (as Meet web's meet-sendto.js): Tâches and Agenda (CalDAV), Notes, Kanban (Deck) --------
+    def calendars(self):
+        """The calendars the account can write to: [{href, uri, name, events, tasks}], « personal » first; None offline."""
+        body = ('<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>'
+                '<d:displayname/><d:resourcetype/><c:supported-calendar-component-set/><d:current-user-privilege-set/>'
+                '</d:prop></d:propfind>')
+        url = f"{self.server}/remote.php/dav/calendars/{urllib.parse.quote(self.user)}/"
+        status, raw = self._call(url, "PROPFIND", body.encode(), {"Depth": "1", "Content-Type": "application/xml", "Accept": "application/xml"})
+        if status != 207:
+            return None
+        import xml.etree.ElementTree as ET  # noqa: PLC0415
+        try:
+            root = ET.fromstring(raw)
+        except ET.ParseError:
+            return None
+        ns = {"d": "DAV:", "c": "urn:ietf:params:xml:ns:caldav"}
+        out = []
+        for resp in root.findall("d:response", ns):
+            prop = resp.find("d:propstat/d:prop", ns)
+            if prop is None or prop.find("d:resourcetype/c:calendar", ns) is None:
+                continue
+            privileges = prop.find("d:current-user-privilege-set", ns)
+            if privileges is None or (privileges.find(".//d:write", ns) is None and privileges.find(".//d:all", ns) is None):
+                continue
+            comps = [c.get("name") for c in prop.findall("c:supported-calendar-component-set/c:comp", ns)]
+            href = (resp.findtext("d:href", "", ns) or "").rstrip("/") + "/"
+            uri = href.rstrip("/").rsplit("/", 1)[-1]
+            out.append({"href": href, "uri": uri, "name": prop.findtext("d:displayname", "", ns) or uri,
+                        "events": not comps or "VEVENT" in comps, "tasks": not comps or "VTODO" in comps})
+        out.sort(key=lambda c: (c["uri"] != "personal", c["name"].lower()))
+        return out
+
+    def make_calendar(self, kind, name):
+        """The list or calendar made when the account has none: « taches » (tasks only, the slug Tâches and Ornis
+        use) or « personal » (events and tasks, as the cloud makes it). Its href, or "" when it failed."""
+        from xml.sax.saxutils import escape  # noqa: PLC0415
+        slug = "taches" if kind == "task" else "personal"
+        comps = '<c:comp name="VTODO"/>' if kind == "task" else '<c:comp name="VEVENT"/><c:comp name="VTODO"/>'
+        path = f"/remote.php/dav/calendars/{urllib.parse.quote(self.user)}/{slug}/"
+        body = ('<?xml version="1.0" encoding="utf-8"?><c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" '
+                f'xmlns:a="http://apple.com/ns/ical/"><d:set><d:prop><d:displayname>{escape(name)}</d:displayname>'
+                f'<a:calendar-color>{"#8A5A00" if kind == "task" else "#002FA7"}</a:calendar-color>'
+                f'<c:supported-calendar-component-set>{comps}</c:supported-calendar-component-set></d:prop></d:set></c:mkcalendar>')
+        status, _ = self._call(self.server + path, "MKCALENDAR", body.encode(), {"Content-Type": "application/xml; charset=utf-8"})
+        return path if status in (201, 405) else ""      # 405: it exists already
+
+    def put_ics(self, href, uid, text):
+        """A new event or task (iCalendar text) in a calendar (its href): the status."""
+        status, _ = self._call(self.server + href.rstrip("/") + "/" + urllib.parse.quote(uid) + ".ics", "PUT", text.encode(),
+                               {"Content-Type": "text/calendar; charset=utf-8", "If-None-Match": "*"})
+        return status
+
+    def notes_categories(self):
+        """The folders of Notes in use (sorted); None when Notes does not answer."""
+        status, data = self._req("GET", "/index.php/apps/notes/api/v1/notes",
+                                 query={"exclude": "content,etag,favorite,modified,readonly,title"})
+        if status != 200 or not isinstance(data, list):
+            return None
+        return sorted({n.get("category") for n in data if isinstance(n, dict) and n.get("category")}, key=str.lower)
+
+    def create_note(self, title, content, category):
+        return self._req("POST", "/index.php/apps/notes/api/v1/notes", {"title": title, "content": content, "category": category})
+
+    def deck_boards(self):
+        """The boards the account can write to (not archived): [{id, title}]; None when Deck does not answer."""
+        status, data = self._req("GET", "/index.php/apps/deck/api/v1.0/boards")
+        if status != 200 or not isinstance(data, list):
+            return None
+        out = [{"id": b.get("id"), "title": b.get("title") or ""} for b in data if isinstance(b, dict)
+               and not b.get("archived") and not b.get("deletedAt") and (b.get("permissions") or {}).get("PERMISSION_EDIT")]
+        return sorted(out, key=lambda b: b["title"].lower())
+
+    def deck_stacks(self, board):
+        status, data = self._req("GET", f"/index.php/apps/deck/api/v1.0/boards/{int(board)}/stacks")
+        if status != 200 or not isinstance(data, list):
+            return None
+        return [{"id": s.get("id"), "title": s.get("title") or ""} for s in
+                sorted((x for x in data if isinstance(x, dict)), key=lambda x: (x.get("order") or 0, x.get("id") or 0))]
+
+    def deck_card(self, board, stack, title, description, duedate=""):
+        body = {"title": title, "type": "plain", "order": 999, "description": description}
+        if duedate:
+            body["duedate"] = duedate
+        return self._req("POST", f"/index.php/apps/deck/api/v1.0/boards/{int(board)}/stacks/{int(stack)}/cards", body)
+
+    # ---- the list in sections (Meet web's Service\Sections: the same for the web and Plume) ----------------------
+    def sidebar(self):
+        """{sections: [{id, name, collapsed}], rooms: {token: sectionId}, bots: [token], prefs: {...}}; 404 without Meet web."""
+        return self._req("GET", "/index.php/apps/meet/api/sidebar")
+
+    def create_section(self, name):
+        return self._req("POST", "/index.php/apps/meet/api/sections", {"name": name})
+
+    def update_section(self, section_id, **fields):
+        return self._req("PUT", f"/index.php/apps/meet/api/sections/{int(section_id)}", fields)
+
+    def delete_section(self, section_id):
+        return self._req("DELETE", f"/index.php/apps/meet/api/sections/{int(section_id)}")
+
+    def order_sections(self, ids):
+        return self._req("PUT", "/index.php/apps/meet/api/sections/order", {"ids": [int(i) for i in ids]})
+
+    def order_rooms(self, section_id, tokens):
+        return self._req("PUT", f"/index.php/apps/meet/api/sections/{int(section_id)}/rooms", {"tokens": list(tokens)})
+
+    def place_room(self, token, section_id):
+        return self._req("PUT", f"/index.php/apps/meet/api/sections/room/{token}", {"section": int(section_id or 0)})
+
+    def notification_action(self, link, method):
+        """An action of a notification, as the cloud gives it (absolute link, method)."""
+        path = link.split(self.server, 1)[1] if link.startswith(self.server) else link
+        return self._req(method.upper() or "GET", path)
 
     def update_call(self, token, flags):
         return self._req("PUT", f"{BASE}/v4/call/{token}", {"flags": flags})

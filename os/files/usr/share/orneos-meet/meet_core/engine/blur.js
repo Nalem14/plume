@@ -1,7 +1,7 @@
 // The background blur of our camera, like Talk's: MediaPipe's selfie segmenter finds the person in each frame,
-// the rest is drawn blurred on a canvas, and the canvas's track takes the camera's place everywhere (our tile,
+// the rest is drawn blurred on a canvas (or a picture instead, call.backdrop: Talk's virtual backgrounds), and the canvas's track takes the camera's place everywhere (our tile,
 // what we publish). Its wasm and model are files of the cache (meet_core/vision.py): fetch() cannot read
-// file://, so they are read by XHR and handed to MediaPipe as blob: URLs. The frames are paced by a worker
+// file:// (Meet web: URLs of the app), so they are read by XHR and handed to MediaPipe as blob: URLs. The frames are paced by a worker
 // (a page's timers slow down to one a second when the window is hidden, a worker's do not), each one asked
 // once the last is drawn: about 30 a second, fewer on a slow computer, without ever piling up.
 'use strict'
@@ -14,7 +14,7 @@ const Blur = {
     read(path) {
         return new Promise((resolve, reject) => {
             const xhr = new XMLHttpRequest()
-            xhr.open('GET', 'file://' + path)
+            xhr.open('GET', /^(https?|blob):/.test(path) ? path : 'file://' + path)   // Meet web gives the URLs of its app
             xhr.responseType = 'arraybuffer'
             xhr.onload = () => (xhr.response && xhr.response.byteLength ? resolve(xhr.response) : reject(new Error('empty')))
             xhr.onerror = () => reject(new Error('xhr'))
@@ -45,6 +45,21 @@ const Blur = {
             this.loading.catch(() => { this.loading = null })
         }
         return this.loading
+    },
+
+    // the picture behind us, once loaded (null meanwhile: blurred until it is there, or if it cannot load)
+    images: {},
+    picture(url) {
+        if (!url) return null
+        let img = this.images[url]
+        if (!img) {
+            img = new Image()
+            img.crossOrigin = 'anonymous'
+            img.decoding = 'async'
+            img.src = /^(https?|blob|data):/.test(url) ? url : 'file://' + url
+            this.images[url] = img
+        }
+        return img.complete && img.naturalWidth ? img : null
     },
 
     async set(call, mode, assets) {
@@ -105,9 +120,17 @@ const Blur = {
             }
             if (result && result.close) result.close()
             ctx.globalCompositeOperation = 'copy'
-            ctx.filter = 'blur(16px)'
-            ctx.drawImage(video, -24, -24, W + 48, H + 48)
-            ctx.filter = 'none'
+            const pic = this.picture(call.backdrop)
+            if (pic) {
+                // the picture covers the frame (cropped to its ratio, centred), mirrored nowhere: as the others see it
+                const k = Math.max(W / pic.naturalWidth, H / pic.naturalHeight)
+                const pw = pic.naturalWidth * k, ph = pic.naturalHeight * k
+                ctx.drawImage(pic, (W - pw) / 2, (H - ph) / 2, pw, ph)
+            } else {
+                ctx.filter = 'blur(16px)'
+                ctx.drawImage(video, -24, -24, W + 48, H + 48)
+                ctx.filter = 'none'
+            }
             pctx.globalCompositeOperation = 'copy'
             pctx.filter = 'blur(2px)'                 // soft edges around the person
             pctx.drawImage(maskCanvas, 0, 0, W, H)
