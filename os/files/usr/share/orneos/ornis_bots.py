@@ -415,6 +415,14 @@ def update(bot_id: str, fields: dict) -> dict:
         profile["accessory"] = acc
     if "kit" in fields:
         profile["kit"] = [k for k in KIT if k in set(fields.get("kit") or [])]
+    if "meet_mirror" in fields:                  # everything it says, also posted in one Meet conversation
+        mirror = fields.get("meet_mirror") or {}
+        gid = int(mirror.get("gateway") or 0) if isinstance(mirror, dict) else 0
+        kinds = [k for k in MIRROR_KINDS if k in set(mirror.get("kinds") or MIRROR_KINDS)] if gid else []
+        if gid and kinds:
+            profile["meet_mirror"] = {"gateway": gid, "kinds": kinds}
+        else:
+            profile.pop("meet_mirror", None)
     if "badge" in fields:                    # « Secrétaire »: a title shown as a badge next to the name
         profile["badge"] = " ".join(str(profile.get("badge") or "").split())[:30]
     if "face" in fields and isinstance(fields["face"], dict):
@@ -1197,6 +1205,78 @@ def turn_source(text: str) -> str:
     return "person"
 
 
+# « Tout renvoyer ici » (12/12/2026, Johnny: « les routines ne se lancent pas dans Meet, je loupe des infos ») : what a
+# bot says outside of Meet also goes to one Meet conversation of its own. record_turn leaves each answer in its
+# outbox (meet-out.jsonl); the Plume that listens to Meet posts it (Bots._flush_mirror), whichever process ran the turn.
+MIRROR_KINDS = ("person", "routine", "group", "notice")
+MIRROR_MAX = 50                                  # answers kept for Meet while Plume is offline (the oldest go)
+
+
+def mirror_of(bot_id: str) -> dict:
+    """{gateway, kinds} of the bot's « Tout renvoyer ici », {} when it is off."""
+    mirror = (get(bot_id) or {}).get("meet_mirror")
+    return dict(mirror) if isinstance(mirror, dict) and mirror.get("gateway") and mirror.get("kinds") else {}
+
+
+def mirror_kind(asked: str, source: str) -> tuple[str, str]:
+    """(kind for MIRROR_KINDS, its name: a routine's, a group's) of a finished turn; ("", "") for what never goes
+    (a Meet turn is answered there already, a bot's message, a memory flush)."""
+    asked = str(asked or "")
+    if asked.startswith("[Meet"):
+        return "", ""
+    m = (re.match(r"\[Scheduled (?:Code task: routine|routine) « (.*?) »", asked)
+         or re.match(r"\[Scheduled Code task: ([^\]\n;]{1,120})\]", asked))
+    if m or source in ("routine", "post"):
+        return "routine", m.group(1).strip() if m else ""
+    m = re.match(r"\[Group message in « (.*?) »", asked)
+    if m or source == "group":
+        return "group", m.group(1) if m else ""
+    if source == "person":
+        return "person", ""
+    return "", ""
+
+
+def mirror_put(bot_id: str, kind: str, text: str, *, name: str = "", asked: str = "", title: str = "") -> bool:
+    """One message for the bot's Meet conversation, when « Tout renvoyer ici » takes this kind."""
+    mirror = mirror_of(bot_id)
+    text = str(text or "").strip()
+    if not mirror or kind not in mirror["kinds"] or not text:
+        return False
+    row = {"at": time.time(), "gateway": int(mirror["gateway"]), "kind": kind, "name": str(name or "")[:120],
+           "asked": " ".join(str(asked or "").split())[:200], "title": str(title or "")[:120], "text": text[:30000]}
+    path = bot_dir(bot_id) / "meet-out.jsonl"
+    try:
+        with _locked():
+            lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+            lines = [ln for ln in lines if ln.strip()][-(MIRROR_MAX - 1):] + [json.dumps(row, ensure_ascii=False)]
+            system.private_write(path, "\n".join(lines) + "\n")
+    except OSError:
+        return False
+    return True
+
+
+def mirror_take(bot_id: str) -> list[dict]:
+    """What waits for the bot's Meet conversation, taken (the file emptied)."""
+    path = bot_dir(bot_id) / "meet-out.jsonl"
+    if not path.is_file():
+        return []
+    try:
+        with _locked():
+            lines = path.read_text(encoding="utf-8").splitlines()
+            path.unlink()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("text"):
+            out.append(row)
+    return out
+
+
 def record_turn(bot_id: str, asked: str, answer: str, started: float = 0, *, source: str = "",
                 task: str = "") -> None:
     """One finished turn of the bot's thread, on this computer only (as the conversation itself). Its times (asked,
@@ -1211,6 +1291,10 @@ def record_turn(bot_id: str, asked: str, answer: str, started: float = 0, *, sou
         row["started"] = float(started)
     if task:
         row["task"] = str(task)
+    kind, name = mirror_kind(asked, row["source"])
+    if kind and answer:
+        # what the person asked in Plume goes with the answer as a quote (the phone has no other context)
+        mirror_put(bot_id, kind, answer, name=name, asked=asked if kind == "person" else "")
     path = history_file(bot_id)
     try:
         with _locked():

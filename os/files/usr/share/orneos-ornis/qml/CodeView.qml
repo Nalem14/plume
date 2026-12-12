@@ -76,9 +76,24 @@ Item {
     function mentionText(path) { return /\s/.test(path) ? '"' + path + '"' : path }
     // positionViewAtEnd stops short while the last rows learn their height: then the very end, once more after
     // (as the Discussions)
-    function toEnd() { Qt.callLater(() => { list.positionViewAtEnd(); view.toLastLine(); settle.restart() }) }
+    // (a named function: Qt.callLater runs it once per frame however many rows arrive, 12/12)
+    function toEnd() { Qt.callLater(view.toEndNow) }
+    function toEndNow() { list.positionViewAtEnd(); view.toLastLine(); settle.restart() }
     function toLastLine() { list.contentY = Math.max(list.originY - list.topMargin, list.originY + list.contentHeight + list.bottomMargin - list.height) }
     Timer { id: settle; interval: 120; onTriggered: if (view.stick) view.toLastLine() }
+    // a conversation shown anew (opened, or its copy replaced): the list stays hidden while it finds its end (or the
+    // « Non lu » bar), then appears there. It showed its top, then went down, then jumped (12/12)
+    property bool landing: false
+    function land() {
+        landing = true
+        fadeIn.stop()
+        list.opacity = 0
+        stick = true
+        toEnd()
+        landed.restart()
+    }
+    Timer { id: landed; interval: 140; onTriggered: { if (view.stick) view.toLastLine(); view.landing = false; fadeIn.restart() } }
+    NumberAnimation { id: fadeIn; target: list; property: "opacity"; to: 1; duration: 120; easing.type: Easing.OutCubic }
     property int historyBack: 0                 // ↑ in the box: how far back in the messages sent here
     function send() {
         const text = input.text.trim()
@@ -165,13 +180,14 @@ Item {
         target: code
         function onUnreadMarkAt(at) {
             view.stick = false
-            Qt.callLater(() => list.positionViewAtIndex(at, ListView.Beginning))
+            Qt.callLater(() => { list.positionViewAtIndex(at, ListView.Beginning); landed.restart() })
         }
     }
     Connections {
         target: code.items
         function onRowsInserted() { if (view.stick) view.toEnd() }
         function onDataChanged() { if (view.stick) view.toEnd() }
+        function onModelReset() { view.land() }
     }
 
     // Routines float over the conversation (chip / retractable sheet); they never shrink the column
@@ -632,7 +648,9 @@ Item {
                             id: c7
                             x: (list.width - view.column) / 2; width: view.column
                             spacing: 8
-                            Icon { name: d7.item.key === "bots_group_turn" ? "people" : (d7.item.key === "code_idle_compacted" || String(d7.item.key).startsWith("bots_routine")) ? "clock" : "refresh"; size: 13; color: view.c.muted }
+                            Icon { name: d7.item.key === "bots_group_turn" ? "people" : d7.item.compact ? "minimize"
+                                         : (d7.item.key === "code_idle_compacted" || String(d7.item.key).startsWith("bots_routine")) ? "clock" : "refresh"
+                                   size: 13; color: view.c.muted }
                             Text {
                                 Layout.fillWidth: true
                                 text: String(app.t[d7.item.key] || "").replace("%1", d7.item.content || "")
@@ -926,7 +944,7 @@ Item {
                 id: o.id,
                 kind: o.kind === "allow_once" ? "allow" : o.kind === "allow_always" ? "always" : "deny",
                 label: o.kind === "allow_once" ? (o.label || app.t.code_allow)
-                       : o.kind === "allow_always" ? app.t.code_allow_always.replace("%1", o.label || "…") : app.t.code_reject
+                       : o.kind === "allow_always" ? (o.text || app.t.code_allow_always.replace("%1", o.label || "…")) : app.t.code_reject
             })).concat([{ id: "__tell", kind: "tell", label: app.t.perm_deny_tell }])
             onChosen: (id, command) => {
                 const row = r.row

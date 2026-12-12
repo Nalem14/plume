@@ -118,26 +118,119 @@ class Items(QAbstractListModel):
         self.rows: list[dict] = []
         # while a conversation is replayed (thousands of pieces): rows change silently, the view is told once at the end
         self.quiet = False
+        # what the view shows while `rows` is rebuilt behind it (freeze → settle): the copy of a bot's thread kept on
+        # this computer, shown at once, then brought to the replay by a minimal change, never a reset (12/12: the
+        # thread opened empty, then at the top, then went down and jumped again)
+        self.shown: list[dict] | None = None
 
     def roleNames(self):
         return {self.KIND: QByteArray(b"kind"), self.ITEM: QByteArray(b"item")}
 
+    def _view(self) -> list[dict]:
+        return self.shown if self.shown is not None else self.rows
+
     def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.rows)
+        return 0 if parent.isValid() else len(self._view())
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        if not index.isValid() or not 0 <= index.row() < len(self.rows):
+        view = self._view()
+        if not index.isValid() or not 0 <= index.row() < len(view):
             return None
-        row = self.rows[index.row()]
+        row = view[index.row()]
         return row.get("kind") if role == self.KIND else dict(row) if role == self.ITEM else None
 
     def reset(self, rows=()):
         self.beginResetModel()
         self.rows = list(rows)
+        self.shown = None
         self.endResetModel()
 
+    @property
+    def frozen(self) -> bool:
+        return self.shown is not None
+
+    def freeze(self):
+        """The view keeps what it shows; `rows` starts empty, to be rebuilt quietly (a replay)."""
+        if self.shown is None:
+            self.shown = list(self.rows)
+        self.rows = []
+        self.quiet = True
+
+    def show_extra(self, at: int, row: dict) -> int:
+        """A row in what the view shows while frozen (my message written during the replay, the « Non lu » bar)."""
+        view = self._view()
+        at = max(0, min(at, len(view)))
+        self.beginInsertRows(QModelIndex(), at, at)
+        view.insert(at, row)
+        self.endInsertRows()
+        return at
+
+    def view_remove(self, at: int) -> None:
+        view = self._view()
+        if 0 <= at < len(view):
+            self.beginRemoveRows(QModelIndex(), at, at)
+            del view[at]
+            self.endRemoveRows()
+
+    def thaw(self):
+        """A replay given up: the view keeps what it showed, as the rows."""
+        if self.shown is not None:
+            self.rows, self.shown = self.shown, None
+        self.quiet = False
+
+    @staticmethod
+    def sig(row: dict) -> tuple:
+        """What a row looks like (two rows the same here draw the same): ids and hidden fields left out."""
+        return (row.get("kind"), row.get("key"), str(row.get("content") or ""), row.get("when"), row.get("count"),
+                row.get("peer"), row.get("title") if row.get("kind") != "tool" else row.get("id"),
+                row.get("answer"), bool(row.get("permission")), row.get("unread"))
+
+    def settle(self):
+        """The view goes from what it showed to `rows` by removals and insertions only where they differ: what stays
+        the same keeps its place on screen (a reset sent the list to its top, then the view had to find its end)."""
+        self.quiet = False
+        old = self.shown
+        if old is None:
+            return
+        new = self.rows
+        a, b = [self.sig(r) for r in old], [self.sig(r) for r in new]
+        if a == b:                                   # the usual case: nothing moves, the rows take the new data
+            self.shown = None
+            if new:
+                self.dataChanged.emit(self.index(0), self.index(len(new) - 1), [self.ITEM])
+            return
+        if len(old) > 4000 or len(new) > 4000:       # too long to compare: once, as before
+            self.beginResetModel()
+            self.shown = None
+            self.endResetModel()
+            return
+        ops = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
+        cur = old                                    # the view reads it as it changes
+        for tag, i1, i2, j1, j2 in reversed(ops):    # from the end: the indices before stay valid
+            if tag in ("delete", "replace") and i2 > i1:
+                self.beginRemoveRows(QModelIndex(), i1, i2 - 1)
+                del cur[i1:i2]
+                self.endRemoveRows()
+            if tag in ("insert", "replace") and j2 > j1:
+                self.beginInsertRows(QModelIndex(), i1, i1 + (j2 - j1) - 1)
+                cur[i1:i1] = new[j1:j2]
+                self.endInsertRows()
+        self.shown = None
+        if new:
+            self.dataChanged.emit(self.index(0), self.index(len(new) - 1), [self.ITEM])
+
+    def remove(self, at: int) -> None:
+        if not 0 <= at < len(self.rows):
+            return
+        if self.quiet or self.shown is not None:
+            del self.rows[at]
+            return
+        self.beginRemoveRows(QModelIndex(), at, at)
+        del self.rows[at]
+        self.endRemoveRows()
+
     def append(self, row: dict) -> int:
-        if self.quiet:
+        if self.quiet or self.shown is not None:
             self.rows.append(row)
             return len(self.rows) - 1
         self.beginInsertRows(QModelIndex(), len(self.rows), len(self.rows))
@@ -147,7 +240,7 @@ class Items(QAbstractListModel):
 
     def insert(self, at: int, row: dict) -> int:
         at = max(0, min(at, len(self.rows)))
-        if self.quiet:
+        if self.quiet or self.shown is not None:
             self.rows.insert(at, row)
             return at
         self.beginInsertRows(QModelIndex(), at, at)
@@ -156,7 +249,7 @@ class Items(QAbstractListModel):
         return at
 
     def touch(self, at: int) -> None:
-        if not self.quiet and 0 <= at < len(self.rows):
+        if not self.quiet and self.shown is None and 0 <= at < len(self.rows):
             index = self.index(at)
             self.dataChanged.emit(index, index, [self.ITEM])
 
@@ -230,6 +323,88 @@ def _emit_safe(signal, *args):
         signal.emit(*args)
     except RuntimeError:
         pass
+
+
+# A yes asked by a bot's tool through Plume, not by the agent (ornis_cloud.BOT_ASKER: a removal in the cloud): request
+# id → {"done": Event, "answer": …}. Module-wide: the card can move from a worker to the window (adopt) and be answered
+# from Meet or from either.
+EXTERNAL_ASKS: dict[str, dict] = {}
+
+
+def resolve_external(request: str, kind: str) -> bool:
+    """The person answered a card of EXTERNAL_ASKS: allow_once, allow_always or a refusal."""
+    box = EXTERNAL_ASKS.pop(str(request), None)
+    if box is None:
+        return False
+    box["answer"] = {"answer": "always" if kind == "allow_always" else "allow" if kind.startswith("allow") else "deny"}
+    box["done"].set()
+    return True
+
+
+VIEW_DROP = ("permission", "_step", "_counted", "_repeat", "raw", "retryOutside")
+
+
+def _view_file(bot: str) -> Path | None:
+    try:
+        import ornis_bots  # noqa: PLC0415
+        return ornis_bots.bot_dir(bot) / "view.json"
+    except (ImportError, ValueError):
+        return None
+
+
+def save_view(bot: str, session: str, rows: list[dict]) -> None:
+    """The thread as shown, kept beside the bot (12/12/2026): it opens at once from it, before the agent has read
+    the conversation again. Tool steps keep only what the bot's thread draws (nothing: they are hidden there). Off
+    the window's thread; deleted with the bot, never exported (ornis_bots._EXPORT_FILES)."""
+    path = _view_file(bot)
+    if path is None or not session or not path.parent.is_dir():
+        return
+    out = []
+    for row in rows:
+        kind = row.get("kind")
+        if kind in ("unreadmark", "planready", "changes"):
+            continue
+        if kind == "tool":
+            out.append({k: row.get(k) for k in ("kind", "id", "tool", "status", "title")})
+            continue
+        out.append({k: v for k, v in row.items() if k not in VIEW_DROP})
+    data = {"session": session, "at": time.time(), "rows": out}
+
+    def work():
+        try:
+            system.private_write(path, json.dumps(data, ensure_ascii=False, separators=(",", ":"), default=str))
+        except (OSError, TypeError, ValueError):
+            pass
+    threading.Thread(target=work, daemon=True, name="ornis-bot-view").start()
+
+
+def load_view(bot: str, session: str) -> list[dict]:
+    """The copy of the bot's thread, when it is the one of this very conversation ([] otherwise)."""
+    path = _view_file(bot)
+    if path is None or not session:
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict) or data.get("session") != session or not isinstance(data.get("rows"), list):
+        return []
+    return [r for r in data["rows"] if isinstance(r, dict) and r.get("kind")]
+
+
+def _meet_bubble(row: dict) -> None:
+    """A Meet turn in the bot's thread: what was written there, as the person's message, with the conversation's name
+    (Message.qml: « via Meet · room »), the files shared with it, never the notes for the model."""
+    try:
+        import ornis_gateway  # noqa: PLC0415
+        seen = ornis_gateway.shown(str(row.get("content") or ""))
+    except Exception:  # noqa: BLE001 - the gateway module missing (an old install): the text as it is
+        seen = None
+    if not seen:
+        return
+    row.update(content=seen["text"], via="meet", room=seen["room"] + (f" · {seen['thread']}" if seen["thread"] else ""))
+    if seen["files"]:
+        row["files"] = seen["files"]
 
 
 def _fresh_bot_thread(bot: str) -> bool:
@@ -494,6 +669,8 @@ class CodeChat(QObject):
         self.stopped_tasks: set[str] = set()
         self._scheduling = False               # runScheduled opening its bot: never takes a worker's turn (adopt)
         self._unread_mark = 0                  # a bot opened with N answers not read: the bar goes before them
+        self._unread_keep = 0                  # …and again on its replay, which rebuilds the rows
+        self._mark_emit = False                # the bar placed during the replay: the view goes there once settled
         self.changed.connect(self.statusChanged)   # busy, bot or name changed: the bubble is read again
         self._history = system.read_json(HISTORY, {}, repair=True)
         self._index = system.read_json(INDEX, {}, repair=True)
@@ -630,8 +807,8 @@ class CodeChat(QObject):
 
     def _status_tick(self):
         """Refresh the bot's status bubble only when what it does changes (not at each streamed word: `changed`
-        re-reads every binding of the view)."""
-        if not self._bot:
+        re-reads every binding of the view). Not while the thread is read again: that is no work of the bot."""
+        if not self._bot or self._replaying:
             return
         now = self._bot_activity() if self._busy else None
         if now != self._last_status:
@@ -864,13 +1041,15 @@ class CodeChat(QObject):
                 unread.append(text)
         return "\n\n".join(read if keep else unread)
 
+    def _thaw(self):
+        """A replay that will not end (stopped, its agent gone): what is shown stays, as the rows."""
+        self._items.thaw()
+
     def _drop_steer_rows(self):
         ids = {"post-" + sid for sid in self._steers}
         for at in range(len(self._items.rows) - 1, -1, -1):
             if self._items.rows[at].get("id") in ids:
-                self._items.beginRemoveRows(QModelIndex(), at, at)
-                del self._items.rows[at]
-                self._items.endRemoveRows()
+                self._items.remove(at)
 
     def idle_summarise(self) -> bool:
         """A bot's thread summed up just before the provider's cache forgets it, once its memory is saved
@@ -1311,28 +1490,57 @@ class CodeChat(QObject):
         self._cron_job = None
 
     def markUnread(self, count: int):
-        """Called as a bot opens: its last `count` answers came while you were away (bots.Bots.open)."""
-        self._unread_mark = max(0, int(count or 0))
-        if self._unread_mark and not self._replaying and self._items.rows:
-            self._place_unread_mark()
-
-    def _place_unread_mark(self):
-        """The « Non lu » bar before the bot's answers you have not seen (as Slack), and the view goes there."""
-        n, self._unread_mark = self._unread_mark, 0
+        """Called as a bot opens: its last `count` answers came while you were away (bots.Bots.open). The bar goes on
+        what is shown now (the thread's copy on this computer, at once) and again on the replay when it ends."""
+        n = max(0, int(count or 0))
+        self._unread_keep = n
         if not n or not self._bot:
             return
-        rows = self._items.rows
+        if self._items._view():
+            self._place_unread_mark(n)
+        else:
+            self._unread_mark = n                    # nothing shown yet: placed once the thread is read again
+
+    @staticmethod
+    def _unread_at(rows: list[dict], n: int) -> int:
+        """Where the « Non lu » bar goes among rows (without a bar): before the last n answers, -1 for none."""
         answers = [i for i, r in enumerate(rows) if r.get("kind") == "agent" and str(r.get("content") or "").strip()]
-        if not answers:
-            return
+        if not n or not answers:
+            return -1
         at = answers[-min(n, len(answers))]
         # the bar goes above the turn that produced it (its notice or the message that started it)
-        while at > 0 and rows[at - 1].get("kind") in ("tool", "thought", "notice", "peer"):
+        while at > 0 and rows[at - 1].get("kind") in ("tool", "thought", "notice", "peer", "day"):
             at -= 1
-        self._items.rows[:] = [r for r in rows if r.get("kind") != "unreadmark"]
-        self._items.rows.insert(at, {"kind": "unreadmark", "id": f"unread-{time.time()}"})
-        self._items.reset(list(self._items.rows))
-        self.unreadMarkAt.emit(at)
+        return at
+
+    def _place_unread_mark(self, n: int = 0, emit: bool = True):
+        """The « Non lu » bar before the bot's answers you have not seen (as Slack), and the view goes there. Never a
+        reset of the list (it went to its top, then jumped)."""
+        n = n or self._unread_mark
+        self._unread_mark = 0
+        if not n or not self._bot:
+            return
+        items = self._items
+        on_view = self._replaying and items.frozen     # the replay rebuilds the rows: the bar goes on what is shown
+        rows = items._view() if on_view else items.rows
+        old = next((i for i, r in enumerate(rows) if r.get("kind") == "unreadmark"), -1)
+        if old >= 0:
+            if on_view:
+                items.view_remove(old)
+            else:
+                items.remove(old)
+        at = self._unread_at(rows, n)
+        if at < 0:
+            return
+        mark = {"kind": "unreadmark", "id": "unread"}
+        if on_view:
+            items.show_extra(at, mark)
+        else:
+            items.insert(at, mark)
+        if emit and (on_view or not items.frozen):
+            self.unreadMarkAt.emit(at)
+        elif emit:
+            self._mark_emit = True                   # told once the view has the rows (settle)
 
     def _restore_bot(self, bot_id: str) -> bool:
         bg = self._bg_bots.pop(bot_id, None)
@@ -1372,8 +1580,14 @@ class CodeChat(QObject):
         self._ask_mode = bool(bg.get("ask_mode")) and not self._bot
         self._pending_text.clear()
         self._failures, self._looped, self._repeats = {}, False, {}
-        self._items.quiet = bool(self._replaying)
-        self._items.reset(list(bg.get("rows") or []))
+        rows = list(bg.get("rows") or [])
+        if self._replaying and self._bot:
+            # still reading the conversation again: its copy is shown, the replay goes on behind it (settle)
+            self._items.reset(load_view(self._bot, self._session) or rows)
+            self._items.shown, self._items.rows, self._items.quiet = self._items.rows, rows, True
+        else:
+            self._items.quiet = bool(self._replaying)
+            self._items.reset(rows)
         if self._agent is None and self._state not in ("starting", "installing"):
             # no agent and none coming (it failed or was closed while away): open it again, what waited is kept
             queued, later = self._queued or (self._later[0] if self._later else ""), self._later[1:]
@@ -1470,7 +1684,7 @@ class CodeChat(QObject):
                 return
             agent, self._agent = self._agent, None
             self._queued, self._busy, self._replaying, self._state = "", False, False, "idle"
-            self._items.quiet = False
+            self._thaw()
             if agent is not None:
                 threading.Thread(target=agent.close, daemon=True).start()
             self._finish_cron("error", stopped, self._session, cancelled=True)
@@ -1574,7 +1788,7 @@ class CodeChat(QObject):
                     session_id = str((ornis_bots.get(bot_id) or {}).get("session") or "")
             except Exception:  # noqa: BLE001
                 pass
-        self._open(folder, session_id)
+        self._open(folder, session_id, load_view(bot_id, session_id) if bot_id else None)
         if bot_id:
             try:
                 import ornis_bots  # noqa: PLC0415
@@ -1695,7 +1909,9 @@ class CodeChat(QObject):
         self.cronDone.emit(str(job.get("task_id") or ""), status, summary[:300], session or self._session or "")
         self.changed.emit()
 
-    def _open(self, folder: str, session_id: str):
+    def _open(self, folder: str, session_id: str, shown: list | None = None):
+        """`shown`: the thread as it was last shown (a bot's copy, load_view), on screen at once while the agent reads
+        the conversation again."""
         folder = str(Path(folder).expanduser().resolve()) if folder else ""
         if (session_id and session_id == self._session and folder == self._folder and self._agent is not None
                 and self._agent.alive()):
@@ -1710,7 +1926,7 @@ class CodeChat(QObject):
         self._cancel_host()
         self._handed.pop(session_id, None)           # its own again (a turn handed to the window has ended)
         self._opening += 1
-        self._items.quiet = False
+        self._items.thaw()
         if not folder or not Path(folder).is_dir():
             self.problem.emit(self._app._t.get("code_folder_missing", ""))
             return
@@ -1719,7 +1935,8 @@ class CodeChat(QObject):
             if self._cron_job and self._session and session_id != self._session:
                 self._finish_cron("error", self._app._t.get("code_stopped", "Arrêté"), self._session)
             self._agent.cancel(self._session)
-        self._items.reset()
+        self._items.reset(shown or ())
+        self._unread_mark, self._unread_keep, self._mark_emit = 0, 0, False
         self._parts_epoch += 1
         self._parts_hold = False
         self._compacting = False
@@ -1762,7 +1979,7 @@ class CodeChat(QObject):
         """Back to no conversation (the agent stays, for the next one of this folder)."""
         self._cancel_host()
         self._opening += 1
-        self._items.quiet = False
+        self._items.thaw()
         self._session, self._title = "", ""
         self._items.reset()
         self.changed.emit()
@@ -1913,8 +2130,12 @@ class CodeChat(QObject):
         text = shown
         rows = bg.setdefault("rows", [])
         if not (rows and rows[-1].get("kind") == "user" and rows[-1].get("content") == shown):
-            rows.append({"kind": "user", "role": "human", "content": shown, "id": f"local-{time.time()}"})
+            row = {"kind": "user", "role": "human", "content": shown, "id": f"local-{time.time()}"}
+            if bot:
+                self._clean_row_text(row, True)     # a Meet turn, a routine, a group: as in front, never its notes
+            rows.append(row)
         bg["busy"] = True
+        bg["asked_raw"] = shown
         first = not sid and not text.startswith("/")
         brief = bool(bg.get("bot_brief"))
         bg["bot_brief"] = False
@@ -1962,7 +2183,8 @@ class CodeChat(QObject):
             return
         self._busy = True
         self._replaying = True
-        self._items.quiet = True                 # drawn once, at the end (a long conversation froze the window)
+        # drawn once, at the end (a long conversation froze the window); what is shown (a bot's copy) stays meanwhile
+        self._items.freeze()
         self.changed.emit()
 
         def work():
@@ -2091,6 +2313,14 @@ class CodeChat(QObject):
                 self._remember_prompt(shown)
             if not self._session:
                 self._items.append({"kind": "user", "role": "human", "content": shown, "id": f"local-{time.time()}"})
+            elif self._bot and self._queued == shown and not shown.startswith("/"):
+                # a bot's thread still being read again: my message shows at once (it goes once the agent has it)
+                bubble = {"kind": "user", "role": "human", "content": shown, "id": f"local-{time.time()}", "ask": True,
+                          "at": time.time(), "when": _clock(time.time())}
+                if self._items.frozen:
+                    self._items.show_extra(len(self._items._view()), bubble)
+                else:
+                    self._items.append(bubble)
             if self._state in ("idle", "error") and self._folder:
                 self._start()
             return
@@ -2109,10 +2339,18 @@ class CodeChat(QObject):
             self._items.touch(len(self._items.rows) - 1)
         self._compacting = text == "/compact"
         if self._compacting:
+            self._compact_before = int(self._usage.get("used") or 0)
             self._invalidate_parts()
         else:
             self._parts_hold = False
-        if self._bot and shown.startswith(("[Bot message from", "[Bot memory flush")):
+        if self._bot and shown.startswith("[Meet ·"):
+            _meet_bubble(self._items.rows[-1])       # the words written in Meet, never the notes for the model
+            self._items.touch(len(self._items.rows) - 1)
+        elif shown == "/compact":
+            # a summary of the thread (asked, or by itself before the cache forgets it): a line, not my message
+            self._items.rows[-1].update(kind="notice", key="code_compacting", content="", compact=True)
+            self._items.touch(len(self._items.rows) - 1)
+        elif self._bot and shown.startswith(("[Bot message from", "[Bot memory flush")):
             self._items.rows[-1].update(kind="notice", key="bots_silent", content="")
             self._items.touch(len(self._items.rows) - 1)
         elif self._bot and shown.startswith("[Group message in"):
@@ -2226,8 +2464,9 @@ class CodeChat(QObject):
                 ask_at = next((i for i in range(len(rows) - 1, -1, -1) if rows[i].get("kind") == "user"), -1)
                 answer = next((str(r.get("content") or "") for r in reversed(rows[ask_at + 1:])
                                if r.get("kind") == "agent" and str(r.get("content") or "").strip()), "")
-                _bot_record(bg["bot"], str(rows[ask_at].get("content") or "") if ask_at >= 0 else "", answer,
-                            float(rows[ask_at].get("at") or 0) if ask_at >= 0 else 0)
+                # what was really asked (a Meet turn, a routine…): its row shows it cleaned for the thread
+                asked = str(bg.pop("asked_raw", "") or (rows[ask_at].get("content") if ask_at >= 0 else "") or "")
+                _bot_record(bg["bot"], asked, answer, float(rows[ask_at].get("at") or 0) if ask_at >= 0 else 0)
             left = self._settle_steers(bg["bot"], bg.get("session") or session, bg)
             if left and not result.get("error"):
                 bg.setdefault("later", []).append(left)      # not read in that turn: its next message
@@ -2241,6 +2480,8 @@ class CodeChat(QObject):
                                      (f"{base} — {error}"[:300] if error else base) if failed
                                      else self._app._t.get("cron_done", "Terminé"), session, answer, cancelled=stopped)
             self._remember_for(bg["folder"], bg.get("session") or session, bg.get("title") or "", bg["bot"], touch=True)
+            if bg.get("bot") and (bg.get("session") or session):
+                save_view(bg["bot"], bg.get("session") or session, list(bg.get("rows") or []))
             if bg.get("later") and not result.get("error"):
                 text = bg["later"].pop(0)
                 self._bg_send(bg, text)
@@ -2263,15 +2504,25 @@ class CodeChat(QObject):
             return
         if result.get("loaded"):
             self._replaying = False
+            self._busy = False                   # before the routine posts: they wait for a turn to end
             self._write_text()
             if self._bot:
                 self._stamp_from_history()
-            self._items.quiet = False
-            self._items.reset(list(self._items.rows))
+            # still quiet: the bots' exchanges, the routines' posts and the « Non lu » bar join the replayed rows
+            # first, then the view goes from what it showed to them in one minimal change (settle). Each used to
+            # come after a reset of the list: the thread opened at its top, went down, then jumped (12/12)
             self.syncBotExchanges()
-            if self._unread_mark and not result.get("error"):
-                self._place_unread_mark()
-            self._busy = False
+            keep = 0 if result.get("error") else (self._unread_mark or self._unread_keep)
+            if keep:
+                self._place_unread_mark(keep, emit=bool(self._unread_mark))
+            self._items.settle()
+            if self._mark_emit:
+                self._mark_emit = False
+                at = self._items.find("kind", "unreadmark")
+                if at >= 0:
+                    self.unreadMarkAt.emit(at)
+            if self._bot and not result.get("error"):
+                save_view(self._bot, self._session, self._items.rows)
             if result.get("error") and self._bot and _fresh_bot_thread(self._bot):
                 self._add_error("bots_session_lost")             # a new thread: what waited goes on there
                 self._session, self._bot_brief = "", True
@@ -2305,16 +2556,28 @@ class CodeChat(QObject):
             self._compacting = False
             if self._bot:
                 self._bot_brief = True           # next turn re-reads SOUL / memory after a compact
-            if self._idle_compacting and not result.get("error"):
-                after = int(self._usage.get("used") or 0)
+            # its line in the thread (« Résumé du fil… », never my message): what it weighed before and after
+            before = int(self._idle_before if self._idle_compacting else getattr(self, "_compact_before", 0) or 0)
+            after = int(self._usage.get("used") or 0)
+            gain = f"{_k(before)} → {_k(after)}" if before and after else _k(before) if before else ""
+            at = next((i for i in range(len(self._items.rows) - 1, -1, -1) if self._items.rows[i].get("compact")), -1)
+            if result.get("error"):
+                if at >= 0:
+                    self._items.remove(at)
+            elif at >= 0:
+                self._items.rows[at].update(key=("code_idle_compacted" if self._idle_compacting else "code_compacted")
+                                            if gain else "code_compacted_here", content=gain)
+                self._items.touch(at)
+            elif self._idle_compacting:
                 self._items.append({"kind": "notice", "key": "code_idle_compacted", "id": f"notice-{time.time()}",
-                                    "content": f"{_k(self._idle_before)} → {_k(after)}" if after else _k(self._idle_before)})
+                                    "content": gain})
             self._idle_compacting = False
             self._cache_at = 0.0                 # a new start: the provider has not seen it yet
         self._write_text()
         self._busy = False
-        for row in self._items.rows:         # what was still asked for is moot now
-            row.pop("permission", None)
+        for row in self._items.rows:         # what was still asked for is moot now (not a yes Plume asks itself)
+            if not (row.get("permission") or {}).get("external"):
+                row.pop("permission", None)
         self._asked = None
         error = str(result.get("error") or "")
         stopped = "cancel" in error.lower() or result.get("stopReason") == "cancelled"
@@ -2350,6 +2613,8 @@ class CodeChat(QObject):
                 began = self._items.rows[self._turn_start].get("at") if 0 <= self._turn_start < len(self._items.rows) else 0
                 _bot_record(self._bot, self._turn_asked, self._last_answer(), float(began or 0))
             self._stamp_answer()
+        if self._bot and self._session and not self._items.frozen:
+            save_view(self._bot, self._session, self._items.rows)   # the next opening shows it at once
         elif not error and result.get("stopReason") != "cancelled" and self._turn_asked:
             folder, sid, title, asked, answer = self._folder, self._session, self._title, self._turn_asked, self._last_answer()
             threading.Thread(target=ornis_code.record_history, args=(folder, sid, title, asked, answer), daemon=True,
@@ -2585,11 +2850,21 @@ class CodeChat(QObject):
             return
         item = self._items.rows[row]
         asked = item.get("permission")
-        if not asked or self._agent is None or option_id not in {o["id"] for o in asked.get("options", [])}:
+        if not asked or option_id not in {o["id"] for o in asked.get("options", [])}:
+            return
+        if self._agent is None and not asked.get("external"):
             return
         choice = next(o for o in asked["options"] if o["id"] == option_id)
         item.pop("permission", None)
         approved = str(choice.get("kind") or "").startswith("allow")
+        if asked.get("external"):              # asked by Plume for a tool of the bot (a removal in the cloud)
+            resolve_external(str(asked.get("request")), str(choice.get("kind") or ""))
+            item["answer"] = "allowed" if approved else "rejected"
+            self._items.touch(row)
+            self.changed.emit()
+            if asked.get("meet") and not getattr(self, "_answering_meet", False):
+                self.gatewayAnswered.emit(str(asked.get("request")), approved)
+            return
         if approved and self._bot and asked.get("key"):
             try:
                 import ornis_bots  # noqa: PLC0415
@@ -2607,7 +2882,7 @@ class CodeChat(QObject):
         if asked.get("meet") and not getattr(self, "_answering_meet", False):
             self.gatewayAnswered.emit(str(asked.get("request")), approved)
 
-    def answer_request(self, request_id: str, allow: bool) -> bool:
+    def answer_request(self, request_id: str, allow: bool, always: bool = False) -> bool:
         """The answer given in Meet (👍 / 👎, « oui » / « non ») to the card of this request. False when it is gone
         (answered in Plume, the turn ended)."""
         for at, item in enumerate(self._items.rows):
@@ -2616,6 +2891,8 @@ class CodeChat(QObject):
                 continue
             want = "allow_once" if allow else "reject_once"
             options = asked.get("options") or []
+            if allow and always and asked.get("external"):
+                want = "allow_always" if any(o.get("kind") == "allow_always" for o in options) else want
             pick = next((o for o in options if o.get("kind") == want), None) or (
                 None if allow else next((o for o in options if str(o.get("kind", "")).startswith("reject")), None))
             if pick is None:
@@ -2626,7 +2903,67 @@ class CodeChat(QObject):
             finally:
                 self._answering_meet = False
             return True
+        if resolve_external(str(request_id), "reject_once" if not allow else "allow_always" if always else "allow_once"):
+            self.drop_external(str(request_id), "allowed" if allow else "rejected")   # its card was set aside
+            return True
         return False
+
+    # ---- a yes Plume asks itself for a tool of the bot (ornis_cloud.BOT_ASKER) ------------------------------------
+    def ask_external(self, request: dict, box: dict, bot: str = "") -> bool:
+        """The card of a removal in the cloud (or any yes of ornis_consent) in this bot's thread, above its box as
+        the agent's own; asked in Meet too when the turn came from there. False when this chat does not hold the bot
+        (Ornis's window asks instead)."""
+        bot = bot or self._bot
+        rid = "plume-" + uuid.uuid4().hex[:12]
+        options = [{"id": "allow_once", "kind": "allow_once", "label": ""}]
+        if request.get("can_always"):
+            options.append({"id": "allow_always", "kind": "allow_always", "label": str(request.get("rule_label") or ""),
+                            "text": self._app._t.get("code_allow_always_rule", "%1").replace(
+                                "%1", str(request.get("rule_label") or ""))})
+        options.append({"id": "reject_once", "kind": "reject_once", "label": ""})
+        row = {"kind": "tool", "id": rid, "tool": "delete", "icon": KINDS.get("delete", KINDS["other"]),
+               "status": "pending", "title": str(request.get("summary") or "").split("\n")[0][:300], "diff": [],
+               "output": "", "path": "", "command": "",
+               "permission": {"request": rid, "options": options, "external": True, "reject": "reject_once",
+                              "title": self._app._t.get("code_cloud_ask", "") if request.get("action") == "cloud" else ""}}
+        if self._bot == bot and bot:
+            rows, job, front = self._items.rows, self._cron_job, True
+        else:
+            bg = self._bg_bots.get(bot)
+            if not bg:
+                return False
+            rows, job, front = bg.setdefault("rows", []), bg.get("cron_job"), False
+        EXTERNAL_ASKS[rid] = box
+        box["request_id"] = rid
+        via_meet = bool(job and job.get("gateway"))
+        if via_meet:
+            row["permission"]["meet"] = True
+        if front:
+            self._items.append(row)
+        else:
+            rows.append(row)
+        if via_meet:
+            self.gatewayAsk.emit(str(job.get("task_id") or ""), rid, {
+                "title": row["title"], "tool": "delete", "always": bool(request.get("can_always")),
+                "rule": str(request.get("rule_label") or "")})
+        self.changed.emit()
+        if front and hasattr(self._app, "notify") and QGuiApplication.focusWindow() is None:
+            try:
+                self._app.notify(self._title or self.folderName, self._app._t.get("code_permission_wanted", ""), "")
+            except Exception:  # noqa: BLE001
+                pass
+        return True
+
+    def drop_external(self, request: str, answer: str = "rejected") -> None:
+        """A card of EXTERNAL_ASKS answered elsewhere or gone (time out): off the thread, wherever it is."""
+        for rows, front in [(self._items.rows, True)] + [(b.get("rows") or [], False) for b in self._bg_bots.values()]:
+            for at, row in enumerate(rows):
+                if str((row.get("permission") or {}).get("request")) == str(request):
+                    row.pop("permission", None)
+                    row["answer"] = answer
+                    if front:
+                        self._items.touch(at)
+        self.changed.emit()
 
     @Slot(int)
     def copyCommand(self, at):
@@ -3034,7 +3371,9 @@ class CodeChat(QObject):
                     row["content"] = body[cut + 3:]
                 else:
                     break
-            if row["content"].startswith(("[Bot message from", "[Bot memory flush")):
+            if row["content"].startswith("[Meet ·"):
+                _meet_bubble(row)
+            elif row["content"].startswith(("[Bot message from", "[Bot memory flush")):
                 row.update(kind="notice", key="bots_silent", content="")
             elif row["content"].startswith("[Group message in"):
                 row.update(kind="notice", key="bots_group_turn", content=_group_title(row["content"]))
@@ -3083,6 +3422,11 @@ class CodeChat(QObject):
     def _tool(self, update):
         tid = str(update.get("toolCallId") or "")
         at = self._tools.get(tid, -1)
+        if at < 0 and tid.startswith("checkpoint:compaction"):
+            # Vibe's summary of the conversation, read again: the same line as when it was made, not a step
+            if self._items.find("id", tid) < 0:
+                self._items.append({"kind": "notice", "key": "code_compacted_here", "id": tid, "content": "", "compact": True})
+            return
         if at < 0:
             at = self._items.append({"kind": "tool", "id": tid, "title": "", "tool": "other", "status": "pending",
                                      "icon": KINDS["other"], "diff": [], "output": "", "path": "", "command": ""})
@@ -3110,6 +3454,8 @@ class CodeChat(QObject):
                 continue
             if content.get("type") == "diff":
                 row["path"] = str(content.get("path") or row.get("path") or "")
+                if self._bot and self._replaying:
+                    continue                      # a bot's thread hides its steps: no diff to work out on replay
                 row["diff"] = diff_lines(row["path"], content.get("oldText"), str(content.get("newText") or ""))
                 row["added"] = sum(1 for d in row["diff"] if d["t"] == "+")
                 row["removed"] = sum(1 for d in row["diff"] if d["t"] == "-")

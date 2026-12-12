@@ -299,9 +299,15 @@ def safe_name(name: str) -> str:
     return name[-120:]
 
 
-def answer_word(text: str) -> bool | None:
-    """« oui » / « non » (and their friends) said alone: the answer to a question waiting in Meet. None otherwise."""
+ALWAYS = {"toujours", "always", "immer"}
+
+
+def answer_word(text: str) -> bool | str | None:
+    """« oui » / « non » (and their friends) said alone: the answer to a question waiting in Meet. None otherwise.
+    « toujours »: "always", yes for good when the question allows it (a removal in the cloud), else a plain yes."""
     word = re.sub(r"[\s!.?,;:]+$", "", str(text or "").strip().lower())
+    if word in ALWAYS:
+        return "always"
     if word in YES:
         return True
     if word in NO:
@@ -395,6 +401,56 @@ def prompt(row: dict) -> str:
     return "\n".join(out)
 
 
+def shown(text: str) -> dict | None:
+    """What the person sees in the bot's thread in Plume for a Meet turn (prompt() read back): the words written in
+    Meet, the conversation's name and the files, never the notes for the model (« Written in a Meet conversation… »,
+    the list of copied paths). They showed whole in Plume until 12/12/2026. None when it is no Meet turn."""
+    text = str(text or "")
+    head = re.match(r"\[Meet · (.*?)(?: · fil « (.*?) »)?\]\n", text)
+    if not head:
+        return None
+    body, files, listing = [], [], False
+    for line in text[head.end():].splitlines():
+        if line == FILES_HEAD:
+            listing = True
+            continue
+        if listing and line.startswith("- "):
+            path = line[2:]
+            for note in (IMAGE_NOTE, " (voice message, transcript:"):
+                if note in path:
+                    path = path[:path.index(note)]
+            files.append({"name": Path(path).name, "path": path, "kind": "file", "thumb": "", "file_id": ""})
+            continue
+        listing = False
+        if line.startswith(("(Written in a Meet conversation", "Not copied (too large or unavailable)")) or (
+                line.startswith("(") and line.endswith("beyond what your owner would plainly want.)")):
+            continue
+        body.append(line)
+    words = "\n".join(body).strip()
+    return {"text": words if words != "(fichier)" else "", "room": head.group(1), "thread": head.group(2) or "",
+            "files": files}
+
+
+def mirror_text(row: dict, lang: str = "fr") -> str:
+    """A message of « Tout renvoyer ici » as posted in Meet: where it came from, then what the bot said."""
+    kind, name = str(row.get("kind") or ""), str(row.get("name") or "")
+    at = time.strftime("%H:%M", time.localtime(float(row.get("at") or time.time())))
+    text = str(row.get("text") or "").strip()
+    if kind == "notice":
+        title = str(row.get("title") or "").strip()
+        return f"🔔 **{title}**\n\n{text}" if title else f"🔔 {text}"
+    if kind == "routine":
+        head = text_for("mirror_routine" if name else "mirror_routine_any", lang, name=name, time=at)
+    elif kind == "group":
+        head = text_for("mirror_group", lang, name=name or "…")
+    else:
+        head = text_for("mirror_person", lang)
+        asked = str(row.get("asked") or "").strip()
+        if asked:
+            head += "\n> " + asked
+    return f"{head}\n\n{text}"
+
+
 def describe_permission(row: dict, lang: str = "fr") -> str:
     """The question posted in Meet when the bot needs an approval (the same card waits in Plume)."""
     title = str(row.get("title") or row.get("tool") or "").strip()
@@ -404,6 +460,10 @@ def describe_permission(row: dict, lang: str = "fr") -> str:
     how = {"en": "React 👍 to allow, 👎 to refuse (or answer « yes » / « no »).",
            "de": "Reagieren Sie mit 👍 zum Erlauben, 👎 zum Ablehnen (oder antworten Sie „ja“ / „nein“).",
            }.get(lang, "Réagissez 👍 pour autoriser, 👎 pour refuser (ou répondez « oui » / « non »).")
+    if row.get("always"):
+        how += {"en": " Answer « always » to stop asking for this: {rule}.",
+                "de": " Antworten Sie „immer“, um nicht mehr zu fragen: {rule}.",
+                }.get(lang, " Répondez « toujours » pour ne plus le demander : {rule}.").replace("{rule}", str(row.get("rule") or ""))
     lines = [head, ""]
     if title:
         lines.append(title)
@@ -445,6 +505,13 @@ def text_for(key: str, lang: str = "fr", **values) -> str:
                     "de": "⚠️ Dieser Bot existiert auf dem Computer nicht mehr: Das Gateway wird entfernt."},
         "stopped": {"fr": "⏹ Tour arrêté.", "en": "⏹ Turn stopped.", "de": "⏹ Durchgang gestoppt."},
         "silent": {"fr": "✅ Fait.", "en": "✅ Done.", "de": "✅ Erledigt."},
+        # « Tout renvoyer ici » (12/12): where what the bot says came from, on its first line
+        "mirror_person": {"fr": "💬 **Dans Plume**", "en": "💬 **In Plume**", "de": "💬 **In Plume**"},
+        "mirror_routine": {"fr": "⏰ **Routine « {name} »** · {time}", "en": "⏰ **Routine “{name}”** · {time}",
+                           "de": "⏰ **Routine „{name}“** · {time}"},
+        "mirror_routine_any": {"fr": "⏰ **Routine** · {time}", "en": "⏰ **Routine** · {time}",
+                               "de": "⏰ **Routine** · {time}"},
+        "mirror_group": {"fr": "👥 **Dans « {name} »**", "en": "👥 **In “{name}”**", "de": "👥 **In „{name}“**"},
     }
     text = texts.get(key, {}).get(lang) or texts.get(key, {}).get("fr", key)
     for k, v in values.items():

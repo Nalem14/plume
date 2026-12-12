@@ -6,6 +6,7 @@ from ornis_core.app import App
 from ornis_core.bots import Bots
 from ornis_core.chat import Chat
 from ornis_core.code import CodeChat
+from ornis_core.connectors import Connectors
 from ornis_core.cron import Cron
 from ornis_core.projects import Projects
 from ornis_core.theme import Theme
@@ -88,6 +89,9 @@ def build(qt):
         return [b for b in out if b and not (b in seen or seen.add(b))]
     app.path_bases = path_bases
     projects.toast.connect(app.toast)
+    connectors = Connectors(app)            # Settings › Connecteurs (the cloud's Connectors, drawn here)
+    connectors.toast.connect(app.toast)
+    connectors.failed.connect(app.toast)
     cron.toast.connect(app.toast)
     bots.toast.connect(app.toast)
     chat.extra_badge = bots.unreadTotal     # one badge: conversations, bots and groups not read yet
@@ -105,6 +109,6 @@ def build(qt):
         chat.refresh(False)
 
     context = {"app": app, "theme": theme, "chat": chat, "code": code, "cron": cron, "bots": bots, "projects": projects,
-               "browser": browser}
+               "browser": browser, "connectors": connectors}
     # chat in keep: its badgeChanged gives Plume's rail the conversations with answers not read yet
-    return Bundle("ornis", app, context, QML / "OrnisView.qml", QML / "Main.qml", on_active, keep=[chat, code, cron, bots, projects] + ([browser] if browser else []))
+    return Bundle("ornis", app, context, QML / "OrnisView.qml", QML / "Main.qml", on_active, keep=[chat, code, cron, bots, projects, connectors] + ([browser] if browser else []))

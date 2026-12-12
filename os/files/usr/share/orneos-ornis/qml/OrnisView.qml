@@ -141,6 +141,7 @@ Item {
     }
     function openPlus() { conversation.openPlus() }
     function openCommands() { commandsDialog.open() }
+    function openConnectors() { settings.showConnectors() }
     function openProfile() { profileDialog.open() }
     function openEnvironment() { conversation.openEnvironment() }
     function showChats() {

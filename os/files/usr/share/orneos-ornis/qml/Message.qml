@@ -110,6 +110,28 @@ Item {
                     }
                 }
             }
+            Rectangle {                       // a bot's thread: written in a Meet conversation (12/12), on the phone maybe
+                visible: msg.message.via === "meet"
+                anchors.right: parent.right
+                width: meetChip.implicitWidth + 18; height: 22; radius: 11
+                color: msg.c.tint
+                Accessible.name: meetLabel.text
+                Row {
+                    id: meetChip
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Icon { anchors.verticalCenter: parent.verticalCenter; name: "video"; size: 12; color: msg.c.tintText }
+                    Text {
+                        id: meetLabel
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, msg.width * 0.82 - 40)
+                        text: app.t.bots_via_meet.replace("%1", msg.message.room || "Meet")
+                        elide: Text.ElideRight
+                        font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Medium
+                        color: msg.c.tintText
+                    }
+                }
+            }
             Rectangle {                       // what Plume had open with the question (a message, an event, a contact)
                 visible: !!msg.message.about
                 anchors.right: parent.right

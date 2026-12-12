@@ -1298,6 +1298,11 @@ def request_for(action, args):
         req["level"] = "light"
     req["rule"] = action
     req["can_always"] = (req["level"] in ("info", "light") and not req["sensitive"]) or action == "screenshot"
+    if action == "cloud" and args.get("rule"):
+        # a removal that goes to a trash: « Toujours » for that kind only (ornis_cloud.ALWAYS_KINDS)
+        req.update(rule=str(args["rule"]), rule_label=str(args.get("rule_label") or args["rule"]), can_always=True)
+    if action == "cloud" and args.get("bot"):
+        req["bot"] = str(args["bot"])
     return req
 
 
@@ -1425,7 +1430,8 @@ def run(action, args, on_state=None, asker=None):
             entry["edited"] = True
         if answer.get("answer") == "always" and req.get("can_always"):
             ornis_consent.add_rule("command" if req.get("command") is not None else "action", req["rule"],
-                                   req["rule"] if req.get("command") is not None else req["summary"].split("\n")[0],
+                                   req["rule"] if req.get("command") is not None
+                                   else req.get("rule_label") or req["summary"].split("\n")[0],
                                    req["level"])
         entry["decision"] = "allowed" if answer.get("answer") == "allow" else "always"
     else:

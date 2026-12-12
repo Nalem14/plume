@@ -25,6 +25,7 @@ Rectangle {
     property int slashStart: -1          // index of the active '/' at the start of input.text, or -1
     property int slashIndex: 0
     signal commandsRequested()
+    signal connectorsRequested()          // Settings › Connecteurs
     signal editLastRequested()
     signal workRequested(string text)    // Work mode: the view shows what the job takes, then starts it
     signal workspacePickRequested()
@@ -828,6 +829,7 @@ Rectangle {
         Rectangle { width: parent ? parent.width : 0; height: 9; color: "transparent"
             Rectangle { anchors.centerIn: parent; width: parent.width - 12; height: 1; color: box.c.line } }
         OMenuItem { text: app.t.computer_open; iconName: "devices"; onTriggered: app.openComputer() }
+        OMenuItem { text: app.t.cx_menu; iconName: "link"; onTriggered: box.connectorsRequested() }
         OMenuItem { text: app.t.extensions_open; iconName: "sparkle"; onTriggered: app.openExtensions() }
     }
     OMenu {                                  // the conversation's project: one of them, a new one, none

@@ -729,6 +729,7 @@ Rectangle {
             onWorkspacePickRequested: workspaceDialog.open()
             onProjectCreateRequested: win.createProject(chat.current)
             onCommandsRequested: win.openCommands()
+            onConnectorsRequested: win.openConnectors()
             onEditLastRequested: {
                 const mine = chat.messages.filter(m => m.role === "human" && !String(m.id).startsWith("local-"))
                 if (mine.length) startEdit(mine[mine.length - 1])

@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Property, QObject, QStandardPaths, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QObject, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot
 
 import ornis_bots
 import ornis_cron
@@ -61,6 +61,8 @@ class Bots(QObject):
     changed = Signal()
     toast = Signal(str)
     badgeHint = Signal()          # the bots' and groups' unread total changed (bundle.py: into Ornis's one badge)
+    _cloud_ask = Signal(object, object, str)   # a bot's removal in the cloud to allow (box, request, bot), from the bridge
+    _cloud_drop = Signal(object)               # …its time is over: the card leaves the thread
     _exported = Signal(str, str)      # export/import run off the window's thread: (path, error)
     _imported = Signal(object, str)   # (profile, error)
 
@@ -139,6 +141,47 @@ class Bots(QObject):
         self._meet_steers: dict[str, tuple] = {}  # key -> (bot, inbox row, gateway, [messages]) read during a turn
         self._meet_working: set[str] = set()      # Meet turns whose phone was told « j'y travaille »
         QTimer.singleShot(2500, self._drain_inbounds)
+        # a yes asked by a bot's tool (a removal in the cloud): in its thread, and in Meet when the turn came from
+        # there, not in a window of its own nobody sees from a phone (12/12)
+        self._cloud_ask.connect(self._on_cloud_ask, Qt.ConnectionType.QueuedConnection)
+        self._cloud_drop.connect(self._on_cloud_drop, Qt.ConnectionType.QueuedConnection)
+        try:
+            import ornis_cloud  # noqa: PLC0415
+            ornis_cloud.BOT_ASKER = self._ask_cloud
+        except ImportError:
+            pass
+
+    def _ask_cloud(self, request: dict, bot: str):
+        """ornis_consent's asker for a bot (from the bridge's thread): its answer, or None for Ornis's window."""
+        box = {"done": threading.Event(), "answer": None, "deadline": time.time() + 15, "handled": False}
+        self._cloud_ask.emit(box, dict(request or {}), str(bot or ""))
+        while not box["done"].wait(0.5):
+            if time.time() > box["deadline"]:
+                if not box["handled"]:
+                    return None                  # the window never took it: Ornis's window asks
+                self._cloud_drop.emit(box)
+                return {"answer": "deny", "timeout": True}
+        return box["answer"]
+
+    def _on_cloud_ask(self, box, request, bot):
+        chats = [self._code, *self._workers]
+        holder = (next((c for c in chats if c.bot == bot and (c.busy or c._cron_job)), None)
+                  or next((c for c in chats if c.bot == bot), None)
+                  or (self._code if bot in (getattr(self._code, "_bg_bots", {}) or {}) else None))
+        if not bot or holder is None or not holder.ask_external(request, box, bot):
+            box["done"].set()                        # answer None: Ornis's window asks, as before
+            return
+        box["handled"] = True
+        job = holder._cron_job if holder.bot == bot else (holder._bg_bots.get(bot) or {}).get("cron_job")
+        box["deadline"] = time.time() + (ornis_gateway.ASK_TIMEOUT if job and job.get("gateway") else 600)
+        self.changed.emit()
+
+    def _on_cloud_drop(self, box):
+        from ornis_core.code import EXTERNAL_ASKS  # noqa: PLC0415
+        rid = str(box.get("request_id") or "")
+        EXTERNAL_ASKS.pop(rid, None)
+        for chat in (self._code, *self._workers):
+            chat.drop_external(rid)
 
     @Property(QObject, constant=True)
     def meet(self):
@@ -151,6 +194,7 @@ class Bots(QObject):
     def _on_finished(self, *_):
         self.changed.emit()
         QTimer.singleShot(400, self._drain_inbounds)
+        QTimer.singleShot(600, self._flush_mirror)
 
     def unreadTotal(self) -> int:
         """Bots and groups that spoke while you were elsewhere (what is open in front is not counted)."""
@@ -172,6 +216,7 @@ class Bots(QObject):
 
     def _routine_done(self, task_id, status, _summary):
         """A bot's routine ended on its own agent: a badge on the bot, unless its conversation is in front."""
+        QTimer.singleShot(300, self._flush_mirror)
         task = ornis_cron.get(task_id) or {}
         bid = str(task.get("bot") or "")
         last = (task.get("runs") or [{}])[0]
@@ -833,6 +878,7 @@ class Bots(QObject):
 
     def _peer_done(self, task_id, status, summary="", *_):
         self._settle_meet_steers()
+        QTimer.singleShot(300, self._flush_mirror)
         self._meet_working.discard(task_id)
         flushed = (self._idle_flush.pop(task_id, None) or ("",))[0]
         if flushed and status == "ok":
@@ -1051,15 +1097,35 @@ class Bots(QObject):
         """The chat (window or worker) holding this delivered turn, in front or set aside."""
         return next((c for c in (self._code, *self._workers) if c.holds_task(task)), None)
 
+    def _flush_mirror(self):
+        """« Tout renvoyer ici »: what the bots said outside of Meet, posted in their conversation, in order (only the
+        process that listens to Meet posts: the others leave it in the outbox, ornis_bots.mirror_put)."""
+        if ornis_gateway._held is None:
+            return
+        lang, out = self._lang(), []
+        for profile in ornis_bots.list_bots(include_hidden=True):
+            if not (ornis_bots.bot_dir(profile["id"]) / "meet-out.jsonl").is_file():
+                continue
+            for row in ornis_bots.mirror_take(profile["id"]):
+                gw = ornis_gateway.find(int(row.get("gateway") or 0))
+                if gw:                                   # its conversation was removed meanwhile: dropped
+                    out.append((int(gw["id"]), ornis_gateway.mirror_text(row, lang)))
+        self._meet.post_all(out)
+
     def _drain_inbounds(self):
         """One delivery at a time, never take over a foreground conversation. Also shows the bots' notifications."""
         self._stop_silent()
+        self._flush_mirror()
         self._settle_meet_steers()
         for row in ornis_bots.take_notices():
             bid = str(row.get("bot") or "")
             self._notify(row.get("title") or self._title(bid), row.get("text") or "")
-            if bid and not self._front():
-                self._meet.notice(bid, str(row.get("title") or ""), str(row.get("text") or ""))
+            title = str(row.get("title") or "")
+            if bid and ornis_bots.mirror_put(bid, "notice", str(row.get("text") or ""),
+                                             title=title if title != self._title(bid) else ""):
+                pass                                 # « Tout renvoyer ici »: in its Meet conversation, always
+            elif bid and not self._front():
+                self._meet.notice(bid, title, str(row.get("text") or ""))
             if bid and not self._watching(bid):
                 ornis_bots.bump_unread(bid)
         self._code.syncBotExchanges()

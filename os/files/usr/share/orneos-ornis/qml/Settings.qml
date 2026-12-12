@@ -1,7 +1,7 @@
 // Ornis settings (Ctrl+,), kept on this computer (ornis.json) except « Personnaliser Ornis » (the cloud's). A window
 // with its sections on the left, as in the other assistants: General (appearance, how the conversations behave),
 // Personalisation (the cloud's profile), this computer (what Ornis may do without asking: ornis_consent, shared with
-// « Ornis sur cet ordinateur »), today's allowance, the conversations themselves (delete them all), the shortcuts.
+// « Ornis sur cet ordinateur »), the connected services (ConnectorsPanel), today's allowance, the conversations themselves (delete them all), the shortcuts.
 // Narrow, the sections become a row of tabs above the page.
 import QtQuick
 import QtQuick.Controls
@@ -22,6 +22,7 @@ Popup {
         { icon: "settings", text: app.t.settings_general },
         { icon: "user", text: app.t.settings_personal },
         { icon: "devices", text: app.t.settings_computer_tab },
+        { icon: "link", text: app.t.cx_tab },
         { icon: "ornis", text: app.t.settings_usage },
         { icon: "archive", text: app.t.settings_data },
         { icon: "hash", text: app.t.shortcuts }
@@ -31,8 +32,11 @@ Popup {
     function keyName(keys) { return Shortcuts.keyName(keys, app.lang, Qt.platform.os === "osx" || Qt.platform.os === "macos") }
     function show(index) { tab = index; open() }
     readonly property alias usage: usagePanel     // the usage panel (its region warning, for the benches)
-    function showUsage() { show(3) }      // the usage panel (the gauge at the bottom of the column)
-    onTabChanged: Qt.callLater(() => {                // narrow: the chosen tab scrolled into the row
+    function showUsage() { show(4) }      // the usage panel (the gauge at the bottom of the column)
+    function showConnectors() { show(3) } // Connecteurs (the composer's « + » menu)
+    onTabChanged: Qt.callLater(revealTab)
+    onOpened: Qt.callLater(revealTab)                 // opened on a section (showConnectors, showUsage): seen at once
+    function revealTab() {                            // narrow: the chosen tab scrolled into the row
         const b = tabRow.children[tab]
         if (!dialog.narrow || !b)
             return
@@ -40,7 +44,7 @@ Popup {
             tabStrip.contentX = b.x
         else if (b.x + b.width > tabStrip.contentX + tabStrip.width)
             tabStrip.contentX = Math.min(tabStrip.contentWidth - tabStrip.width, b.x + b.width - tabStrip.width)
-    })
+    }
 
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -212,7 +216,10 @@ Popup {
                 id: tbRow
                 anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
                 spacing: 10
-                Icon { name: tb.modelData.icon; size: 17; color: tb.current ? dialog.c.tintText : dialog.c.muted }
+                Icon {                     // in a layer: a Shape is not cut by the strip's clip (narrow, a tab half out)
+                    layer.enabled: true; layer.smooth: true; layer.textureSize: Qt.size(width * 2, height * 2)
+                    name: tb.modelData.icon; size: 17; color: tb.current ? dialog.c.tintText : dialog.c.muted
+                }
                 Text {
                     Layout.fillWidth: true
                     text: tb.modelData.text
@@ -402,6 +409,13 @@ Popup {
             }
 
                 }
+                Page {   // Connectors: the outside services (ConnectorsPanel), read when the section opens
+                    Loader {                              // made when the section opens: nothing read before
+                        Layout.fillWidth: true
+                        active: dialog.opened && dialog.tab === 3
+                        sourceComponent: ConnectorsPanel {}
+                    }
+                }
                 Page {   // usage: each window of the limit and when it renews, the AI offers (the gauge of the column opens it)
             UsagePanel { id: usagePanel; Layout.fillWidth: true }
                 }
@@ -428,7 +442,7 @@ Popup {
                 }
                 Page {   // shortcuts
             Repeater {
-                model: dialog.opened && dialog.tab === 5 ? Shortcuts.rows(app.t, chat.voice) : []
+                model: dialog.opened && dialog.tab === 6 ? Shortcuts.rows(app.t, chat.voice) : []
                 Key { required property var modelData; keys: modelData[0]; label: modelData[1] }
             }
 

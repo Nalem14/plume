@@ -219,6 +219,26 @@ TOOLS = [
     {"name": "deck_search", "description": "Find cards on all boards. query accepts Deck's filters: tag:Label, "
      "list:Column, date:overdue|today|week|month|none, assigned:username. scope: upcoming = the user's cards by due date.",
      "inputSchema": _obj({"query": _S, "scope": {"type": "string", "enum": ["search", "upcoming"]}})},
+    # Connectors (the orneos app's Connectors: Gmail, Outlook, Notion, GitHub, Slack…; the tokens stay in the cloud)
+    {"name": "connectors_list", "description": "The user's connected outside services (Gmail, Google Calendar, Outlook, "
+     "Notion, GitHub, Slack, Trello…, in the cloud's Connectors): each account's handle, the actions it allows with their "
+     "risk (read, write, send, delete), what the user did not allow, and what could be connected. Call it first when "
+     "the user speaks of an outside service or of doing something there.",
+     "inputSchema": _obj({})},
+    {"name": "connectors_describe", "description": "An action of a connected account: what it does, its inputs (JSON "
+     "schema), its risk and whether it is allowed. Call it before the first connectors_call of an action.",
+     "inputSchema": _obj({"account": _S, "action": _S}, ["account", "action"])},
+    {"name": "connectors_options", "description": "The choices of a field that depend on the account (its calendars, "
+     "folders, boards, channels…): use the value of the chosen option in connectors_call, never its label. input: the "
+     "inputs already chosen (some lists depend on them).",
+     "inputSchema": _obj({"account": _S, "action": _S, "field": _S, "input": {"type": "object"}, "search": _S},
+                         ["account", "action", "field"])},
+    {"name": "connectors_call", "description": "Run an action of a connected account with the inputs of its "
+     "input_schema. Only what the user allowed runs; what sends or deletes opens a window where the user confirms "
+     "(say so in one sentence; if they refuse, do not try another way). A file input is a path of the user's cloud; "
+     "files an action returns are saved in the cloud (Ornis/Connecteurs/<service>/). Each call is written in the "
+     "user's Connectors journal.",
+     "inputSchema": _obj({"account": _S, "action": _S, "input": {"type": "object"}}, ["account", "action"])},
     # Removing
     {"name": "cloud_delete", "description": "Remove something from the cloud, after the user confirms in a window: "
      "file (path, to the trash), note (id), task (uid), event (uid, the whole series), contact (uid), card / column / "
@@ -230,6 +250,13 @@ TOOLS = [
 ]
 TOOL_NAMES = {tool["name"] for tool in TOOLS}
 CONFIRMED = {"cloud_delete", "files_share"}
+# What may be « Toujours autorisé » (12/12/2026, « il demande toujours une confirmation pour supprimer ») : a removal
+# that goes to a trash (Kanban, Files, Notes, the calendar's), one rule per kind, kept in Ornis's rules (Réglages ›
+# Ordinateur, removable). Never: a whole board, a contact, a table, a share or an invitation (no way back, or others).
+ALWAYS_KINDS = ("card", "column", "label", "comment", "task", "event", "note", "file")
+# Who asks the person when a bot's tool call needs a yes (Plume's Bots: in the bot's thread, and in Meet when the
+# turn came from there), set by the app that runs the bridge; None: Ornis's window, as before.
+BOT_ASKER = None
 
 
 # ---- transport -----------------------------------------------------------------------------------------------------
@@ -2269,6 +2296,161 @@ def _share_plan(cl, a, ctx):
     return what, lambda: files_share(cl, a, ctx)
 
 
+# ---- connectors (orneos app, lib/Connectors/Gateway.php) ----------------------------------------------------------
+CONNECTORS = "apps/orneos/api/v1/connectors"
+_described: dict = {}                # (account, action) → (time, describe): the call reads the risk it just asked
+_off: dict = {}                      # the services of Orneos the person turned off for Ornis, a minute
+
+
+def _source(ctx) -> str:
+    """Who asks, as the person reads it in their journal: « Ornis Code », « Bot · Orla »."""
+    bot = str((ctx or {}).get("bot") or "")
+    if bot:
+        try:
+            import ornis_bots
+            name = str((ornis_bots.get(bot) or {}).get("name") or "").strip()
+        except Exception:  # noqa: BLE001
+            name = ""
+        return ("Bot · " + name)[:78] if name else "Bot"
+    return "Ornis Code" if (ctx or {}).get("agent") else "Plume"
+
+
+def _handle_of(a) -> tuple[str, str]:
+    account, action = str(a.get("account") or "").strip().lower(), str(a.get("action") or "").strip()
+    if not account or not action:
+        raise CloudError("account and action are needed: take them from connectors_list.")
+    return account, action
+
+
+def _connectors(cl, method, path, body=None):
+    """The orneos app's answer, or its refusal in words (the cloud says {error, message})."""
+    status, raw, _ = cl.request(method, "/ocs/v2.php/" + CONNECTORS + path + ("&" if "?" in path else "?") + "format=json",
+                                body, timeout=120)
+    data = _parse(raw)
+    inner = (data.get("ocs") or {}).get("data") if isinstance(data, dict) and isinstance(data.get("ocs"), dict) else data
+    if 200 <= status < 300:
+        return inner
+    if isinstance(inner, dict) and inner.get("error"):
+        raise CloudError(str(inner.get("message") or {
+            "account": "No connected account has this handle: see connectors_list.",
+            "action": "This account has no such action: see connectors_list.",
+            "runtime": "The connectors are restarting: try again in a minute.",
+            "reauth": "The user must connect this account again, in Connectors.",
+        }.get(inner["error"], f"Connectors refused: {inner['error']}.")))
+    raise CloudError(_refusal(status, data, "connectors"))
+
+
+def connectors_list(cl, a, ctx):
+    return _connectors(cl, "GET", "/tools")
+
+
+def _describe(cl, account, action):
+    import time as _time
+    key = (cl.user, account, action)
+    kept = _described.get(key)
+    if kept and _time.time() - kept[0] < 300:
+        return kept[1]
+    out = _connectors(cl, "POST", "/describe", {"account": account, "action": action})
+    _described[key] = (_time.time(), out)
+    if len(_described) > 500:
+        for k in sorted(_described, key=lambda k: _described[k][0])[:100]:
+            _described.pop(k, None)
+    return out
+
+
+def connectors_describe(cl, a, ctx):
+    return _describe(cl, *_handle_of(a))
+
+
+def connectors_options(cl, a, ctx):
+    account, action = _handle_of(a)
+    return _connectors(cl, "POST", "/options", {
+        "account": account, "action": action, "field": str(a.get("field") or ""),
+        "input": a.get("input") if isinstance(a.get("input"), dict) else {}, "search": str(a.get("search") or "")[:200]})
+
+
+def _connector_call(cl, a, ctx, account, action):
+    return _connectors(cl, "POST", "/call", {"account": account, "action": action, "source": _source(ctx),
+                                             "input": a.get("input") if isinstance(a.get("input"), dict) else {}})
+
+
+def connectors_call(cl, a, ctx):
+    account, action = _handle_of(a)
+    return _connector_call(cl, a, ctx, account, action)
+
+
+def _connector_plan(cl, a, ctx):
+    """None for what only reads or writes; for what sends or deletes: what the window says, the action, its rule."""
+    account, action = _handle_of(a)
+    info = _describe(cl, account, action)
+    risk = str(info.get("risk") or "send")
+    if risk not in ("send", "delete") or not info.get("allowed"):
+        return None                  # not allowed: the cloud refuses it in words, and journals the refusal
+    lang = _lang()
+    service, title = str(info.get("service") or account), str(info.get("title") or action)
+    label = str(info.get("label") or "")
+    where = f"{service} ({label})" if label else service
+    what = {"fr": "{} sur {}", "de": "{} bei {}"}.get(lang, "{} on {}").format(title, where)
+    rule_label = {"fr": "« {} » sur {}", "de": "„{}“ bei {}"}.get(lang, "“{}” on {}").format(title, where)
+    action_run = (lambda: _connector_call(cl, a, ctx, account, action))
+    action_run.ornis_rule = (f"connectors:{account}:{action}", rule_label)
+    return what, action_run
+
+
+SERVICE_OF = {"files": "files", "notes": "notes", "tasks": "tasks", "deck": "kanban", "calendar": "calendar",
+              "contacts": "contacts", "tables": "tables"}
+DELETE_SERVICE = {"file": "files", "note": "notes", "task": "tasks", "event": "calendar", "contact": "contacts",
+                  "card": "kanban", "column": "kanban", "board": "kanban", "label": "kanban", "comment": "kanban",
+                  "share": "files", "table": "tables", "row": "tables"}
+SERVICE_NAME = {
+    "fr": {"files": "Fichiers", "notes": "Notes", "tasks": "Tâches", "kanban": "Kanban", "calendar": "Agenda",
+           "contacts": "Contacts", "tables": "Tables"},
+    "en": {"files": "Files", "notes": "Notes", "tasks": "Tasks", "kanban": "Kanban", "calendar": "Calendar",
+           "contacts": "Contacts", "tables": "Tables"},
+    "de": {"files": "Dateien", "notes": "Notizen", "tasks": "Aufgaben", "kanban": "Kanban", "calendar": "Kalender",
+           "contacts": "Kontakte", "tables": "Tabellen"},
+}
+
+
+def _services_off(cl) -> set:
+    import time as _time
+    kept = _off.get(cl.user)
+    if kept and _time.time() - kept[0] < 60:
+        return kept[1]
+    try:
+        rows = (_connectors(cl, "GET", "/internal") or {}).get("internal") or []
+        off = {str(r.get("id")) for r in rows if isinstance(r, dict) and not r.get("on", True)}
+    except CloudError:
+        off = set()                  # an older cloud without the switches: nothing turned off
+    _off[cl.user] = (_time.time(), off)
+    return off
+
+
+def _check_service(cl, name, args) -> None:
+    """A service of Orneos the person turned off for Ornis, in Connectors, is refused (the tools stay listed: their
+    list never changes, « Cache »)."""
+    service = DELETE_SERVICE.get(str(args.get("kind") or "")) if name == "cloud_delete" else SERVICE_OF.get(name.split("_")[0])
+    if name == "files_share":
+        service = "files"
+    if service and service in _services_off(cl):
+        shown = SERVICE_NAME.get(_lang(), SERVICE_NAME["en"]).get(service, service)
+        raise CloudError(f"The user turned off « {shown} » for Ornis (Connectors, « Les services d'Orneos »): do not use "
+                         "it, and tell them they can turn it on again there.")
+
+
+RULES = {          # the rule « Toujours autoriser » of each kind, as the person reads it
+    "fr": {"card": "supprimer des cartes du Kanban", "column": "supprimer des colonnes du Kanban",
+           "label": "supprimer des étiquettes du Kanban", "comment": "supprimer des commentaires du Kanban",
+           "task": "supprimer des tâches", "event": "supprimer des événements de l'agenda", "note": "supprimer des notes",
+           "file": "mettre des fichiers du cloud à la corbeille"},
+    "en": {"card": "delete Kanban cards", "column": "delete Kanban columns", "label": "delete Kanban labels",
+           "comment": "delete Kanban comments", "task": "delete tasks", "event": "delete calendar events",
+           "note": "delete notes", "file": "move cloud files to the trash"},
+    "de": {"card": "Kanban-Karten löschen", "column": "Kanban-Spalten löschen", "label": "Kanban-Labels löschen",
+           "comment": "Kanban-Kommentare löschen", "task": "Aufgaben löschen", "event": "Kalendertermine löschen",
+           "note": "Notizen löschen", "file": "Cloud-Dateien in den Papierkorb legen"},
+}
+
 SAY = {
     "fr": {"file": "supprimer le fichier {}", "folder": "supprimer le dossier {} et son contenu", "note": "supprimer la note « {} »",
            "task": "supprimer la tâche « {} »", "card": "supprimer la carte « {} »",
@@ -2311,6 +2493,8 @@ HANDLERS = {
     "contacts_search": contacts_search, "contacts_save": contacts_save,
     "tables_list": tables_list, "tables_rows": tables_rows, "tables_save": tables_save, "tables_row_save": tables_row_save,
     "deck_dependency": deck_dependency, "deck_link": deck_link, "deck_comment": deck_comment, "deck_search": deck_search,
+    "connectors_list": connectors_list, "connectors_describe": connectors_describe,
+    "connectors_options": connectors_options, "connectors_call": connectors_call,
 }
 
 
@@ -2322,6 +2506,14 @@ def run(name: str, args: dict, ctx: dict | None = None, confirm=None, cl: Cloud 
     args = args if isinstance(args, dict) else {}
     cl = cl or Cloud.signed_in()
     try:
+        _check_service(cl, name, args)
+        if name == "connectors_call":
+            plan = _connector_plan(cl, args, ctx)
+            if plan is not None:
+                if confirm is None:
+                    raise CloudError("Sending or deleting through a connector needs the user's confirmation, which "
+                                     "cannot be asked here: tell them to ask Ornis in Plume.")
+                return confirm(*plan)
         if name == "calendar_save" and args.get("attendees"):      # the cloud mails the invitations
             say = SAY.get(_lang(), SAY["en"])
             title = args.get("title") or (_ical().details(_find_event(cl, str(args["uid"]))[3]).get("title") if args.get("uid") else "")
@@ -2332,6 +2524,10 @@ def run(name: str, args: dict, ctx: dict | None = None, confirm=None, cl: Cloud 
             return confirm(what, action)
         if name in CONFIRMED:
             what, action = _delete_plan(cl, args) if name == "cloud_delete" else _share_plan(cl, args, ctx)
+            kind = str(args.get("kind") or "") if name == "cloud_delete" else ""
+            if kind in ALWAYS_KINDS:
+                rules = RULES.get(_lang(), RULES["en"])
+                action.ornis_rule = ("cloud:delete:" + kind, rules[kind])
             if confirm is None:
                 raise CloudError("This needs the user's confirmation, which cannot be asked here: tell them to do it "
                                  "in the app, or to run the command themselves in a terminal.")
@@ -2341,15 +2537,22 @@ def run(name: str, args: dict, ctx: dict | None = None, confirm=None, cl: Cloud 
         raise CloudError(f"Bad arguments for {name}: {type(err).__name__} {err}") from err
 
 
-def window_confirm(what: str, action) -> dict:
+def window_confirm(what: str, action, bot: str = "") -> dict:
     """The person answers in Ornis's window on this computer (ornis_desktop.run, action « cloud »: its mode, its
-    journal). A tool call does not wait past ASK_WAIT: the question stays open and the answer still applies."""
+    journal), or for a bot in its thread and in Meet (BOT_ASKER). A tool call does not wait past ASK_WAIT: the
+    question stays open and the answer still applies."""
     import ornis_desktop
     done = {}
+    rule, label = getattr(action, "ornis_rule", ("", ""))
+    asker = None
+    if bot and BOT_ASKER is not None:
+        def asker(request, _bot=bot):
+            return BOT_ASKER(request, _bot)
 
     def ask():
         try:
-            done["result"] = ornis_desktop.run("cloud", {"what": what, "_run": action})
+            done["result"] = ornis_desktop.run("cloud", {"what": what, "_run": action, "rule": rule,
+                                                         "rule_label": label, "bot": bot}, asker=asker)
         except Exception as error:  # noqa: BLE001 - an empty result made the bot ask again forever (10/12)
             print(f"Ornis: the cloud request failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
             done["result"] = {"error": f"The request failed on this computer ({type(error).__name__}): it may or may "
@@ -2373,8 +2576,9 @@ def window_confirm(what: str, action) -> dict:
 
 def call_tool(name: str, args: dict, ctx: dict | None = None, confirm=None) -> dict:
     """MCP result (content blocks) of one tool; what must be confirmed is asked in Ornis's window by default."""
+    bot = str((ctx or {}).get("bot") or "")
     try:
-        data = run(name, args, ctx, confirm or window_confirm)
+        data = run(name, args, ctx, confirm or (lambda what, action: window_confirm(what, action, bot)))
     except CloudError as err:
         return {"content": [{"type": "text", "text": str(err)}], "isError": True}
     except Exception as err:  # noqa: BLE001 - always an answer, never a hung agent

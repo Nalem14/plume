@@ -35,7 +35,13 @@ ODialog {
         meet.listRooms()
         open()
     }
-    function reload() { gateways = meet.ofBot(bot.id || "") }
+    function reload() { gateways = meet.ofBot(bot.id || ""); mirror = meet.mirrorOf(bot.id || "") }
+    // « Tout renvoyer ici »: what the bot says elsewhere (Plume, routines, groups, notifications) also posted in one
+    // of its conversations (12/12)
+    property var mirror: ({})
+    readonly property var mirrorKinds: [["person", app.t.bots_meet_mirror_person], ["routine", app.t.bots_meet_mirror_routine],
+                                        ["group", app.t.bots_meet_mirror_group], ["notice", app.t.bots_meet_mirror_notice]]
+    function setMirror(gid, kinds) { meet.setMirror(bot.id || "", gid, kinds); mirror = meet.mirrorOf(bot.id || "") }
     function plural(text, n) {
         const p = String(text).split("|")
         return (n === 1 ? p[0] : (p[1] || p[0])).replace("%1", n)
@@ -229,6 +235,7 @@ ODialog {
                             text: dlg.whoLabel(gwRow.modelData) + " · "
                                   + (gwRow.modelData.wake === "mention" ? app.t.bots_meet_wake_mention_short : app.t.bots_meet_wake_all_short)
                                   + (gwRow.modelData.reply === "thread" ? " · " + app.t.bots_meet_reply_thread_short : "")
+                                  + (Number(dlg.mirror.gateway || 0) === Number(gwRow.modelData.id) ? " · " + app.t.bots_meet_mirror_badge : "")
                             elide: Text.ElideRight
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted
                         }
@@ -247,6 +254,70 @@ ODialog {
                         kind: "quiet"; iconName: "trash"; tip: app.t.bots_meet_remove; danger: true
                         enabled: dlg.meet.busy === ""
                         onClicked: dlg.meet.remove(gwRow.modelData.id)
+                    }
+                }
+                // everything the bot says, also here (one conversation per bot)
+                ColumnLayout {
+                    id: mirrorBox
+                    visible: gwRow.modelData.alive
+                    readonly property bool on: Number(dlg.mirror.gateway || 0) === Number(gwRow.modelData.id)
+                    Layout.fillWidth: true
+                    Layout.rightMargin: 6
+                    spacing: 4
+                    OSwitch {
+                        id: mirrorSwitch
+                        objectName: "meetMirror"
+                        Layout.fillWidth: true
+                        text: app.t.bots_meet_mirror
+                        checked: mirrorBox.on
+                        enabled: dlg.meet.busy === ""
+                        onToggled: dlg.setMirror(checked ? gwRow.modelData.id : 0, checked ? ["person", "routine", "group", "notice"] : [])
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: app.t.bots_meet_mirror_sub
+                        font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted
+                    }
+                    Flow {
+                        visible: mirrorBox.on
+                        Layout.fillWidth: true
+                        Layout.topMargin: 2
+                        spacing: 6
+                        Repeater {
+                            model: dlg.mirrorKinds
+                            AbstractButton {
+                                id: kindChip
+                                required property var modelData
+                                readonly property bool picked: (dlg.mirror.kinds || []).indexOf(modelData[0]) >= 0
+                                implicitHeight: 28
+                                leftPadding: 10; rightPadding: 10
+                                implicitWidth: kindRow.implicitWidth + leftPadding + rightPadding
+                                hoverEnabled: true
+                                checkable: true
+                                checked: picked
+                                Accessible.name: modelData[1]
+                                Accessible.checked: picked
+                                onClicked: {
+                                    const kinds = (dlg.mirror.kinds || []).filter(k => k !== modelData[0])
+                                    if (!picked) kinds.push(modelData[0])
+                                    dlg.setMirror(kinds.length ? gwRow.modelData.id : 0, kinds)
+                                }
+                                background: Rectangle {
+                                    radius: 14
+                                    color: kindChip.picked ? theme.c.tint : kindChip.hovered ? theme.c.hover : "transparent"
+                                    border.width: 1; border.color: kindChip.picked ? theme.c.accent : theme.c.line
+                                }
+                                contentItem: Row {
+                                    id: kindRow
+                                    spacing: 5
+                                    Icon { visible: kindChip.picked; anchors.verticalCenter: parent.verticalCenter; name: "check"; size: 12; color: theme.c.tintText }
+                                    Text { anchors.verticalCenter: parent.verticalCenter; text: kindChip.modelData[1]
+                                           font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Medium
+                                           color: kindChip.picked ? theme.c.tintText : theme.c.text }
+                                }
+                            }
+                        }
                     }
                 }
                 Permissions {

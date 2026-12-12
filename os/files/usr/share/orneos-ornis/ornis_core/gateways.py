@@ -90,6 +90,20 @@ class MeetGateways(QObject):
                 pass
         threading.Thread(target=run, daemon=True, name="ornis-meet-post").start()
 
+    def post_all(self, items: list[tuple[int, str]]):
+        """Several messages, in their order, in one thread (« Tout renvoyer ici »: a routine's post, then an answer)."""
+        client = self.client()
+        if not client or not items:
+            return
+
+        def run():
+            for gateway, text in items:
+                try:
+                    client.post(gateway, text, 0, False)
+                except Exception:  # noqa: BLE001 - offline: it stays in the bot's thread in Plume
+                    pass
+        threading.Thread(target=run, daemon=True, name="ornis-meet-mirror").start()
+
     def _react(self, gateway: int, message: int, emoji: str, remove: bool = False):
         client = self.client()
         if not client or not message:
@@ -265,7 +279,8 @@ class MeetGateways(QObject):
                 self._by_request.pop(ask["request"], None)
 
     def notice(self, bot_id: str, title: str, text: str):
-        """notify_user of a bot with a gateway: also written in its Meet conversation (away from the computer)."""
+        """notify_user of a bot with a gateway: also written in its Meet conversation (away from the computer); with
+        « Tout renvoyer ici » it goes there, always (Bots._drain_inbounds)."""
         for gw in ornis_gateway.of_bot(bot_id)[:1]:
             body = f"🔔 **{title}**\n\n{text}" if title and title != (ornis_bots.get(bot_id) or {}).get("title") else f"🔔 {text}"
             self._send(int(gw["id"]), body)
@@ -299,13 +314,14 @@ class MeetGateways(QObject):
         self._by_request[request] = msg
         self._react(gid, int(msg), "🔐")
 
-    def _resolve(self, msg: str, allow: bool):
+    def _resolve(self, msg: str, allow):
+        """allow: True, False, or "always" (« toujours »: yes for good when the card offers it)."""
         ask = self._asks.pop(msg, None)
         if not ask:
             return
         self._by_request.pop(ask["request"], None)
         chat = self._bots._holder(ask["task"]) or ask["chat"]
-        ok = chat.answer_request(ask["request"], allow)
+        ok = chat.answer_request(ask["request"], bool(allow), always=allow == "always")
         if ok:
             self._send(ask["gateway"], ornis_gateway.text_for("allowed" if allow else "refused", self._lang()), int(msg), True)
 
@@ -425,6 +441,26 @@ class MeetGateways(QObject):
             self._busy = "update"
             self.changed.emit()
             self._run("update", lambda: client.update(gateway_id, people=chosen))
+
+    @Slot(str, result="QVariantMap")
+    def mirrorOf(self, bot_id):
+        """« Tout renvoyer ici » of a bot: {gateway, kinds} ({} when off)."""
+        return ornis_bots.mirror_of(str(bot_id or ""))
+
+    @Slot(str, int, "QVariantList")
+    def setMirror(self, bot_id, gateway_id, kinds):
+        """gateway_id 0 (or no kind): off. One conversation per bot takes everything."""
+        gw = ornis_gateway.find(int(gateway_id or 0)) if gateway_id else None
+        try:
+            ornis_bots.update(str(bot_id), {"meet_mirror": {"gateway": int(gw["id"]), "kinds": [str(k) for k in kinds or []]}
+                                            if gw else {}})
+        except ValueError:
+            return
+        if gw and kinds:
+            self.toast.emit(self._t("bots_meet_mirror_on", "").replace("%1", str(gw.get("roomName") or "Meet")))
+        else:
+            self.toast.emit(self._t("bots_meet_mirror_off", ""))
+        self.changed.emit()
 
     @Slot(int)
     def remove(self, gateway_id):
