@@ -642,7 +642,13 @@ class Talk:
         return sorted({n.get("category") for n in data if isinstance(n, dict) and n.get("category")}, key=str.lower)
 
     def create_note(self, title, content, category):
-        return self._req("POST", "/index.php/apps/notes/api/v1/notes", {"title": title, "content": content, "category": category})
+        body = {"title": title, "content": content, "category": category}
+        status, data = self._req("POST", "/index.php/apps/notes/api/v1/notes", body)
+        if status == 423:              # Notes makes its folder on a first note and holds it locked a moment
+            import time  # noqa: PLC0415
+            time.sleep(1.2)
+            status, data = self._req("POST", "/index.php/apps/notes/api/v1/notes", body)
+        return status, data
 
     def deck_boards(self):
         """The boards the account can write to (not archived): [{id, title}]; None when Deck does not answer."""
