@@ -139,6 +139,7 @@ class Bots(QObject):
         self._idle_done: dict[str, float] = {}    # bot -> the turn its thread was last summed up for (or tried)
         self._idle_flush: dict[str, tuple] = {}   # memory flush task -> (bot, started), then its summary
         self._meet_steers: dict[str, tuple] = {}  # key -> (bot, inbox row, gateway, [messages]) read during a turn
+        self._rosters: dict[tuple, tuple] = {}     # (bot, gateway) -> (session, people) its conversation was told
         self._meet_working: set[str] = set()      # Meet turns whose phone was told « j'y travaille »
         QTimer.singleShot(2500, self._drain_inbounds)
         # a yes asked by a bot's tool (a removal in the cloud): in its thread, and in Meet when the turn came from
@@ -1047,6 +1048,14 @@ class Bots(QObject):
                                                      "Relancez-le en le mentionnant.").replace("%1", self._title(bid)))
                 self._reload_group()
 
+    def _meet_people(self, bid: str, row: dict) -> tuple:
+        """The people of a Meet conversation, and whether the bot's conversation must be told them: its first Meet
+        turn there (since Plume started, or in a new session of the bot), or someone came or left. Sent each time,
+        they would cost tokens at every message for nothing."""
+        session = str((ornis_bots.get(bid) or {}).get("session") or "")
+        people = (session, tuple(sorted(ornis_gateway.people_of(row).items())))
+        return people, bool(people[1]) and self._rosters.get((bid, int(row.get("gateway") or 0))) != people
+
     def _steer_meet(self, bid: str):
         """A message from Meet while this bot works, as in a messaging app: read by the turn under way when that turn
         answers the same Meet conversation (its answer goes there), else acknowledged once (« je lis juste après »)."""
@@ -1063,7 +1072,9 @@ class Bots(QObject):
         if holder is not None and holder.task_running(task) and not ornis_gateway.has_images(row):
             ornis_bots.mark_inbound(bid, row["id"])  # taken: what comes next waits apart
             key = f"{bid}|{row['id']}"
-            if holder.steer_external(bid, ornis_gateway.prompt(row), key):
+            people, fresh = self._meet_people(bid, row)
+            if holder.steer_external(bid, ornis_gateway.prompt(row, fresh), key):
+                self._rosters[(bid, gid)] = people
                 messages = [int(p.get("message") or 0) for p in row.get("parts") or [] if p.get("message")]
                 self._meet_steers[key] = (bid, row["id"], gid, messages)
                 for msg in messages:
@@ -1173,7 +1184,8 @@ class Bots(QObject):
                     row = ornis_bots.peek_inbound(bid) or row   # as merged until now
                     meet["message"] = int(row.get("message") or meet["message"])
                     ornis_bots.update(bid, {"peer_depth": 0})  # a person spoke: the chains between bots start again
-                    prompt = ornis_gateway.prompt(row)
+                    people, fresh = self._meet_people(bid, row)
+                    prompt = ornis_gateway.prompt(row, fresh)
                 elif gid:
                     ornis_bots.mark_inbound(bid, row["id"])    # taken: a later message of the room waits apart
                     row = ornis_bots.peek_inbound(bid) or row   # as merged until now
@@ -1201,6 +1213,8 @@ class Bots(QObject):
                         ornis_bots.unmark_inbound(bid, row["id"])   # merged messages may join it again
                     continue
                 self._pending[task] = (bid, row["id"], gid, time.time(), meet)
+                if meet:
+                    self._rosters[(bid, meet["gateway"])] = people
                 if meet:
                     self._meet.started(meet["gateway"], meet["message"])
                 if gid:

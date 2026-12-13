@@ -237,7 +237,9 @@ class MeetGateways(QObject):
         part = {"message": int(row.get("message") or 0), "text": str(body.get("text") or ""),
                 "author": str(body.get("author") or ""), "author_name": str(body.get("authorName") or ""),
                 "owner": owner, "files": body.get("files") or [], "files_failed": body.get("files_failed") or [],
-                "reply_to": body.get("replyTo") or {}}
+                "reply_to": body.get("replyTo") or {},
+                "people": [{"id": str(x.get("id") or ""), "name": str(x.get("name") or "")[:64]}
+                           for x in (body.get("people") or [])[:30] if isinstance(x, dict) and x.get("id")]}
         item = {"id": f"meet-{row['id']}", "from": "meet", "gateway": gid, "room_name": gw.get("roomName") or "",
                 "thread": int(body.get("thread") or 0), "thread_title": str(body.get("threadTitle") or ""),
                 "message": part["message"], "parts": [part], "at": time.time()}

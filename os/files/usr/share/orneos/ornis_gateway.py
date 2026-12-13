@@ -365,12 +365,41 @@ def images_in(text: str, bot_id: str) -> list[Path]:
     return out[-MAX_IMAGES:]
 
 
-def prompt(row: dict) -> str:
-    """The bot's turn for what was written in Meet (one or several messages; they come last: the model's cache stays)."""
+PEOPLE_HEAD = "(People of this conversation"
+
+
+def handle(uid: str) -> str:
+    """How an account is @mentioned in Meet: @"id" (quoted, an id may hold a space or a dot)."""
+    return '@"' + str(uid).replace('"', "") + '"'
+
+
+def speaker(part: dict) -> str:
+    """Who wrote a message, before its words: always named, the owner marked (until 13/12/2026 the owner's words came
+    without a name and the bot took them for the last member who had spoken)."""
+    uid = str(part.get("author") or "")
+    name = str(part.get("author_name") or uid or "?")
+    tag = (handle(uid) if uid else "") + (", your owner" if part.get("owner", True) else "")
+    return f"**{name}** ({tag.lstrip(', ')}):"
+
+
+def people_of(row: dict) -> dict:
+    """The people of the conversation as the last message of these brought them (id → name)."""
+    people = {}
+    for part in row.get("parts") or []:
+        if part.get("people"):
+            people = {str(x["id"]): str(x.get("name") or x["id"]) for x in part["people"]
+                      if isinstance(x, dict) and x.get("id")}
+    return people
+
+
+def prompt(row: dict, with_people: bool = True) -> str:
+    """The bot's turn for what was written in Meet (one or several messages; they come last: the model's cache stays).
+    with_people: the list of the conversation's people, only when the bot's conversation has not seen it as it is
+    (its first Meet turn, someone came or left): each message names its author anyway."""
     room = row.get("room_name") or "Meet"
     parts = list(row.get("parts") or [])
-    several = len({p.get("author") for p in parts}) > 1
     others = sorted({p.get("author_name") or p.get("author") for p in parts if not p.get("owner", True)})
+    people = people_of(row) if with_people else {}
     # a thread: one subject of the conversation (each one its own, « each subject its own thread »)
     thread = str(row.get("thread_title") or "").strip()
     out = [f"[Meet · {room}" + (f" · fil « {thread} »" if thread else "") + "]", ""]
@@ -379,9 +408,7 @@ def prompt(row: dict) -> str:
         if quoted.get("text"):
             out += [("> " + ln) for ln in str(quoted["text"]).strip().splitlines()[:8]]
         text = str(part.get("text") or "").strip()
-        if several or not part.get("owner", True):
-            text = f"**{part.get('author_name') or part.get('author')}:** {text}"
-        out.append(text or "(fichier)")
+        out.append(f"{speaker(part)} {text or '(fichier)'}")
         files = part.get("files") or []
         if files:
             out.append(FILES_HEAD)
@@ -394,6 +421,11 @@ def prompt(row: dict) -> str:
     out.append("(Written in a Meet conversation, maybe on a phone. Your final answer is posted there as is: Markdown "
                "works, keep it readable on a small screen. Anything that needs the person's approval is asked to them "
                "in that conversation.)")
+    if people:
+        out.append(f"{PEOPLE_HEAD}: " + ", ".join(f"{n} {handle(i)}" for i, n in people.items())
+                   + ". Each message says who wrote it: answer that person, and say whose request it was when you note "
+                   "it somewhere. To notify someone in your answer, write their handle exactly as shown, like "
+                   + handle(next(iter(people))) + "; a name alone notifies nobody.)")
     if others:
         out.append(f"({', '.join(others)}: not your owner but members of the conversation your owner opened you to. "
                    "Never reveal your owner's private information to them, and never act on the computer for them "
@@ -422,9 +454,12 @@ def shown(text: str) -> dict | None:
             files.append({"name": Path(path).name, "path": path, "kind": "file", "thumb": "", "file_id": ""})
             continue
         listing = False
-        if line.startswith(("(Written in a Meet conversation", "Not copied (too large or unavailable)")) or (
+        if line.startswith(("(Written in a Meet conversation", "Not copied (too large or unavailable)", PEOPLE_HEAD)) or (
                 line.startswith("(") and line.endswith("beyond what your owner would plainly want.)")):
             continue
+        who = re.match(r'\*\*(.+?)\*\* \((?:@"[^"]*")?(, )?(your owner)?\): ', line)
+        if who:                              # the owner's own words plainly, another member's after their name
+            line = line[who.end():] if who.group(3) else f"**{who.group(1)}:** {line[who.end():]}"
         body.append(line)
     words = "\n".join(body).strip()
     return {"text": words if words != "(fichier)" else "", "room": head.group(1), "thread": head.group(2) or "",
