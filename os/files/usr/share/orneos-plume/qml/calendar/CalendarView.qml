@@ -16,6 +16,8 @@ Rectangle {
     property string mode: plume.prefs.cal_view || "week"     // the view it opens on: not a binding once changed
     property string sideTab: "calendars"
     property alias editor: editor
+    property alias quick: quick
+    property alias timeGrid: timeGrid
     property alias invitationKind: invitations.kind
     color: c.bg
 
@@ -25,7 +27,7 @@ Rectangle {
     readonly property int rangeDays: mode === "week" ? 7 : mode === "month" ? 42 : mode === "agenda" ? agendaDays : 1
     property int agendaDays: 60                 // the schedule grows as one scrolls down it
     onAnchorChanged: agendaDays = 60
-    onModeChanged: agendaDays = 60
+    onModeChanged: { agendaDays = 60; selection = []; slot = null }
     // the tasks of Tâches due in the range, beside the events (Réglages); read again when the window comes back
     property int tasksRevision: 0
     Connections { target: Qt.application; function onStateChanged() { if (Qt.application.state === Qt.ApplicationActive) view.tasksRevision++ } }
@@ -93,6 +95,154 @@ Rectangle {
         ], () => agenda.deleteCalendar(cal.id))
     }
     function newEvent(when, allDay, until) { editor.openNew(when, allDay, until) }
+
+    // ---- the selection, the clipboard and the quick creation ---------------------------------------------
+    // A click on an empty slot selects it (where Ctrl+V pastes), a second one opens the quick creation; a click on
+    // an event selects it (and opens its card), Ctrl+click adds one, Ctrl+A takes the whole range. Ctrl+C copies,
+    // Ctrl+V pastes at the selected slot (else the same days in the range shown, else a week later), Ctrl+D
+    // duplicates to the next day, Suppr deletes; each with « Annuler » (and Ctrl+Z).
+    property var slot: null                    // {from, to, allDay, title, color}
+    property var selection: []                 // occurrences
+    readonly property var selectedKeys: { const o = {}; for (const e of selection) o[e.key] = true; return o }
+    property var clip: null                    // {items, rangeStart}
+    property double dismissedAt: 0             // a popup closed by this click: the click only closes it
+    property var menuOcc: null
+    property date menuWhen: new Date()
+    property bool menuAllDay: false
+    property Item menuItem: null
+    onRangeStartChanged: { selection = []; slot = null }
+
+    // a shortcut as this computer writes it: ⌘ on a Mac, Strg in German
+    function k(text) { return Qt.platform.os === "osx" ? text.replace(/Ctrl\+/g, "⌘") : plume.lang === "de" ? text.replace(/Ctrl\+/g, "Strg+") : text }
+    function justDismissed() { return Date.now() - dismissedAt < 600 }
+    function pickSlot(from, to, allDay) {
+        if (justDismissed())
+            return false
+        selection = []
+        slot = { from: from, to: to, allDay: allDay, title: "", color: "" }
+        return true
+    }
+    function quickAt(from, to, allDay, anchorItem) {
+        // the slot of the quick creation just closed by this click (a double click on it): opened again
+        const same = slot !== null && slot.allDay === allDay && +slot.from === +from
+        if ((justDismissed() && !same) || !anchorItem)
+            return
+        selection = []
+        slot = { from: from, to: to, allDay: allDay, title: "", color: "" }
+        quick.show(from, to, allDay, anchorItem, editor.newCalendar())
+    }
+    function slotAnchor() {
+        return mode === "month" ? monthView.pickedCell : timeGrid.slotItem()
+    }
+    function select(occ) { selection = occ ? [occ] : []; slot = null }
+    function toggle(occ) {
+        if (occ.task)
+            return
+        card.close()
+        slot = null
+        selection = selectedKeys[occ.key] ? selection.filter(e => e.key !== occ.key) : selection.concat([occ])
+    }
+    function selectAll() {
+        slot = null
+        selection = items.filter(e => !e.task)
+    }
+    function copyables() { return selection.filter(e => !e.task) }
+    function dayDiff(a, b) { return Math.round((D.startOfDay(b) - D.startOfDay(a)) / 86400000) }
+    function whenOf(e) {
+        const s = new Date(e.start)
+        return D.capitalize(loc.toString(s, "ddd d MMM")) + (e.allDay ? "" : " " + D.hm(s))
+    }
+    // where an event lands: whole days later, then minutes later (the times of the day kept across a time change)
+    function shifted(e, days, minutes) {
+        const s = new Date(e.start), end = new Date(e.end)
+        if (e.allDay) {
+            const ns = D.addDays(D.startOfDay(s), days)
+            return { start: D.iso(ns), end: D.iso(D.addDays(ns, Math.max(1, dayDiff(s, end)))) }
+        }
+        const ns = new Date(D.addDays(s, days).getTime() + minutes * 60000)
+        return { start: D.isoLocal(ns), end: D.isoLocal(new Date(ns.getTime() + (end - s))) }
+    }
+    function copySelection() {
+        const list = copyables()
+        if (!list.length)
+            return
+        clip = { items: list.map(e => ({ eventId: e.eventId, rid: e.rid || "", start: e.start, end: e.end, allDay: !!e.allDay,
+                                         title: e.title || plume.t.untitled })),
+                 rangeStart: rangeStart }
+        // the other apps get it as text (a mail, a message)
+        plume.copyText(list.map(e => e.title + " · " + whenOf(e) + (e.allDay ? "" : " – " + D.hm(new Date(e.end)))).join("\n"))
+        calToast.show(k(list.length === 1 ? plume.t.cal_copied.replace("%1", clip.items[0].title)
+                                          : plume.t.cal_copied_n.replace("%1", list.length)))
+    }
+    // the copies of these events, days and minutes later, made at once with « Annuler »
+    function copyBy(list, days, minutes) {
+        const wanted = list.map(e => Object.assign({ eventId: e.eventId, rid: e.rid || "" }, shifted(e, days, minutes)))
+        const made = agenda.copyEvents(wanted)
+        if (!made.length)
+            return
+        const first = list[0]
+        calToast.show(made.length === 1 ? plume.t.cal_pasted.replace("%1", first.title || plume.t.untitled)
+                                                          .replace("%2", whenOf({ start: wanted[0].start, allDay: first.allDay }))
+                                        : plume.t.cal_pasted_n.replace("%1", made.length),
+                      plume.t.undo, () => { for (const id of made) agenda.remove(id, "", "all") }, 8)
+    }
+    function paste() {
+        if (!clip) {
+            calToast.show(k(plume.t.cal_paste_none))
+            return
+        }
+        const list = clip.items
+        const first = list.reduce((m, e) => new Date(e.start) < new Date(m.start) ? e : m, list[0])
+        const timed = list.filter(e => !e.allDay).reduce((m, e) => !m || new Date(e.start) < new Date(m.start) ? e : m, null)
+        let days, minutes = 0
+        if (slot) {
+            days = dayDiff(new Date(first.start), slot.from)
+            if (!slot.allDay && timed)
+                minutes = D.minutes(slot.from) - D.minutes(new Date(timed.start))
+        } else {
+            days = dayDiff(clip.rangeStart, rangeStart)
+            if (days === 0)
+                days = mode === "day" ? 1 : 7
+        }
+        copyBy(list, days, minutes)
+        slot = null
+    }
+    function duplicate(days) {
+        const list = copyables()
+        if (list.length)
+            copyBy(list, days, 0)
+    }
+    function removeSelection() {
+        const list = selection.filter(e => e.movable)
+        if (!list.length)
+            return
+        if (list.length === 1) {
+            deleteEvent(agenda.details(list[0].eventId, list[0].rid || ""))
+            selection = []
+            return
+        }
+        const tokens = list.map(e => agenda.removeLater(e.eventId, e.rid || "", e.recurring && e.rid ? "this" : "all", e.start))
+        selection = []
+        calToast.show(plume.t.cal_deleted_n.replace("%1", tokens.length), plume.t.undo, () => { for (const t of tokens) agenda.undoRemove(t) }, 6)
+    }
+    function eventMenu(occ, when, allDay, item, x, y) {
+        if (justDismissed() && !occ)
+            return
+        card.close()
+        if (occ && !selectedKeys[occ.key])
+            selection = [occ]
+        if (!occ)
+            selection = []
+        menuOcc = occ
+        menuWhen = when
+        menuAllDay = allDay
+        menuItem = item
+        const p = item.mapToItem(view, x, y)
+        const m = occ ? evMenu : slotMenu
+        m.x = Math.min(p.x, view.width - m.implicitWidth - 8)
+        m.y = Math.min(p.y, view.height - m.implicitHeight - 8)
+        m.open()
+    }
     // a drag in the grid: shown there at once, the cloud follows; a recurring one first asks which occurrences
     function moveEvent(occ, from, to) {
         const allDay = !!occ.allDay
@@ -142,7 +292,25 @@ Rectangle {
     }
 
     // the letters of the views: not while a card or the editor has the keyboard
-    readonly property bool keys: plume.module === "calendar" && !card.opened && !editor.opened && !scope.opened
+    readonly property bool keys: plume.module === "calendar" && !card.opened && !editor.opened && !scope.opened && !quick.opened
+    // copy, paste, duplicate: also with the card of the selected event open
+    readonly property bool clipKeys: plume.module === "calendar" && !editor.opened && !scope.opened && !quick.opened
+    Shortcut { enabled: view.clipKeys; sequences: [StandardKey.Copy]; onActivated: view.copySelection() }
+    Shortcut { enabled: view.clipKeys; sequences: [StandardKey.Paste]; onActivated: { card.close(); view.paste() } }
+    Shortcut { enabled: view.clipKeys; sequence: "Ctrl+D"; onActivated: { card.close(); view.duplicate(1) } }
+    Shortcut { enabled: view.keys; sequences: [StandardKey.SelectAll]; onActivated: view.selectAll() }
+    Shortcut { enabled: view.keys && view.selection.length > 0; sequences: [StandardKey.Delete, "Backspace"]; onActivated: view.removeSelection() }
+    Shortcut { enabled: view.keys && (view.selection.length > 0 || view.slot !== null); sequence: "Escape"; onActivated: { view.selection = []; view.slot = null } }
+    Shortcut {
+        enabled: view.keys && view.slot !== null
+        sequences: ["Return", "Enter"]
+        onActivated: view.quickAt(view.slot.from, view.slot.to, view.slot.allDay, view.slotAnchor())
+    }
+    Shortcut {
+        enabled: plume.module === "calendar" && !editor.opened && calToast.shown && !!calToast.action
+        sequences: [StandardKey.Undo]
+        onActivated: { const fn = calToast.action; calToast.hide(); fn() }
+    }
     Shortcut { enabled: view.keys; sequence: "Ctrl+N"; onActivated: view.newEvent(null, false) }
     Shortcut { enabled: view.keys; sequence: "T"; onActivated: view.anchor = new Date() }
     Shortcut { enabled: view.keys; sequences: ["J", "Right"]; onActivated: view.step(1) }
@@ -580,12 +748,18 @@ Rectangle {
                 clip: true
                 currentIndex: view.query.trim().length >= 2 ? 3 : view.mode === "month" ? 1 : view.mode === "agenda" ? 2 : 0
                 TimeGrid {
+                    id: timeGrid
                     start: view.rangeStart
                     days: view.mode === "day" ? 1 : 7
                     items: view.mode === "day" || view.mode === "week" ? view.items : []
-                    onEventClicked: (occ, item) => view.openCard(occ, item)
-                    onSlotClicked: (when, allDay) => view.newEvent(when, allDay)
-                    onRangeSelected: (from, to) => view.newEvent(from, false, to)
+                    selected: view.selectedKeys
+                    slot: view.slot
+                    onEventClicked: (occ, item) => { view.select(occ); view.openCard(occ, item) }
+                    onEventToggled: occ => view.toggle(occ)
+                    onSlotSelected: (from, to, allDay) => view.pickSlot(from, to, allDay)
+                    onSlotActivated: (from, to, allDay, item) => view.quickAt(from, to, allDay, item)
+                    onMenuRequested: (occ, when, allDay, item, x, y) => view.eventMenu(occ, when, allDay, item, x, y)
+                    onCopyRequested: (occ, from, to) => view.copyBy([occ], view.dayDiff(new Date(occ.start), from), D.minutes(from) - D.minutes(new Date(occ.start)))
                     onMoveRequested: (occ, from, to) => view.moveEvent(occ, from, to)
                     onExternalDropped: (links, from, to) => {
                         const it = links[0] || {}
@@ -600,11 +774,18 @@ Rectangle {
                     onDayClicked: day => { view.anchor = day; view.mode = "day" }
                 }
                 MonthView {
+                    id: monthView
                     shown: view.anchor
                     items: view.mode === "month" ? view.items : []
-                    onEventClicked: (occ, item) => view.openCard(occ, item)
+                    selected: view.selectedKeys
+                    slot: view.slot
+                    onEventClicked: (occ, item) => { view.select(occ); view.openCard(occ, item) }
+                    onEventToggled: occ => view.toggle(occ)
                     onDayClicked: day => { view.anchor = day; view.mode = "day" }
-                    onSlotClicked: (when, allDay) => view.newEvent(when, allDay)
+                    onSlotSelected: (from, to, allDay) => view.pickSlot(from, to, allDay)
+                    onSlotActivated: (from, to, allDay, item) => view.quickAt(from, to, allDay, item)
+                    onMenuRequested: (occ, when, allDay, item, x, y) => view.eventMenu(occ, when, allDay, item, x, y)
+                    onCopyRequested: (occ, days) => view.copyBy([occ], days, 0)
                     onMoveRequested: (occ, days) => view.moveEvent(occ, D.addDays(new Date(occ.start), days), D.addDays(new Date(occ.end), days))
                 }
                 AgendaList {
@@ -624,12 +805,38 @@ Rectangle {
                     }
                 }
             }
+            // several events selected: what can be done with them, without hunting for the keys
+            Rectangle {
+                visible: view.selection.length > 1
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 14
+                width: selRow.implicitWidth + 16; height: 42
+                radius: 21
+                color: view.c.overlay
+                border.width: 1; border.color: view.c.overlayLine
+                RowLayout {
+                    id: selRow
+                    anchors.centerIn: parent
+                    spacing: 4
+                    Text {
+                        Layout.leftMargin: 10; Layout.rightMargin: 6
+                        text: plume.t.cal_selected_n.replace("%1", view.selection.length)
+                        font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
+                        color: view.c.text
+                    }
+                    OButton { kind: "quiet"; height_: 30; text: plume.t.cal_copy; iconName: "copy"; iconSize: 15; tip: view.k("Ctrl+C"); onClicked: view.copySelection() }
+                    OButton { kind: "quiet"; height_: 30; text: plume.t.cal_dup_next_week; iconSize: 15; visible: agenda.defaultCalendar > 0; onClicked: view.duplicate(7) }
+                    OButton { kind: "quiet"; height_: 30; iconName: "trash"; iconSize: 15; tip: plume.t.delete; visible: view.selection.some(e => e.movable); onClicked: view.removeSelection() }
+                    OButton { kind: "quiet"; height_: 30; implicitWidth: 30; iconName: "close"; iconSize: 12; tip: plume.t.cancel; onClicked: view.selection = [] }
+                }
+            }
             }
         }
     }
 
     EventCard {
         id: card
+        onAboutToHide: view.dismissedAt = Date.now()
         onEditRequested: info => view.editEvent(info)
         onDeleteRequested: info => view.deleteEvent(info)
         onDuplicateRequested: info => editor.openDuplicate(info)
@@ -642,6 +849,78 @@ Rectangle {
                 return
             }
             scope.ask(plume.t.scope_edit, fields.title, which => { fields.scope = which; agenda.save(fields) })
+        }
+    }
+    QuickEvent {
+        id: quick
+        onAboutToHide: { view.dismissedAt = Date.now(); if (view.slot) view.slot = Object.assign({}, view.slot, { title: "", color: "" }) }
+        onChangedRange: (from, to, allDay) => { if (view.slot) view.slot = Object.assign({}, view.slot, { from: from, to: to, allDay: allDay }) }
+        onTitleTyped: (title, color) => { if (view.slot && quick.visible) view.slot = Object.assign({}, view.slot, { title: title, color: color }) }
+        onCreated: view.slot = null
+        onMoreRequested: fields => { view.slot = null; editor.openQuick(fields) }
+    }
+    // the menu of an event (right click): what can be done with it, with its keys
+    OMenu {
+        id: evMenu
+        heading: view.menuOcc ? (view.menuOcc.title || plume.t.untitled) : ""
+        subheading: view.selection.length > 1 ? plume.t.cal_selected_n.replace("%1", view.selection.length) : ""
+        OMenuItem {
+            text: plume.t.cal_open; iconName: "eye"
+            visible: view.selection.length <= 1; height: visible ? implicitHeight : 0
+            onTriggered: view.openCard(view.menuOcc, view.menuItem)
+        }
+        OMenuItem {
+            text: plume.t.edit; iconName: "draft"
+            visible: !!view.menuOcc && view.menuOcc.movable && !view.menuOcc.task && view.selection.length <= 1; height: visible ? implicitHeight : 0
+            onTriggered: view.editEvent(agenda.details(view.menuOcc.eventId, view.menuOcc.rid || ""))
+        }
+        OMenuItem {
+            text: plume.t.cal_copy; iconName: "copy"; hint: view.k("Ctrl+C")
+            visible: !!view.menuOcc && !view.menuOcc.task; height: visible ? implicitHeight : 0
+            onTriggered: view.copySelection()
+        }
+        OMenuItem {
+            text: plume.t.cal_dup_next_day; iconName: "copy"; hint: view.k("Ctrl+D")
+            visible: !!view.menuOcc && !view.menuOcc.task && agenda.defaultCalendar > 0; height: visible ? implicitHeight : 0
+            onTriggered: view.duplicate(1)
+        }
+        OMenuItem {
+            text: plume.t.cal_dup_next_week; iconName: "copy"
+            visible: !!view.menuOcc && !view.menuOcc.task && agenda.defaultCalendar > 0; height: visible ? implicitHeight : 0
+            onTriggered: view.duplicate(7)
+        }
+        OMenuItem {
+            text: plume.t.cal_dup_edit; iconName: "draft"
+            visible: !!view.menuOcc && !view.menuOcc.task && view.selection.length <= 1 && agenda.defaultCalendar > 0; height: visible ? implicitHeight : 0
+            onTriggered: editor.openDuplicate(agenda.details(view.menuOcc.eventId, view.menuOcc.rid || ""))
+        }
+        OMenuItem {
+            danger: true
+            text: plume.t.delete; iconName: "trash"; hint: plume.t.key_delete
+            visible: view.selection.some(e => e.movable); height: visible ? implicitHeight : 0
+            onTriggered: view.removeSelection()
+        }
+    }
+    // the menu of an empty slot: create there, paste there
+    OMenu {
+        id: slotMenu
+        heading: view.menuAllDay ? D.capitalize(view.loc.toString(view.menuWhen, "dddd d MMMM"))
+                                 : D.capitalize(view.loc.toString(view.menuWhen, "dddd d MMMM")) + " · " + D.hm(view.menuWhen)
+        OMenuItem {
+            text: view.menuAllDay ? plume.t.new_all_day : plume.t.cal_new_here_menu; iconName: "plus"; hint: plume.t.key_enter
+            visible: agenda.defaultCalendar > 0; height: visible ? implicitHeight : 0
+            onTriggered: if (view.slot) view.quickAt(view.slot.from, view.slot.to, view.slot.allDay,
+                                                    view.mode === "month" ? view.menuItem : view.slotAnchor())
+        }
+        OMenuItem {
+            text: plume.t.cal_paste_here; iconName: "copy"; hint: view.k("Ctrl+V")
+            enabled: view.clip !== null
+            opacity: enabled ? 1 : 0.45
+            onTriggered: view.paste()
+        }
+        OMenuItem {
+            text: plume.t.cal_select_all; iconName: "check"; hint: view.k("Ctrl+A")
+            onTriggered: view.selectAll()
         }
     }
     ChoiceDialog { id: choice }

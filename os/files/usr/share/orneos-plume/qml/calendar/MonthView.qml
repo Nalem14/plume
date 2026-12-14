@@ -1,6 +1,7 @@
 // Month view: five or six weeks. Each event is a line in its week, one bar across the days it covers; what does
-// not fit becomes "+N" on its day (a click opens the day). A click on an empty part of a day creates an all-day
-// event there; an event of mine moves to another day by dragging it.
+// not fit becomes "+N" on its day (a click opens the day). A click on an empty part of a day selects it (where
+// Ctrl+V pastes), a second click or a double click creates an event there; an event of mine moves to another day
+// by dragging it, Ctrl+drag (or Alt) copies it there; Ctrl+click selects; a right click opens the menu.
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
@@ -14,8 +15,15 @@ Rectangle {
     property var items: []
     signal eventClicked(var occ, Item anchorItem)
     signal dayClicked(date day)
-    signal slotClicked(date when, bool allDay)
+    signal eventToggled(var occ)
+    signal slotSelected(date from, date to, bool allDay)
+    signal slotActivated(date from, date to, bool allDay, Item anchorItem)
+    signal menuRequested(var occ, date when, bool allDay, Item item, real x, real y)
     signal moveRequested(var occ, int days)
+    signal copyRequested(var occ, int days)
+    property var selected: ({})
+    property var slot: null
+    property Item pickedCell: null          // the cell of the selected day: the quick creation opens beside it
 
     readonly property var c: theme.c
     readonly property var loc: Qt.locale(plume.locale)
@@ -116,17 +124,43 @@ Rectangle {
                             readonly property bool inMonth: day.getMonth() === month.shown.getMonth()
                             readonly property bool today: D.sameDay(day, month.now)
                             readonly property bool target: month.drag !== null && month.drag.week === week.index && month.drag.col === index
+                            readonly property bool picked: month.slot !== null && D.sameDay(month.slot.from, day)
                             x: index * month.cellW
                             width: month.cellW; height: week.height
-                            color: target ? Colors.tint(month.c.action, 0.10) : inMonth ? "transparent" : month.c.bg
+                            color: target || picked ? Colors.tint(month.c.action, picked && !target ? (theme.dark ? 0.14 : 0.07) : 0.10)
+                                   : inMonth ? "transparent" : month.c.bg
                             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: month.c.hairline }
                             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: month.c.hairline }
+                            Rectangle {
+                                visible: cell.picked
+                                anchors.fill: parent; anchors.margins: 1
+                                color: "transparent"; border.width: 1.5; border.color: month.c.action
+                            }
                             MouseArea {
                                 anchors.fill: parent
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 cursorShape: Qt.PointingHandCursor
                                 Accessible.role: Accessible.Button
                                 Accessible.name: plume.t.new_all_day + ", " + month.loc.toString(cell.day, Locale.LongFormat)
-                                onClicked: month.slotClicked(cell.day, true)
+                                onClicked: mouse => {
+                                    month.pickedCell = cell
+                                    const to = D.addDays(cell.day, 1)
+                                    if (mouse.button === Qt.RightButton) {
+                                        month.slotSelected(cell.day, to, true)
+                                        month.menuRequested(null, cell.day, true, this, mouse.x, mouse.y)
+                                    } else if (cell.picked)
+                                        month.slotActivated(cell.day, to, true, cell)
+                                    else
+                                        month.slotSelected(cell.day, to, true)
+                                }
+                                onDoubleClicked: mouse => {
+                                    if (mouse.button !== Qt.LeftButton)
+                                        return
+                                    month.pickedCell = cell
+                                    const to = D.addDays(cell.day, 1)
+                                    month.slotSelected(cell.day, to, true)
+                                    month.slotActivated(cell.day, to, true, cell)
+                                }
                             }
                             AbstractButton {
                                 id: number
@@ -175,9 +209,14 @@ Rectangle {
                             width: (modelData.to - modelData.from + 1) * month.cellW - (modelData.cutLeft ? 0 : 4) - (modelData.cutRight ? 0 : 5)
                             height: month.lineH - 2
                             hoverEnabled: true
-                            opacity: (month.drag && month.drag.occ.key === occ.key ? 0.4 : 1) * (occ.myStatus === "DECLINED" ? 0.6 : 1)
+                            opacity: (month.drag && !month.drag.copy && month.drag.occ.key === occ.key ? 0.4 : 1) * (occ.myStatus === "DECLINED" ? 0.6 : 1)
                             Accessible.name: (occ.title || plume.t.untitled)
                             onClicked: month.eventClicked(occ, chip)
+                            Rectangle {
+                                visible: !!month.selected[chip.occ.key]
+                                anchors.fill: parent; anchors.margins: -1; radius: 5
+                                color: "transparent"; border.width: 2; border.color: month.c.action
+                            }
                             background: Rectangle {
                                 radius: 4
                                 topLeftRadius: chip.modelData.cutLeft ? 0 : 4; bottomLeftRadius: chip.modelData.cutLeft ? 0 : 4
@@ -216,21 +255,25 @@ Rectangle {
                                     color: month.c.text
                                 }
                             }
-                            // drag to another day (mine only)
+                            // drag to another day (mine only), Ctrl+drag copies (anyone's: the copy is mine)
                             MouseArea {
                                 anchors.fill: parent
-                                enabled: chip.occ.movable
-                                cursorShape: moved ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                cursorShape: moved ? (copying ? Qt.DragCopyCursor : Qt.ClosedHandCursor) : Qt.PointingHandCursor
                                 preventStealing: true
                                 property point origin
                                 property bool moved: false
+                                property bool copying: false
                                 property int grab: 0            // the day of the bar under the mouse when it was taken
                                 onPressed: mouse => {
                                     origin = mapToItem(body, mouse.x, mouse.y)
                                     grab = Math.floor(origin.x / month.cellW) - chip.modelData.from
                                     moved = false
+                                    copying = !!(mouse.modifiers & (Qt.ControlModifier | Qt.AltModifier))
                                 }
                                 onPositionChanged: mouse => {
+                                    if (!(pressedButtons & Qt.LeftButton) || (!chip.occ.movable && !copying))
+                                        return
                                     const p = mapToItem(body, mouse.x, mouse.y)
                                     if (!moved && Math.abs(p.x - origin.x) < 6 && Math.abs(p.y - origin.y) < 6)
                                         return
@@ -238,16 +281,25 @@ Rectangle {
                                     const w = Math.max(0, Math.min(month.weeks - 1, Math.floor(p.y / month.rowH)))
                                     const col = Math.max(0, Math.min(6, Math.floor(p.x / month.cellW)))
                                     const from0 = week.index * 7 + Math.floor(origin.x / month.cellW)
-                                    month.drag = { occ: chip.occ, week: w, col: col, days: w * 7 + col - from0 }
+                                    month.drag = { occ: chip.occ, week: w, col: col, days: w * 7 + col - from0, copy: copying }
                                 }
                                 onReleased: {
                                     const d = month.drag
                                     month.drag = null
                                     if (moved && d && d.days !== 0)
-                                        month.moveRequested(d.occ, d.days)
+                                        (d.copy ? month.copyRequested : month.moveRequested)(d.occ, d.days)
                                 }
                                 onCanceled: month.drag = null
-                                onClicked: if (!moved) month.eventClicked(chip.occ, chip)
+                                onClicked: mouse => {
+                                    if (moved)
+                                        return
+                                    if (mouse.button === Qt.RightButton)
+                                        month.menuRequested(chip.occ, new Date(chip.occ.start), !!chip.occ.allDay, chip, mouse.x, mouse.y)
+                                    else if (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier))
+                                        month.eventToggled(chip.occ)
+                                    else
+                                        month.eventClicked(chip.occ, chip)
+                                }
                             }
                         }
                     }

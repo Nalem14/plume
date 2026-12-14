@@ -34,9 +34,8 @@ PREFS = {"mail_advance": True, "mail_confirm": True, "ornis_asked": False, "orni
          # of an attachment and there is none
          "mail_read_delay": 0, "mail_attach_check": True,
          # Agenda: the view it opens on, the hour its grid shows first, a new event's length (minutes), reminder
-         # and calendar (0: the cloud's « Personnel »)
-         # and calendar (0: the cloud's « Personnel »), the tasks of Tâches shown on their day
-         "cal_view": "week", "cal_day_start": 7, "cal_duration": 60, "cal_reminder": "10", "cal_default": 0,
+         # and calendar (-1: the last one used, 0: the cloud's « Personnel »), the tasks of Tâches shown on their day
+         "cal_view": "week", "cal_day_start": 7, "cal_duration": 60, "cal_reminder": "10", "cal_default": -1,
          "cal_tasks": True,
          # Tâches: the list the last task made from Plume went to (the « Nouvelle tâche » dialog starts there)
          "task_list": ""}

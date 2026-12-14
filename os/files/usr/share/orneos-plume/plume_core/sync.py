@@ -1,13 +1,16 @@
 """Calendar and contact sync: one worker thread, so network calls never block the window and writes
 keep their order.
 
-Reading: every 5 minutes, when the window comes back to the front, and after each write. Each
+Reading: every 30 seconds while the Agenda or Contacts is in front (each round is one PROPFIND per home when
+nothing changed: the collections' sync tokens), every 2 minutes while Plume shows another module, every 5
+minutes behind; and at once when the Agenda comes to the front after 15 seconds without news. Each
 collection asks the server only what changed since its token (RFC 6578), then fetches those objects.
 Writing is optimistic: the cache changes at once (the window redraws), the server follows; when it
 refuses (conflict, rights), the collection is read again and the window is told.
 """
 import json
 import os
+import time
 import traceback
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +21,8 @@ from plume_core import ical, vcard
 from plume_core.dav import Client, DavError
 
 EVERY_MS = 5 * 60 * 1000
+PACE_MS = {"front": 30 * 1000, "open": 2 * 60 * 1000, "behind": EVERY_MS}
+ADDRESSES_EVERY = 3600          # seconds: who "me" is in invitations hardly ever changes
 
 
 def sort_key(name):
@@ -44,6 +49,9 @@ class Sync(QObject):
         self._timer.setInterval(EVERY_MS)
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
+        self._read_at = 0.0              # monotonic: the end of the last full read
+        self._addresses_at = 0.0
+        self._queued = False             # a read waits in the worker: another one is not added
         plume.accountChanged.connect(self._account_changed)
         self._account = plume.account()
 
@@ -53,6 +61,7 @@ class Sync(QObject):
         previous = self._account
         self._account = self._plume.account()
         self._client = None
+        self._addresses_at = 0.0
         if previous is not None:
             # Another account: nothing of the previous one stays on screen
             self._submit(self._forget)
@@ -88,8 +97,20 @@ class Sync(QObject):
 
     @Slot()
     def refresh(self):
-        if self._account is not None:
+        if self._account is not None and not self._queued:
+            self._queued = True
             self._submit(self._sync_all)
+
+    def pace(self, where):
+        """How often to read: "front" (Agenda or Contacts in front), "open" (another module), "behind"."""
+        interval = PACE_MS.get(where, EVERY_MS)
+        if self._timer.interval() != interval:
+            self._timer.setInterval(interval)
+            self._timer.start()
+
+    def refresh_if_stale(self, seconds):
+        if time.monotonic() - self._read_at >= seconds:
+            self.refresh()
 
     def _submit(self, fn, *args):
         def run():
@@ -111,6 +132,7 @@ class Sync(QObject):
 
     # ---- reading ------------------------------------------------------------------------------------
     def _sync_all(self):
+        self._queued = False
         client = self.client()
         if client is None:
             return
@@ -122,11 +144,14 @@ class Sync(QObject):
                 calendars, books = client.homes()
                 homes = {"user": client.user, "calendars": calendars, "books": books, "principal": client.principal}
                 self._store.set("homes", homes)
-            self._load_addresses(client, homes)
+            if time.monotonic() - self._addresses_at >= ADDRESSES_EVERY:
+                self._load_addresses(client, homes)
+                self._addresses_at = time.monotonic()
             changed_cal = self._sync_kind(client, homes["calendars"], "calendar")
             changed_card = self._sync_kind(client, homes["books"], "addressbook") if homes.get("books") else False
         finally:
             self._busy = False
+            self._read_at = time.monotonic()
             self.busyChanged.emit()
         if changed_cal:
             self.calendarsChanged.emit()

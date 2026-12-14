@@ -588,7 +588,7 @@ Popup {
                         Choice {
                             label: plume.t.pref_cal_default
                             hint: plume.t.pref_cal_default_hint
-                            options: [{ text: plume.t.pref_cal_default_auto, value: 0 }].concat(
+                            options: [{ text: plume.t.pref_cal_default_last, value: -1 }, { text: plume.t.pref_cal_default_auto, value: 0 }].concat(
                                          agenda.calendars.filter(c => !c.readonly).map(c => ({ text: c.name, value: c.id, color: c.color })))
                             value: plume.prefs.cal_default
                             onPicked: value => plume.setPref("cal_default", value)

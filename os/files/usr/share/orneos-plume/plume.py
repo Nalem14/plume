@@ -279,6 +279,12 @@ def main():
         shown = app.applicationState() == Qt.ApplicationState.ApplicationActive
         suite.shown(plume.module)
         suite.focus(plume.module if shown else "")
+        # the Agenda and Contacts in front read the cloud every 30 s (and at once after 15 s without news)
+        if shown and plume.module in ("calendar", "contacts"):
+            sync.pace("front")
+            sync.refresh_if_stale(15)
+        else:
+            sync.pace("open" if shown else "behind")
     app.applicationStateChanged.connect(front)
     plume.changed.connect(front)
     front()

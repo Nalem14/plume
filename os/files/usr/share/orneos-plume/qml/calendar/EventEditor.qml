@@ -130,9 +130,11 @@ ODialog {
     width: Math.min(600, parent ? parent.width - 48 : 600)
     tint: theme.c.famOrganize
 
-    // the calendar chosen in the settings while it is still there and writable, else the cloud's « Personnel »
+    // the calendar chosen in the settings while it is still there and writable (by default the last one used:
+    // a week planned in « Travail » stays in « Travail »), else the cloud's « Personnel »
     function newCalendar() {
-        const chosen = plume.prefs.cal_default
+        const pref = plume.prefs.cal_default
+        const chosen = pref === -1 || pref === undefined || pref === null ? agenda.lastCalendar : pref
         return agenda.calendars.some(c => c.id === chosen && !c.readonly) ? chosen : agenda.defaultCalendar
     }
 
@@ -171,6 +173,24 @@ ODialog {
         linked = []
         open()
         title.forceActiveFocus()
+    }
+
+    // from the quick creation: what was typed and chosen there, the rest to fill in
+    function openQuick(q) {
+        const s = q.allDay ? new Date(q.start + "T00:00") : new Date(q.start)
+        let e = q.allDay ? D.addDays(new Date(q.end + "T00:00"), -1) : new Date(q.end)
+        openNew(s, q.allDay, q.allDay ? null : e)
+        if (q.allDay) endDate.value = e < s ? s : e
+        title.text = q.title || ""
+        if (q.calendarId)
+            calendarBox.select(q.calendarId)
+        location.text = q.location || ""
+        alarms = (q.alarms || []).slice()
+    }
+    // something dropped on the grid (a mail, a note): its title and link, at that time
+    function openProposed(e) {
+        openNew(new Date(e.start), !!e.allDay, e.end ? new Date(e.end) : null)
+        fill(e)
     }
 
     // an event described in plain words (or found in a message) by Ornis
@@ -410,6 +430,16 @@ ODialog {
                 kind: "quiet"; height_: 28; iconName: "arrow"; implicitWidth: 28
                 tip: plume.t.ornis_event_go
                 onClicked: editor.describe(describeField.text)
+            }
+            // said aloud: written in the box, then Ornis fills the event at once
+            DictateButton {
+                visible: editor.ornisRequest < 0 && !!ornis.voice && ornis.voice.available
+                Layout.alignment: Qt.AlignVCenter
+                onSaid: text => {
+                    describeField.text = (describeField.text.trim() + " " + text).trim()
+                    editor.describe(describeField.text)
+                }
+                onProblem: text => { editor.ornisError = text; describeField.forceActiveFocus() }
             }
         }
     }

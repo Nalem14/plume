@@ -1,8 +1,10 @@
 // Day and week views: day headers, the band of all-day and multi-day events (one bar across the days they
 // cover), then 24 hours that scroll. Overlapping events sit side by side. The saffron line is now.
-// With the mouse: a click on an empty slot creates an event there, a drag over the slots creates one that long;
-// an event of mine moves by dragging it (to another time or day) and lengthens by its lower edge. The change
-// shows at once; a recurring event first asks which occurrences (moveRequested).
+// With the mouse: a click on an empty slot selects it (where Ctrl+V pastes, what Entrée creates), a second click
+// or a double click there opens the quick creation, and so does a drag over the slots (one that long); an event
+// of mine moves by dragging it (to another time or day) and lengthens by its lower edge; Ctrl+drag (or Alt) copies
+// it there instead; Ctrl+click adds it to the selection; a right click opens the menu of the event or the slot.
+// The change shows at once; a recurring event first asks which occurrences (moveRequested).
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -16,10 +18,37 @@ Rectangle {
     property int days: 7
     property var items: []
     signal eventClicked(var occ, Item anchorItem)
-    signal slotClicked(date when, bool allDay)
-    signal rangeSelected(date from, date to)
+    signal eventToggled(var occ)                     // Ctrl or Maj + click: in or out of the selection
+    signal slotSelected(date from, date to, bool allDay)
+    signal slotActivated(date from, date to, bool allDay, Item anchorItem)
+    signal menuRequested(var occ, date when, bool allDay, Item item, real x, real y)
     signal dayClicked(date day)
     signal moveRequested(var occ, date from, date to)
+    signal copyRequested(var occ, date from, date to)
+    property var selected: ({})                      // key → true: the selected events (a ring around them)
+    property var slot: null                          // {from, to, allDay}: the selected empty slot
+    readonly property int slotLength: plume.prefs.cal_duration || 60
+    // a point of the hours in the window (the tests click there)
+    function pointAt(col, minutes) { return hours.mapToItem(null, gutter + (col + 0.5) * colW, minutes * hourH / 60 + 6) }
+    function slotItem() { return slot && slot.allDay ? bandMark : slotMark }
+    // a click on an empty slot: selected, then created on the second click
+    function pick(from, allDay, mouse) {
+        const to = allDay ? D.addDays(from, 1) : new Date(from.getTime() + slotLength * 60000)
+        if (mouse.button === Qt.RightButton) {
+            slotSelected(from, to, allDay)
+            return true
+        }
+        if (slot && slot.allDay === allDay && +slot.from === +from)
+            slotActivated(slot.from, slot.to, allDay, slotItem())
+        else
+            slotSelected(from, to, allDay)
+        return false
+    }
+    function activate(from, allDay) {
+        const to = allDay ? D.addDays(from, 1) : new Date(from.getTime() + slotLength * 60000)
+        slotSelected(from, to, allDay)
+        Qt.callLater(() => slotActivated(from, to, allDay, slotItem()))
+    }
     signal externalDropped(var links, date from, date to)
 
     readonly property var c: theme.c
@@ -98,9 +127,14 @@ Rectangle {
         ghost = null
         if (!g)
             return
-        if (g.kind === "create")
-            rangeSelected(at(g.col, Math.min(g.from, g.to)), at(g.col, Math.max(g.from, g.to)))
-        else if (g.from !== g.startFrom || g.to !== g.startTo || g.col !== g.startCol)
+        if (g.kind === "create") {
+            const from = at(g.col, Math.min(g.from, g.to)), to = at(g.col, Math.max(g.from, g.to))
+            slotSelected(from, to, false)
+            Qt.callLater(() => slotActivated(from, to, false, slotMark))
+        } else if (g.kind === "copy") {
+            if (g.from !== g.startFrom || g.col !== g.startCol)
+                copyRequested(g.occ, at(g.col, g.from), at(g.col, g.to))
+        } else if (g.from !== g.startFrom || g.to !== g.startTo || g.col !== g.startCol)
             moveRequested(g.occ, at(g.col, g.from), at(g.col, g.to))
     }
 
@@ -173,11 +207,36 @@ Rectangle {
                     required property int index
                     x: grid.gutter + index * grid.colW
                     width: grid.colW; height: band.height
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: Qt.PointingHandCursor
                     Accessible.role: Accessible.Button
                     Accessible.name: plume.t.new_all_day
-                    onClicked: grid.slotClicked(grid.dayStart(index), true)
+                    onClicked: mouse => {
+                        if (grid.pick(grid.dayStart(index), true, mouse))
+                            grid.menuRequested(null, grid.dayStart(index), true, this, mouse.x, mouse.y)
+                    }
+                    onDoubleClicked: mouse => { if (mouse.button === Qt.LeftButton) grid.activate(grid.dayStart(index), true) }
                     Rectangle { width: 1; height: parent.height; color: grid.c.hairline }
+                }
+            }
+            // the selected day of the band
+            Rectangle {
+                id: bandMark
+                readonly property int col: grid.slot && grid.slot.allDay ? grid.dayIndex(grid.slot.from) : -1
+                visible: col >= 0 && col < grid.days
+                x: grid.gutter + col * grid.colW + 2; y: 2
+                width: grid.colW - 4; height: band.height - 4
+                radius: 5
+                color: Colors.tint(grid.c.action, theme.dark ? 0.16 : 0.08)
+                border.width: 1.5; border.color: grid.c.action
+                Text {
+                    anchors.fill: parent; anchors.leftMargin: 8
+                    visible: grid.bars.every(b => b.from > bandMark.col || b.to < bandMark.col)
+                    verticalAlignment: Text.AlignVCenter
+                    text: "+ " + plume.t.new_all_day
+                    elide: Text.ElideRight
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
+                    color: grid.c.action
                 }
             }
             Repeater {
@@ -193,6 +252,24 @@ Rectangle {
                     opacity: modelData.occ.myStatus === "DECLINED" ? 0.55 : 1
                     Accessible.name: (modelData.occ.title || plume.t.untitled)
                     onClicked: grid.eventClicked(modelData.occ, chip)
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: mouse => {
+                            if (mouse.button === Qt.RightButton)
+                                grid.menuRequested(chip.modelData.occ, new Date(chip.modelData.occ.start), true, chip, mouse.x, mouse.y)
+                            else if (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier))
+                                grid.eventToggled(chip.modelData.occ)
+                            else
+                                grid.eventClicked(chip.modelData.occ, chip)
+                        }
+                    }
+                    Rectangle {
+                        visible: !!grid.selected[chip.modelData.occ.key]
+                        anchors.fill: parent; anchors.margins: -2; radius: 7
+                        color: "transparent"; border.width: 2; border.color: grid.c.action
+                    }
                     background: Rectangle {
                         radius: 5
                         // a task of Tâches: outlined, a ring before its title
@@ -262,11 +339,14 @@ Rectangle {
                         // a click: an event of the default length; a drag: one that long
                         MouseArea {
                             anchors.fill: parent
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
                             property real pressY: 0
                             property bool moved: false
                             preventStealing: true
                             onPressed: mouse => { pressY = mouse.y; moved = false }
                             onPositionChanged: mouse => {
+                                if (!(pressedButtons & Qt.LeftButton))
+                                    return
                                 if (!grid.ghost && Math.abs(mouse.y - pressY) < 6)
                                     return
                                 moved = true
@@ -280,8 +360,13 @@ Rectangle {
                             onCanceled: grid.ghost = null
                             onClicked: mouse => {
                                 if (moved) return
-                                const minutes = Math.floor(mouse.y / grid.hourH * 2) * 30
-                                grid.slotClicked(grid.at(column.index, minutes), false)
+                                const when = grid.at(column.index, Math.floor(mouse.y / grid.hourH * 2) * 30)
+                                if (grid.pick(when, false, mouse))
+                                    grid.menuRequested(null, when, false, this, mouse.x, mouse.y)
+                            }
+                            onDoubleClicked: mouse => {
+                                if (mouse.button === Qt.LeftButton)
+                                    grid.activate(grid.at(column.index, Math.floor(mouse.y / grid.hourH * 2) * 30), false)
                             }
                         }
                         Repeater {
@@ -292,50 +377,69 @@ Rectangle {
                                 occ: modelData.occ
                                 cutTop: modelData.cutTop
                                 cutBottom: modelData.cutBottom
+                                selected: !!grid.selected[modelData.occ.key]
                                 x: 3 + modelData.col * (column.width - 6) / modelData.cols
                                 y: modelData.top + 1
                                 width: (column.width - 6) / modelData.cols - 2
                                 height: modelData.height - 2
-                                opacity: grid.ghost && grid.ghost.occ && grid.ghost.occ.key === modelData.occ.key ? 0.35 : 1
+                                opacity: grid.ghost && grid.ghost.occ && grid.ghost.kind !== "copy" && grid.ghost.occ.key === modelData.occ.key ? 0.35 : 1
                                 onClicked: grid.eventClicked(modelData.occ, this)
                                 // drag to move, lower edge to lengthen (only mine, and not cut by the day)
                                 MouseArea {
                                     id: mover
                                     anchors.fill: parent
-                                    enabled: block.occ.movable && !block.cutTop && !block.cutBottom
-                                    cursorShape: pressed && moved ? Qt.ClosedHandCursor : resizing ? Qt.SizeVerCursor : Qt.PointingHandCursor
+                                    readonly property bool canMove: block.occ.movable && !block.cutTop && !block.cutBottom
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    cursorShape: pressed && moved ? (copying ? Qt.DragCopyCursor : Qt.ClosedHandCursor)
+                                                 : resizing ? Qt.SizeVerCursor : Qt.PointingHandCursor
                                     preventStealing: true
                                     property point origin
                                     property bool resizing: false
                                     property bool moved: false
+                                    property bool copying: false
                                     hoverEnabled: true
                                     onPositionChanged: mouse => {
                                         if (!pressed) {
-                                            resizing = mouse.y > height - 7 && height > 30
+                                            resizing = canMove && mouse.y > height - 7 && height > 30
                                             return
                                         }
+                                        if (!(pressedButtons & Qt.LeftButton) || (!canMove && !copying) || block.cutTop || block.cutBottom)
+                                            return
                                         const p = mapToItem(hours, mouse.x, mouse.y)
                                         if (!grid.ghost && Math.abs(p.x - origin.x) < 6 && Math.abs(p.y - origin.y) < 6)
                                             return
                                         moved = true
                                         const s = new Date(block.occ.start), e = new Date(block.occ.end)
                                         const from = D.minutes(s), length = Math.round((e - s) / 60000)
-                                        if (resizing) {
+                                        if (resizing && !copying) {
                                             grid.ghost = { kind: "resize", occ: block.occ, col: column.index, from: from,
                                                            to: Math.max(from + grid.snap, grid.minutesAt(p.y)),
                                                            startCol: column.index, startFrom: from, startTo: from + length }
                                         } else {
                                             const delta = Math.round((p.y - origin.y) / grid.hourH * 60 / grid.snap) * grid.snap
                                             const f = Math.max(0, Math.min(24 * 60 - length, from + delta))
-                                            grid.ghost = { kind: "move", occ: block.occ, col: grid.colAt(p.x), from: f, to: f + length,
+                                            grid.ghost = { kind: copying ? "copy" : "move", occ: block.occ, col: grid.colAt(p.x), from: f, to: f + length,
                                                            startCol: column.index, startFrom: from, startTo: from + length }
                                         }
                                     }
-                                    onPressed: mouse => { origin = mapToItem(hours, mouse.x, mouse.y); moved = false }
+                                    onPressed: mouse => {
+                                        origin = mapToItem(hours, mouse.x, mouse.y)
+                                        moved = false
+                                        copying = !!(mouse.modifiers & (Qt.ControlModifier | Qt.AltModifier))
+                                    }
                                     onReleased: grid.finish()
                                     onCanceled: grid.ghost = null
                                     onExited: if (!pressed) resizing = false
-                                    onClicked: if (!moved) grid.eventClicked(block.occ, block)
+                                    onClicked: mouse => {
+                                        if (moved)
+                                            return
+                                        if (mouse.button === Qt.RightButton)
+                                            grid.menuRequested(block.occ, new Date(block.occ.start), false, block, mouse.x, mouse.y)
+                                        else if (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier))
+                                            grid.eventToggled(block.occ)
+                                        else
+                                            grid.eventClicked(block.occ, block)
+                                    }
                                 }
                             }
                         }
@@ -345,6 +449,44 @@ Rectangle {
                             width: parent.width; height: 2
                             color: grid.c.saffron
                             Rectangle { x: -4; y: -3; width: 8; height: 8; radius: 4; color: grid.c.saffron }
+                        }
+                    }
+                }
+
+                // the selected empty slot: where Ctrl+V pastes, what a second click (or Entrée) creates
+                Rectangle {
+                    id: slotMark
+                    readonly property int col: grid.slot && !grid.slot.allDay ? grid.dayIndex(grid.slot.from) : -1
+                    readonly property real from: grid.slot ? (grid.slot.from - grid.dayStart(Math.max(0, col))) / 60000 : 0
+                    readonly property real to: grid.slot ? Math.min(24 * 60, (grid.slot.to - grid.dayStart(Math.max(0, col))) / 60000) : 0
+                    visible: col >= 0 && col < grid.days && grid.ghost === null
+                    x: grid.gutter + col * grid.colW + 3
+                    y: from * grid.hourH / 60 + 1
+                    width: grid.colW - 6
+                    height: Math.max(20, (to - from) * grid.hourH / 60 - 2)
+                    radius: 6
+                    readonly property color tone: grid.slot && grid.slot.color ? Colors.display(grid.slot.color, theme.dark) : grid.c.action
+                    readonly property string title: grid.slot && grid.slot.title ? grid.slot.title : ""
+                    color: Qt.rgba(tone.r, tone.g, tone.b, title ? (theme.dark ? 0.30 : 0.16) : (theme.dark ? 0.18 : 0.09))
+                    border.width: 1.5; border.color: tone
+                    Column {
+                        x: 8; y: slotMark.height >= 36 ? 4 : (slotMark.height - height) / 2
+                        width: parent.width - 12
+                        clip: true
+                        Text {
+                            width: parent.width
+                            elide: Text.ElideRight
+                            text: slotMark.title ? slotMark.title : "+ " + plume.t.cal_new_here
+                            font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
+                            color: slotMark.title ? grid.c.text : slotMark.tone
+                        }
+                        Text {
+                            visible: slotMark.height >= 36
+                            width: parent.width
+                            elide: Text.ElideRight
+                            text: grid.slot ? D.hm(grid.slot.from) + " – " + D.hm(grid.slot.to) : ""
+                            font.family: "JetBrains Mono"; font.pixelSize: 11
+                            color: grid.c.muted
                         }
                     }
                 }
@@ -365,7 +507,7 @@ Rectangle {
                         x: 8; y: 4
                         width: parent.width - 12
                         elide: Text.ElideRight
-                        text: ((parent.g.occ ? parent.g.occ.title : parent.g.title) || (parent.g.occ || parent.g.title ? plume.t.untitled : ""))
+                        text: (parent.g.kind === "copy" ? "+ " : "") + ((parent.g.occ ? parent.g.occ.title : parent.g.title) || (parent.g.occ || parent.g.title ? plume.t.untitled : ""))
                               + ((parent.g.occ || parent.g.title) ? "\n" : "")
                               + D.hm(grid.at(0, Math.min(parent.g.from, parent.g.to))) + " – " + D.hm(grid.at(0, Math.max(parent.g.from, parent.g.to)))
                         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium

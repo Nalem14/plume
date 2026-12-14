@@ -10,6 +10,7 @@ AbstractButton {
     property var occ
     property bool cutTop: false        // began the day before / goes on the next day (after midnight)
     property bool cutBottom: false
+    property bool selected: false      // in the selection (Ctrl+clic, Ctrl+A): what Ctrl+C copies
     readonly property var c: theme.c
     readonly property color tone: Colors.display(occ.color, theme.dark)
     readonly property bool waiting: occ.myStatus === "NEEDS-ACTION"
@@ -31,6 +32,10 @@ AbstractButton {
         Rectangle {
             anchors.fill: parent; anchors.margins: -2; radius: 8; color: "transparent"
             border.width: 2; border.color: block.c.saffron; visible: block.visualFocus
+        }
+        Rectangle {
+            anchors.fill: parent; anchors.margins: -2; radius: 8; color: "transparent"
+            border.width: 2; border.color: block.c.action; visible: block.selected && !block.visualFocus
         }
     }
     contentItem: Item {

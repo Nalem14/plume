@@ -10,6 +10,7 @@ AbstractButton {
     property var menu
     property bool switchable             // an option: a switch on the right, the menu stays open
     property bool on
+    property string hint                 // its keyboard shortcut, faint on the right (Ctrl+C)
     signal triggered()
     readonly property var c: theme.c
 
@@ -44,6 +45,12 @@ AbstractButton {
             font.family: "Schibsted Grotesk"; font.pixelSize: 14
             color: item.danger ? item.c.danger : item.c.text
             elide: Text.ElideRight
+        }
+        Text { textFormat: Text.PlainText
+            visible: item.hint !== "" && !item.switchable
+            text: item.hint
+            font.family: "JetBrains Mono"; font.pixelSize: 11
+            color: item.c.faint
         }
         Rectangle {
             visible: item.switchable

@@ -49,6 +49,23 @@ def parse(ics):
         return None
 
 
+# Reading the same object again (each redraw of a week reads every series) costs a parse of ~1.5 ms: the parsed
+# calendars are kept by their text, read only (writing parses its own copy). The views never wait for them twice.
+_READ = {}
+_READ_MAX = 4000
+
+
+def _read(ics):
+    cal = _READ.get(ics)
+    if cal is None and ics not in _READ:
+        cal = parse(ics)
+        if len(_READ) >= _READ_MAX:
+            for key in list(_READ)[:_READ_MAX // 4]:
+                _READ.pop(key, None)
+        _READ[ics] = cal
+    return cal
+
+
 def _events(cal):
     return [c for c in cal.walk("VEVENT")] if cal is not None else []
 
@@ -134,7 +151,7 @@ def _rule_set(master, start, all_day):
 def index(ics, my_addresses=()):
     """Columns for the cache: uid, title, start/end timestamps, recurring, pending invitation."""
     tz = local_zone()
-    events = _events(parse(ics))
+    events = _events(_read(ics))
     master = _master(events)
     if master is None:
         return None
@@ -224,7 +241,7 @@ def _occurrence(event, start, end, all_day, rid, recurring, my_addresses):
 def occurrences(ics, range_start, range_end, my_addresses=()):
     """Occurrences overlapping [range_start, range_end) (aware datetimes), in the session's zone."""
     tz = local_zone()
-    events = _events(parse(ics))
+    events = _events(_read(ics))
     master = _master(events)
     if master is None:
         return []
@@ -387,7 +404,7 @@ def build_rule(repeat, start):
 def details(ics, rid="", my_addresses=()):
     """Everything the event card and the editor need, for the master or one occurrence."""
     tz = local_zone()
-    events = _events(parse(ics))
+    events = _events(_read(ics))
     master = _master(events)
     if master is None:
         return {}
@@ -957,7 +974,7 @@ def stored_copy(ics, client_scheduled=False):
 
 def client_scheduled(ics):
     """True when Plume (not the cloud) answers this event's organizer."""
-    for event in _events(parse(ics)):
+    for event in _events(_read(ics)):
         organizer = event.get("ORGANIZER")
         if organizer is not None and str(organizer.params.get("SCHEDULE-AGENT", "")).upper() == "CLIENT":
             return True
@@ -965,7 +982,7 @@ def client_scheduled(ics):
 
 
 def sequence(ics):
-    master = _master(_events(parse(ics)))
+    master = _master(_events(_read(ics)))
     return int(master.get("SEQUENCE", 0) or 0) if master is not None else 0
 
 

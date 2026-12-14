@@ -9,6 +9,7 @@ import json
 import re
 import threading
 import time
+import uuid
 from datetime import datetime
 from urllib.parse import quote
 
@@ -135,6 +136,12 @@ def _clean(text):
     return text
 
 
+class _Refused(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
 class Ornis(QObject):
     answered = Signal(int, str, "QVariant")     # request id, kind, result
     failed = Signal(int, str, str)              # request id, kind, message
@@ -154,6 +161,30 @@ class Ornis(QObject):
         # queued: a cached answer (or an error found at once) must reach QML after ask() returned its id
         self._done.connect(self._finish, Qt.ConnectionType.QueuedConnection)
         self._quotaRead.connect(self._set_quota)
+        # dictation (ornis_voice, as in Ornis): what is said comes into a box (« Décrire l'événement »…)
+        from ornis_voice import Dictation
+        self._voice = Dictation(self._dictated, plume.t, plume.lang, self)
+
+    @Property(QObject, constant=True)
+    def voice(self):
+        return self._voice
+
+    def _dictated(self, data, mime):
+        """A recording as text, by Voxtral through the cloud (counted in the Ornis limit, nothing kept)."""
+        account = self._plume.account()
+        if account is None:
+            raise _Refused(0)
+        server, user, password = account
+        boundary = uuid.uuid4().hex
+        payload = (f'--{boundary}\r\nContent-Disposition: form-data; name="audio"; filename="dictation"\r\n'
+                   f"Content-Type: {mime}\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
+        status, raw = cloud._call(f"{server}/ocs/v2.php/apps/orneos/api/v1/ornis/transcribe?format=json", user, password,
+                                  "POST", payload, {"Content-Type": f"multipart/form-data; boundary={boundary}"}, timeout=120)
+        body = cloud._parse(raw)
+        data = ((body or {}).get("ocs") or {}).get("data") if isinstance(body, dict) else None
+        if not 200 <= status < 300 or not isinstance(data, dict):
+            raise _Refused(status)
+        return str(data.get("text") or "").strip()
 
     # ---- state ------------------------------------------------------------------------------------------
     @Property(bool, notify=changed)

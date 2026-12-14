@@ -54,6 +54,7 @@ Popup {
                 color: menu.c.text; elide: Text.ElideRight
             }
             Text {
+                visible: menu.subheading !== ""
                 width: parent.width - 20
                 text: menu.subheading
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13

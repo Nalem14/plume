@@ -27,7 +27,8 @@ class Agenda(QObject):
     busyChanged = Signal()
     meetCreated = Signal(str)
     replyMail = Signal("QVariantMap")       # an answer to an invitation that Plume mails itself (Mail sends it)
-    freeBusyReady = Signal("QVariantMap")   # {key, people: [{email, known, busy: [[from, to] minutes of the day]}]}
+    freeBusyReady = Signal("QVariantMap")
+    lastCalendarChanged = Signal()   # {key, people: [{email, known, busy: [[from, to] minutes of the day]}]}
 
     def __init__(self, store, sync, plume):
         super().__init__()
@@ -446,6 +447,7 @@ class Agenda(QObject):
             fields["repeat"]["byday"] = [str(d) for d in fields["repeat"].get("byday") or []]
         if not event_id:
             uid, ics = ical.new_event(fields, self._me())
+            self.rememberCalendar(target["id"])
             return self._sync.save_event(target["id"], target["href"] + uid + ".ics", ics, "")
         row = self._event(event_id)
         if row is None:
@@ -463,6 +465,93 @@ class Agenda(QObject):
             href = self._move(row, target)
             return self._sync.save_event(target["id"], href, ics, None)
         return self._sync.save_event(row["collection_id"], row["href"], ics, row["etag"])
+
+    def _writable(self, collection_id):
+        row = self._collection(collection_id) if collection_id else None
+        return row if row is not None and not row["readonly"] else None
+
+    @Slot(int)
+    def rememberCalendar(self, calendar_id):
+        """The calendar of the last event made: the next one starts there (« Le dernier utilisé »)."""
+        if calendar_id and self._store.get("cal_last", 0) != calendar_id:
+            self._store.set("cal_last", int(calendar_id))
+            self.lastCalendarChanged.emit()
+
+    @Property(int, notify=lastCalendarChanged)
+    def lastCalendar(self):
+        last = self._store.get("cal_last", 0)
+        return last if self._writable(last) is not None else 0
+
+    @Slot("QVariantList", result="QVariantList")
+    def copyEvents(self, items):
+        """Copies of events (Ctrl+V, Ctrl+D, Ctrl+glisser) at the given times, made at once: a single event each
+        (one occurrence of a series is copied alone), same title, place, notes, reminders and calendar (mine when
+        theirs cannot be written to). Neither guests nor the Meet room follow: a paste never sends invitations.
+        items: [{eventId, rid, start, end}] (local ISO, or dates for an all-day one). Returns the new ids."""
+        made = []
+        me = self._me()
+        for item in items:
+            item = dict(item.toVariant() if hasattr(item, "toVariant") else item)
+            rows = self._store.query("SELECT ics, collection_id FROM events WHERE id = ?", (int(item.get("eventId") or 0),))
+            if not rows:
+                continue
+            info = ical.details(rows[0]["ics"], str(item.get("rid") or ""), self._sync.addresses)
+            if not info:
+                continue
+            target = self._writable(rows[0]["collection_id"]) or self._writable(self.lastCalendar) \
+                or self._writable(self.defaultCalendar)
+            if target is None:
+                continue
+            meet = info.get("meet") or ""
+            description = info.get("description", "")
+            location = info.get("location", "")
+            if meet:
+                description = "\n".join(l for l in description.split("\n") if meet not in l).strip()
+                location = location.replace(meet, "").strip()
+            fields = {"title": info.get("title") or self._plume.t["untitled"], "allDay": bool(info.get("allDay")),
+                      "start": str(item["start"]), "end": str(item["end"]), "location": location,
+                      "description": description, "alarms": list(info.get("alarms") or [])}
+            uid, ics = ical.new_event(fields, me)
+            if not self._sync.save_event(target["id"], target["href"] + uid + ".ics", ics, ""):
+                continue
+            row = self._by_uid(uid)
+            if row is not None:
+                made.append(int(row["id"]))
+        return made
+
+    @Slot(str, result="QVariantList")
+    def suggestions(self, text):
+        """What I already wrote that starts like this title (the quick creation offers it): each title once, the
+        most recent first, with its calendar, length, all day or not, place and reminders."""
+        words = text.strip().lower()
+        if len(words) < 2:
+            return []
+        rows = self._store.query(
+            "SELECT e.id, e.title, e.ics, e.collection_id, e.start_ts, e.end_ts FROM events e "
+            "JOIN collections c ON c.id = e.collection_id WHERE c.readonly = 0 AND lower(e.title) LIKE ? "
+            "AND e.pending = 0 ORDER BY e.start_ts DESC LIMIT 80", (f"%{words}%",))
+        seen, found = set(), []
+        for row in rows:
+            title = (row["title"] or "").strip()
+            key = title.lower()
+            if not title or key in seen or key == words:
+                continue
+            seen.add(key)
+            info = ical.details(row["ics"], "", self._sync.addresses)
+            if not info or info.get("organizer") and info["organizer"] not in self._sync.addresses:
+                continue
+            start, end = info.get("start"), info.get("end")
+            minutes = 0
+            if start and end and not info.get("allDay"):
+                minutes = int((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() // 60)
+            found.append({"title": title, "calendarId": row["collection_id"], "allDay": bool(info.get("allDay")),
+                          "minutes": minutes, "location": info.get("location", ""),
+                          "alarms": list(info.get("alarms") or []),
+                          "starts": key.startswith(words)})
+            if len(found) >= 12:
+                break
+        found.sort(key=lambda f: not f["starts"])
+        return found[:5]
 
     def _move(self, row, target):
         href = target["href"] + row["href"].rstrip("/").rsplit("/", 1)[-1]
