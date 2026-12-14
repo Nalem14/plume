@@ -393,12 +393,17 @@ class Talk:
                                 "shareTypes[]": shares, "limit": limit})
 
     # ---- chat --------------------------------------------------------------------------------------------
-    def messages(self, token, last_known=0, future=False, limit=100, timeout=30, include_last=False, thread=0):
+    def messages(self, token, last_known=0, future=False, limit=100, timeout=30, include_last=False, thread=0,
+                 mark_notifications=True):
         """History (future=False: older than last_known) or the long poll for new messages (future=True).
 
-        The long poll answers 304 after `timeout` seconds without anything new."""
+        The long poll answers 304 after `timeout` seconds without anything new (timeout=0: at once, the
+        catch-up). mark_notifications=False: a conversation read ahead of time (not looked at), whose
+        mention notifications must stay."""
         query = {"lookIntoFuture": 1 if future else 0, "limit": limit, "setReadMarker": 0,
                  "includeLastKnown": 1 if include_last else 0}
+        if future and not mark_notifications:
+            query["markNotificationsAsRead"] = 0
         if last_known:
             query["lastKnownMessageId"] = last_known
         if future:
@@ -406,7 +411,7 @@ class Talk:
         if thread:
             query["threadId"] = int(thread)
         status, data = self._req("GET", f"{BASE}/v1/chat/{token}", query=query,
-                                 timeout=(timeout + 15) if future else 25)
+                                 timeout=(timeout + 15) if future and timeout else 25)
         return status, data if isinstance(data, list) else []
 
     def context(self, token, message_id, limit=50):

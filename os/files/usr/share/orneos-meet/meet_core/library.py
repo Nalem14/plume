@@ -2,7 +2,10 @@
 
 The list and the last messages come from the copy on this computer (store.py) at once; the cloud fills in.
 The open conversation listens for new messages with Talk's long poll (one request that waits up to 30 s);
-the list is read again every 15 s while the window is in front, every 20 s behind it (incoming calls).
+the list is read again every 15 s while the window is in front, every 20 s behind it (incoming calls), and at
+once when the signaling server says something changed. Opening a conversation shows the copy here, then asks
+only what came since it (the catch-up, one quick request on the poll's own thread, never behind other work);
+a conversation not open that gets messages is read ahead into the copy, so its notification opens on them.
 
 Everything the user does shows at once (« UI sans attente »): a message appears as soon as it is typed and
 is sent behind (offline: it waits in the outbox), a reaction, an edit or a deletion change the bubble at
@@ -202,6 +205,7 @@ class Library(QObject):
     olderLoaded = Signal(int)         # rows added at the top (the view keeps its place)
     jumped = Signal(int)              # a message to show (search, link): the view scrolls to it
     unreadAt = Signal(int)            # the conversation just opened: its first unread message (the view starts there)
+    firstUnreadChanged = Signal()     # the line « Nouveaux messages » moved (also while away: no scroll)
     latestShown = Signal()            # back from a message far up: the newest messages are in the list again
     arrivedHere = Signal(int)         # messages of others in the open conversation (the view counts them when up)
     detachedChanged = Signal()
@@ -256,6 +260,9 @@ class Library(QObject):
         self._missed = {"from": 0, "count": 0}   # what was not read when the conversation opened (Ornis sums it up)
         self._first_unread = 0        # the first of them, for the line « Nouveaux messages » (0 = none)
         self._unread_pending = False  # still to find (the cached messages may not have them yet)
+        self._away_line = False       # the window went behind: the first message of the others then gets the line
+        self._caught = 0              # the generation whose catch-up is in (its room read may not undo the read)
+        self._prefetching = set()     # conversations read ahead (not open)
         self._detached = False        # the list shows messages far up (a jump): the newest are only in the store
         self._missed_told = {}        # token -> id of the last « call_missed » told
         self._reactors = {}           # (token, message id) -> {emoji: [names]}
@@ -393,6 +400,8 @@ class Library(QObject):
         """The window is in front (15 s between two reads of the list) or not (20 s: a call must ring soon)."""
         was = self._active
         self._active = active
+        if was and not active:
+            self._away_line = True        # what comes now is « Nouveaux messages » when back (as in Slack)
         if active:
             self._input = time.monotonic()
         if active or was:
@@ -1232,6 +1241,7 @@ class Library(QObject):
         # a conversation new to the list (a bot set up, a group joined): is it a bot's? asked again
         if (before and any(r["token"] not in before for r in rooms)) or time.time() - self._last_sidebar > 300:
             self.loadSidebar()
+        self._prefetch(rooms)
         if self._current:
             room = next((r for r in rooms if r["token"] == self._current), None)
             if room is None:
@@ -1244,6 +1254,56 @@ class Library(QObject):
                     self._mark_read(self._current)        # looked at: read here and on every device
         self.changed.emit()
         self._publish_badge()
+
+    def _fetch_new(self, talk, token, mark=True):
+        """(on a worker) What came since the copy here: (messages, reset), None if the cloud did not answer.
+        Talk gives at most 200 after an id: more than that, the copy is too old, the newest 100 replace it
+        (reset), never a hole in the middle."""
+        last = self._store.last_id(token) if self._store else 0
+        if last:
+            status, messages = talk.messages(token, last, future=True, timeout=0, limit=200, mark_notifications=mark)
+            if status == 304:
+                return [], False
+            if status != 200:
+                return None
+            if len(messages) < 200:
+                return messages, False
+        status, messages = talk.messages(token, 0, future=False, limit=100)
+        if status != 200:
+            return None
+        return messages, bool(last)
+
+    def _prefetch(self, rooms):
+        """New messages of conversations not open, read ahead into the copy here (a few at a time, the newest
+        first): opened from its notification or the list, a conversation shows them at once."""
+        talk = self._talk
+        if not self._store or talk is None:
+            return
+        asked = 0
+        for r in rooms:
+            token = r["token"]
+            last = r.get("lastMessage")
+            if token == self._current or token in self._prefetching or not isinstance(last, dict):
+                continue
+            newest = int(last.get("id") or 0)
+            have = max(self._store.last_id(token), self._seen.get(token, 0))
+            if not newest or newest <= have or not (have or r.get("unreadMessages")):
+                continue
+            if r.get("isArchived") or asked >= 6:
+                continue
+            asked += 1
+            self._prefetching.add(token)
+
+            def then(result, token=token):
+                self._prefetching.discard(token)
+                if isinstance(result, Exception) or result is None or talk is not self._talk or token == self._current:
+                    return                  # opened meanwhile: its own catch-up has them
+                messages, reset = result
+                if reset:
+                    self._store.replace_messages(token, [])
+                self._counted.update(int(m["id"]) for m in messages if in_thread(m))
+                self._merge(token, messages)
+            self._bg(lambda token=token: self._fetch_new(talk, token, mark=False), then)
 
     def _update_read(self):
         """Our messages the others have read since they were shown: « Lu » on them now."""
@@ -1370,22 +1430,26 @@ class Library(QObject):
         self._loading_older = False
         self._extras = {"pinned": {}, "scheduled": [], "bans": [], "breakout": [], "threads": [], "recordings": []}
         self.extrasChanged.emit()
+        self._away_line = False
         cached = self._store.messages(token) if self._store else []
         self.model.reset(self._rows(cached, pending=self._store.outbox(token) if self._store else []))
+        self.firstUnreadChanged.emit()
         self.roomChanged.emit()
         self._find_first_unread(False)
         talk = self._talk
+        # the messages first, on the poll's own thread (never behind the pool): what came since the copy, then
+        # the long poll; the conversation's details beside them, they never hold the messages back
+        self._poll(token, gen, catch_up=True)
 
         def work():
             status, room = talk.room(token)
-            status_m, messages = talk.messages(token, 0, future=False, limit=100)
             status_p, participants = talk.participants(token)
-            return status, room, status_m, messages, status_p, participants, _bots_of(talk, token), _hooks_of(talk, token)
+            return status, room, status_p, participants, _bots_of(talk, token), _hooks_of(talk, token)
 
         def then(result):
             if isinstance(result, Exception) or gen != self._gen:
                 return
-            status, room, status_m, messages, status_p, participants, bots, hooks = result
+            status, room, status_p, participants, bots, hooks = result
             if bots is not None:
                 self._bots = bots
             self._set_hooks(hooks)
@@ -1394,27 +1458,41 @@ class Library(QObject):
                 self._close_room()
                 return
             if status == 200 and isinstance(room, dict):
+                if self._caught == gen and self._active:     # already read here: the badge does not come back
+                    room.update({"unreadMessages": 0, "unreadMention": False, "unreadMentionDirect": False})
                 self._room = room
                 if self._store:
                     self._store.put_room(room)
             if status_p == 200 and isinstance(participants, list):
                 self._participants = participants
-            if status_m == 200:
-                # answers that came with their thread's first message: already in its count
-                self._counted.update(int(m["id"]) for m in messages if in_thread(m))
-                self._merge(token, messages)
             self.roomChanged.emit()
-            if self._jump_after:
-                jump, self._jump_after = self._jump_after, 0
-                self._unread_pending = False
-                self.jumpTo(jump)
-            else:
-                self._find_first_unread(True)
-            if self._active:              # opened behind (a link, the agent): not read until seen
-                self._mark_read(token)
-            self._poll(token, gen)
             self._load_extras(token)
         self._bg(work, then)
+
+    def _caught_up(self, token, gen, result):
+        """The catch-up of the conversation just opened is in (result None: the cloud did not answer)."""
+        if gen != self._gen or token != self._current:
+            return
+        self._caught = gen
+        if result is not None:
+            messages, reset = result
+            # answers that came with their thread's first message: already in its count
+            self._counted.update(int(m["id"]) for m in messages if in_thread(m))
+            if reset and self._store:
+                self._store.replace_messages(token, [])
+                self._merge(token, messages)
+                self.model.reset(self._rows(self._store.messages(token), pending=self._store.outbox(token)))
+                self._set_detached(False)
+            else:
+                self._merge(token, messages)
+        if self._jump_after:
+            jump, self._jump_after = self._jump_after, 0
+            self._unread_pending = False
+            self.jumpTo(jump)
+        else:
+            self._find_first_unread(result is not None)
+        if self._active:              # opened behind (a link, the agent): not read until seen
+            self._mark_read(token)
 
     @Slot()
     def close(self):
@@ -1431,12 +1509,13 @@ class Library(QObject):
             if row["id"] and row["id"] > last_read and not row["self"] and not row["system"]:
                 self._first_unread = row["id"]
                 self._unread_pending = False
+                self.firstUnreadChanged.emit()
                 self.unreadAt.emit(row["id"])
                 return
         if final:
             self._unread_pending = False
 
-    @Property(int, notify=unreadAt)
+    @Property(int, notify=firstUnreadChanged)
     def firstUnread(self):
         return self._first_unread
 
@@ -1504,12 +1583,24 @@ class Library(QObject):
         self.model.reset([])
         self.roomChanged.emit()
 
-    def _poll(self, token, gen):
-        """The long poll of the open conversation, on its own thread (it waits up to 30 s)."""
+    def _poll(self, token, gen, catch_up=False):
+        """The long poll of the open conversation, on its own thread (it waits up to 30 s). catch_up: first what
+        came since the copy here (just opened), at once."""
         talk = self._talk
 
         def loop():
             last = max(self._store.last_id(token) if self._store else 0, self._seen.get(token, 0))
+            if catch_up:
+                try:
+                    result = self._fetch_new(talk, token)
+                except Exception:  # noqa: BLE001 (the network)
+                    result = None
+                if gen != self._gen:
+                    return
+                self._ran.emit(lambda: self._caught_up(token, gen, result))
+                if result is not None and result[0]:
+                    newest = max(int(m.get("id") or 0) for m in result[0])
+                    last = newest if result[1] else max(last, newest)
             while gen == self._gen and talk is self._talk:
                 status, messages = talk.messages(token, last, future=True, timeout=30)
                 if gen != self._gen:
@@ -1558,6 +1649,15 @@ class Library(QObject):
                     isinstance(p, dict) and p.get("type") == "user" and p.get("id") == me
                     for p in m["messageParameters"].values()) for m in fresh)
                 self._tell(room, newest, mention=mentioned)
+        # back at the window: « Nouveaux messages » above the first one that came while it was behind
+        if self._away_line and not self._active and self._talk is not None:
+            me = self._talk.user
+            first = min((int(m.get("id") or 0) for m in messages if not m.get("systemMessage") and not in_thread(m)
+                         and not (m.get("actorType") == "users" and m.get("actorId") == me)), default=0)
+            if first:
+                self._away_line = False
+                self._first_unread = first
+                self.firstUnreadChanged.emit()
         cleared = [int(m.get("id") or 0) for m in messages if m.get("systemMessage") == "history_cleared"]
         if cleared:
             self._history_cleared(token, max(cleared))

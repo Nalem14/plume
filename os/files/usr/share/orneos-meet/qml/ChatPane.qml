@@ -642,6 +642,9 @@ Rectangle {
                 onThreadWanted: message => threadFrom.start(message)
             }
             onMovementEnded: stick = atYEnd && !meet.detached
+            // scrolled by hand since the conversation opened: what comes later never moves the view
+            property bool moved: false
+            onMovementStarted: moved = true
             // messages of others that came while reading higher up: counted on « Aller aux derniers messages »
             property int unseen: 0
             onAtYEndChanged: if (atYEnd && !meet.detached) unseen = 0
@@ -711,6 +714,7 @@ Rectangle {
                     if (meet.current === list.shownRoom) return
                     list.shownRoom = meet.current
                     list.unseen = 0
+                    list.moved = false
                     if (!list.restore()) { list.stick = true; list.toEnd() }
                 }
                 function onJumped(id) {
@@ -721,7 +725,7 @@ Rectangle {
                 // unless they all fit with the newest
                 function onUnreadAt(id) {
                     list.unreadIndex = meet.messages.indexOf(String(id))
-                    if (list.unreadIndex < 0 || list.places[meet.current]) return     // back where it was read
+                    if (list.unreadIndex < 0 || list.places[meet.current] || list.moved) return     // back where it was read
                     list.stick = false
                     Qt.callLater(list.toUnread)
                     unreadSettle.restart()
@@ -738,7 +742,7 @@ Rectangle {
                 // everything unread fits under it: simply the end (and the list follows what comes)
                 if (contentY >= originY + contentHeight + bottomMargin - height - 4) { stick = true; toEnd() }
             }
-            Timer { id: unreadSettle; interval: 160; onTriggered: if (!list.stick) list.toUnread() }
+            Timer { id: unreadSettle; interval: 160; onTriggered: if (!list.stick && !list.moved) list.toUnread() }
 
             // the messages going away fade under the top edge (on the list itself, not in what scrolls)
             Rectangle {

@@ -43,6 +43,11 @@ class Store:
                 for table in ("rooms", "messages", "outbox", "drafts", "meta"):
                     self.db.execute(f"DELETE FROM {table}")
             self.set_meta("user", user)
+            # before the catch-up (Plume 1.30.3), opening a conversation put its last 100 messages after an older
+            # copy: a hole could stay in the middle. Once: the copies go, each conversation reads again its newest
+            if self.meta("gapless") != "1":
+                self.db.execute("DELETE FROM messages")
+                self.set_meta("gapless", "1")
 
     # ---- meta --------------------------------------------------------------------------------------------
     def meta(self, key, default=""):
@@ -123,6 +128,12 @@ class Store:
             except Exception:
                 self.db.execute("ROLLBACK")
                 raise
+
+    def replace_messages(self, token, messages):
+        """The copy is too far behind to be caught up (a hole would stay): the newest instead of it."""
+        with self.lock:
+            self.db.execute("DELETE FROM messages WHERE token = ?", (token,))
+        self.put_messages(token, messages)
 
     def last_id(self, token):
         with self.lock:

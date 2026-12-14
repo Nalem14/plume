@@ -122,14 +122,19 @@ Item {
             Layout.leftMargin: row.compact ? 8 : 16; Layout.rightMargin: row.compact ? 8 : 16
             Layout.topMargin: 6; Layout.bottomMargin: 4
             spacing: 10
-            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: row.c.famCommunicate; opacity: 0.5 }
-            Text {
-                text: app.t.new_messages
-                font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold
-                font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
+            Rectangle { Layout.fillWidth: true; implicitHeight: 2; radius: 1; color: row.c.famCommunicate }
+            Rectangle {
+                implicitWidth: newText.implicitWidth + 16; implicitHeight: 20; radius: 10
                 color: row.c.famCommunicate
+                Text {
+                    id: newText
+                    anchors.centerIn: parent
+                    text: app.t.new_messages
+                    font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold
+                    font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
+                    color: row.c.bg
+                }
             }
-            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: row.c.famCommunicate; opacity: 0.5 }
         }
 
         // a line of Talk (joined, left, renamed, started a call…)
@@ -841,7 +846,7 @@ Item {
         visible: (row.hovering) && !row.m.system && !row.m.pending && !row.m.failed && !row.m.deleted && row.m.id > 0
         HoverHandler { id: actionsHover }
         anchors.top: parent.top
-        anchors.topMargin: (row.m.day !== "" ? 34 : -6) + (row.unreadLine ? 28 : 0)
+        anchors.topMargin: (row.m.day !== "" ? 34 : -6) + (row.unreadLine ? 32 : 0)
         x: row.channel ? parent.width - width - 16
                        : row.onRight ? Math.max(8, parent.width - bubble.width - width - 30) : Math.min(parent.width - width - 8, bubble.width + 66)
         width: actionsRow.implicitWidth + 8
