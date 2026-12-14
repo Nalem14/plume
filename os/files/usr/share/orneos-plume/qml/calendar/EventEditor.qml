@@ -186,6 +186,8 @@ ODialog {
             calendarBox.select(q.calendarId)
         location.text = q.location || ""
         alarms = (q.alarms || []).slice()
+        if (q.freq)
+            setPreset(q.freq)
     }
     // something dropped on the grid (a mail, a note): its title and link, at that time
     function openProposed(e) {

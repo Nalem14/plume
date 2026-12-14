@@ -37,6 +37,8 @@ PREFS = {"mail_advance": True, "mail_confirm": True, "ornis_asked": False, "orni
          # and calendar (-1: the last one used, 0: the cloud's « Personnel »), the tasks of Tâches shown on their day
          "cal_view": "week", "cal_day_start": 7, "cal_duration": 60, "cal_reminder": "10", "cal_default": -1,
          "cal_tasks": True,
+         # the Week view on 5 days, the working hours (« 9-18 »: the others greyed, "" : none), the height of an hour
+         "cal_workweek": False, "cal_work_hours": "", "cal_zoom": 56,
          # Tâches: the list the last task made from Plume went to (the « Nouvelle tâche » dialog starts there)
          "task_list": ""}
 

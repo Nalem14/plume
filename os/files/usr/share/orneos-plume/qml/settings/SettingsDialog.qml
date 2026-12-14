@@ -577,6 +577,32 @@ Popup {
                         }
                         Line_ {}
                         Option {
+                            label: plume.t.pref_cal_workweek
+                            hint: plume.t.pref_cal_workweek_hint
+                            checked: plume.prefs.cal_workweek === true
+                            onToggled: value => plume.setPref("cal_workweek", value)
+                        }
+                        Line_ {}
+                        Choice {
+                            label: plume.t.pref_cal_hours
+                            hint: plume.t.pref_cal_hours_hint
+                            readonly property var loc: Qt.locale(plume.locale)
+                            function h(n) { return Qt.formatTime(new Date(2000, 0, 1, n, 0), loc, Locale.ShortFormat) }
+                            options: [{ text: plume.t.pref_cal_hours_none, value: "" }].concat([[8, 17], [8, 18], [9, 17], [9, 18], [10, 19]]
+                                         .map(r => ({ text: h(r[0]) + " – " + h(r[1]), value: r[0] + "-" + r[1] })))
+                            value: plume.prefs.cal_work_hours || ""
+                            onPicked: value => plume.setPref("cal_work_hours", value)
+                        }
+                        Line_ {}
+                        Choice {
+                            label: plume.t.pref_cal_zoom
+                            options: [[44, plume.t.pref_cal_zoom_compact], [56, plume.t.pref_cal_zoom_normal], [76, plume.t.pref_cal_zoom_large]]
+                                         .map(z => ({ text: z[1], value: z[0] }))
+                            value: plume.prefs.cal_zoom || 56
+                            onPicked: value => plume.setPref("cal_zoom", value)
+                        }
+                        Line_ {}
+                        Option {
                             label: plume.t.pref_cal_tasks
                             hint: plume.t.pref_cal_tasks_hint
                             checked: plume.prefs.cal_tasks !== false

@@ -1,7 +1,9 @@
 // The quick creation, beside the slot chosen in the grid (a second click, a double click, a drag, Entrée): a title,
 // the calendar (the last one used, changed in one click), Entrée creates it at once. What I already wrote that
 // starts the same way is offered below the title, with its calendar, its length, its place and its reminders: a
-// week of the same appointments is typed in a few letters. « Plus d'options » opens the whole editor with it.
+// week of the same appointments is typed in a few letters. The phrase can say the rest, read here as it is typed
+// (when.js): « Dentiste demain 18h30 », « Sport tous les lundis de 7h à 8h #Perso », « Call friday 3pm for 45 min
+// @ Bureau »; or be dictated (the microphone). « Plus d'options » opens the whole editor with it.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Effects
@@ -10,6 +12,7 @@ import "../components"
 import "../components/colors.js" as Colors
 import "../components/dates.js" as D
 import "repeat.js" as R
+import "when.js" as W
 
 Popup {
     id: quick
@@ -24,9 +27,55 @@ Popup {
     property var alarms: []
     property int current: -1                   // the suggestion under the arrows
     property bool saved: false
+    property string problem: ""                // the dictation did not work
+    // guests (each with a dot: free or busy then, for those of the cloud) and a Meet
+    property var guests: []
+    property var freeBusy: []
+    property string freeBusyKey: ""
+    property string meet: ""
+    property bool creatingMeet: false
+    readonly property int fromMin: allDay ? 0 : D.minutes(from)
+    readonly property int toMin: allDay ? 1440 : (D.sameDay(from, to) ? Math.max(fromMin + 15, D.minutes(to)) : 1440)
+    function busyOf(email) {
+        const p = freeBusy.find(x => x.email === email)
+        return !p || !p.known ? "" : p.busy.some(b => b[0] < toMin && b[1] > fromMin) ? "busy" : "free"
+    }
+    function guestName(email) {
+        const hit = people.suggest(email).find(h => h.email.toLowerCase() === email)
+        return hit && hit.name ? hit.name : email
+    }
+    function askFreeBusy() {
+        freeBusyKey = guests.length ? agenda.freeBusy(D.iso(from), guests) : ""
+        if (!freeBusyKey)
+            freeBusy = []
+    }
+    onGuestsChanged: freeBusyTimer.restart()
+    onFromChanged: if (guests.length) freeBusyTimer.restart()
+    Timer { id: freeBusyTimer; interval: 350; onTriggered: if (quick.visible) quick.askFreeBusy() }
+    Connections {
+        target: agenda
+        function onFreeBusyReady(result) { if (result.key === quick.freeBusyKey) quick.freeBusy = result.people }
+        function onMeetCreated(url) {
+            if (!quick.creatingMeet)
+                return
+            quick.creatingMeet = false
+            if (url)
+                quick.meet = url
+        }
+    }
     readonly property var writable: agenda.calendars.filter(c => !c.readonly)
     readonly property var calendar: writable.find(c => c.id === calendarId) || ({ name: "", color: "#002FA7" })
-    readonly property var suggestions: titleField.text.trim().length >= 2 ? agenda.suggestions(titleField.text) : []
+    // the slot it was opened on, and what the phrase and a suggestion taken change of it
+    property date baseFrom: new Date()
+    property date baseTo: new Date()
+    property bool baseAllDay: false
+    property int baseCalendar: 0
+    property var picked: null
+    property string freq: ""
+    readonly property var parsed: W.parse(titleField.text, new Date(), writable)
+    readonly property bool understood: parsed.rest !== ""
+    readonly property var suggestions: parsed.title.length >= 2 ? agenda.suggestions(parsed.title) : []
+    onParsedChanged: recompute()
     property alias titleText: titleField.text
     property point anchorPoint
     property real anchorWidth
@@ -35,19 +84,29 @@ Popup {
     signal titleTyped(string title, string color)
     signal moreRequested(var fields)
     signal created(string title)
+    signal saveRequested(var fields)             // the view writes it (and keeps it for Ctrl+Z)
 
     function defaultAlarms(allDayEvent) {
         const pref = plume.prefs.cal_reminder
         return pref === "" || pref === undefined || pref === null ? [] : [String(allDayEvent ? R.convert(pref, true) : pref)]
     }
     function show(start, end, wholeDay, anchorItem, calendar) {
+        baseFrom = start; baseTo = end; baseAllDay = wholeDay; baseCalendar = calendar
         from = start; to = end; allDay = wholeDay
         sized = !wholeDay && Math.round((end - start) / 60000) !== (plume.prefs.cal_duration || 60)
         calendarId = calendar
         place = ""
+        freq = ""
+        picked = null
         alarms = defaultAlarms(wholeDay)
         current = -1
         saved = false
+        problem = ""
+        guests = []
+        freeBusy = []
+        meet = ""
+        creatingMeet = false
+        guestField.text = ""
         titleField.text = ""
         anchorPoint = anchorItem.mapToItem(Overlay.overlay, 0, 0)
         anchorWidth = anchorItem.width
@@ -74,31 +133,62 @@ Popup {
         quick.x = x
         quick.y = Math.max(16, Math.min(y, overlay.height - height - 16))
     }
-    onHeightChanged: if (opened) place_()
+    onHeightChanged: if (visible) place_()
 
+    // a suggestion taken: its title (the words of the phrase about when and where stay), calendar, length,
+    // place and reminders
     function apply(s) {
-        titleField.text = s.title
-        if (writable.some(c => c.id === s.calendarId))
-            calendarId = s.calendarId
-        place = s.location || ""
-        if (s.allDay && !allDay) {
-            allDay = true
-            from = D.startOfDay(from)
-            to = D.addDays(from, 1)
-        } else if (!s.allDay && !allDay && s.minutes > 0 && !sized) {
-            to = new Date(from.getTime() + s.minutes * 60000)
-        }
-        alarms = (s.alarms || []).length ? s.alarms.slice() : defaultAlarms(allDay)
+        picked = s
         current = -1
-        changedRange(from, to, allDay)
+        const rest = parsed.rest
+        titleField.text = s.title + (rest ? " " + rest : "")
+        recompute()
         titleField.cursorPosition = titleField.text.length
+    }
+    // the event as the slot, the phrase and the suggestion taken say it
+    function recompute() {
+        if (!visible && !opened)
+            return
+        const p = parsed, s = picked
+        const day = p.day ? p.day : D.startOfDay(baseFrom)
+        let whole = baseAllDay
+        if (p.allDay || (s && s.allDay && p.start === null))
+            whole = true
+        if (p.start !== null)
+            whole = false
+        let f, t
+        if (whole) {
+            if (!p.day && baseAllDay) {
+                f = baseFrom; t = baseTo
+            } else {
+                f = day; t = D.addDays(day, 1)
+            }
+        } else {
+            const usual = plume.prefs.cal_duration || 60
+            const startMin = p.start !== null ? p.start
+                           : baseAllDay ? (plume.prefs.cal_day_start || 9) * 60 : D.minutes(baseFrom)
+            const length = p.end !== null ? p.end - p.start
+                         : p.minutes !== null ? p.minutes
+                         : s && !s.allDay && s.minutes > 0 && !sized ? s.minutes
+                         : baseAllDay ? usual : Math.round((baseTo - baseFrom) / 60000)
+            f = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, startMin)
+            t = new Date(f.getTime() + Math.max(5, length) * 60000)
+        }
+        const changed = +f !== +from || +t !== +to || whole !== allDay
+        from = f; to = t; allDay = whole
+        calendarId = p.calendarId || (s && writable.some(c => c.id === s.calendarId) ? s.calendarId : baseCalendar)
+        place = p.location || (s ? s.location || "" : "")
+        alarms = s && (s.alarms || []).length ? s.alarms.slice() : defaultAlarms(whole)
+        freq = p.freq
+        if (changed)
+            changedRange(from, to, allDay)
     }
     function fields() {
         return {
-            eventId: 0, rid: "", calendarId: calendarId, title: titleField.text.trim() || plume.t.untitled,
+            eventId: 0, rid: "", calendarId: calendarId, title: parsed.title || plume.t.untitled, freq: freq,
             allDay: allDay, start: allDay ? D.iso(from) : D.isoLocal(from),
             end: allDay ? D.iso(to > from ? to : D.addDays(from, 1)) : D.isoLocal(to),
-            location: place, description: "", meet: "", attendees: [], alarms: alarms
+            location: place, description: meet ? "Orneos Meet : " + meet : "", meet: meet, attendees: guests.slice(), alarms: alarms
         }
     }
     function save() {
@@ -107,18 +197,18 @@ Popup {
         }
         const f = fields()
         saved = true
-        agenda.save(f)
+        saveRequested(f)
         close()
         created(f.title)
     }
     function more() {
         const f = fields()
-        f.title = titleField.text.trim()
+        f.title = parsed.title
         saved = true
         close()
         moreRequested(f)
     }
-    onCalendarChanged: titleTyped(titleField.text, calendar.color)
+    onCalendarChanged: titleTyped(parsed.title, calendar.color)
 
     parent: Overlay.overlay
     width: 360
@@ -146,6 +236,9 @@ Popup {
             Layout.topMargin: 14
             spacing: 10
 
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
             OTextField {
                 id: titleField
                 objectName: "quickTitle"
@@ -154,7 +247,12 @@ Popup {
                 placeholderText: plume.t.cal_quick_ph
                 font.pixelSize: 19; font.weight: Font.DemiBold
                 Accessible.name: plume.t.cal_quick_ph
-                onTextChanged: { quick.current = -1; quick.titleTyped(text, quick.calendar.color) }
+                onTextChanged: {
+                    quick.current = -1
+                    if (text.trim() === "")
+                        quick.picked = null
+                    quick.titleTyped(quick.parsed.title, quick.calendar.color)
+                }
                 onAccepted: quick.save()
                 Keys.onDownPressed: event => {
                     if (quick.suggestions.length) quick.current = Math.min(quick.suggestions.length - 1, quick.current + 1)
@@ -163,6 +261,30 @@ Popup {
                 Keys.onTabPressed: event => {
                     if (quick.suggestions.length) { quick.apply(quick.suggestions[Math.max(0, quick.current)]); event.accepted = true }
                     else event.accepted = false
+                }
+            }
+            // said rather than typed: « dentiste demain à dix-huit heures trente »
+            DictateButton {
+                onSaid: text => {
+                    titleField.text = (titleField.text.trim() + " " + text.trim().replace(/[.!]+$/, "")).trim()
+                    titleField.forceActiveFocus()
+                    titleField.cursorPosition = titleField.text.length
+                }
+                onProblem: text => { quick.problem = text; titleField.forceActiveFocus() }
+            }
+            }
+            // what the phrase said beyond the title, read as typed
+            RowLayout {
+                Layout.fillWidth: true
+                visible: quick.understood || quick.problem !== ""
+                spacing: 8
+                Icon { name: quick.problem ? "warning" : "check"; size: 14; color: quick.problem ? quick.c.danger : quick.c.action }
+                Text {
+                    Layout.fillWidth: true
+                    text: quick.problem || plume.t.cal_quick_understood.replace("%1", quick.parsed.rest)
+                    elide: Text.ElideRight
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Medium
+                    color: quick.problem ? quick.c.danger : quick.c.action
                 }
             }
 
@@ -231,8 +353,24 @@ Popup {
                         }
                         return day + " · " + D.hm(quick.from) + " – " + D.hm(quick.to)
                     }
+                    font.weight: quick.understood ? Font.DemiBold : Font.Normal
                     elide: Text.ElideRight
                     font.family: "Schibsted Grotesk"; font.pixelSize: 14
+                    color: quick.c.text
+                }
+            }
+            // repeated (« tous les lundis », « every day »)
+            RowLayout {
+                Layout.fillWidth: true
+                visible: quick.freq !== ""
+                spacing: 10
+                Icon { name: "repeat"; size: 17; color: quick.c.muted }
+                Text {
+                    Layout.fillWidth: true
+                    text: quick.freq === "DAILY" ? plume.t.cal_repeat_daily
+                          : plume.t.cal_repeat_weekly.replace("%1", quick.loc.dayName(quick.from.getDay(), Locale.LongFormat))
+                    elide: Text.ElideRight
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
                     color: quick.c.text
                 }
             }
@@ -249,6 +387,134 @@ Popup {
                     font.family: "Schibsted Grotesk"; font.pixelSize: 14
                     color: quick.c.text
                 }
+            }
+            // guests: a name or an address, Entrée adds it; each shows whether that slot is free for them
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Icon { name: "people"; size: 17; color: quick.c.muted; Layout.alignment: Qt.AlignTop; Layout.topMargin: 6 }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 5
+                    Repeater {
+                        model: quick.guests
+                        Rectangle {
+                            id: pill
+                            required property string modelData
+                            required property int index
+                            readonly property string state_: quick.busyOf(modelData)
+                            height: 26; radius: 13
+                            width: pillRow.implicitWidth + 14
+                            color: quick.c.hover
+                            Row {
+                                id: pillRow
+                                anchors.centerIn: parent
+                                spacing: 6
+                                Rectangle {
+                                    visible: pill.state_ !== ""
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 7; height: 7; radius: 3.5
+                                    color: pill.state_ === "busy" ? quick.c.saffron : quick.c.ok
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: quick.guestName(pill.modelData) + (pill.state_ === "busy" ? " · " + plume.t.cal_guest_busy : "")
+                                    textFormat: Text.PlainText
+                                    font.family: "Schibsted Grotesk"; font.pixelSize: 12
+                                    color: quick.c.text
+                                }
+                                OButton {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    kind: "quiet"; iconName: "close"; iconSize: 10; height_: 18; implicitWidth: 18
+                                    tip: plume.t.delete
+                                    onClicked: { const g = quick.guests.slice(); g.splice(pill.index, 1); quick.guests = g }
+                                }
+                            }
+                        }
+                    }
+                    OTextField {
+                        id: guestField
+                        objectName: "quickGuest"
+                        width: Math.max(140, parent.width - 4)
+                        plain: true
+                        placeholderText: plume.t.cal_quick_guests
+                        font.pixelSize: 14
+                        property var hits: text.length > 0 ? people.suggest(text).slice(0, 5) : []
+                        function add(email) {
+                            email = email.trim().toLowerCase()
+                            if (email.indexOf("@") > 0 && quick.guests.indexOf(email) === -1)
+                                quick.guests = quick.guests.concat([email])
+                            text = ""
+                        }
+                        onAccepted: {
+                            if (text.trim() === "")
+                                quick.save()
+                            else
+                                add(hits.length ? hits[0].email : text)
+                        }
+                        Keys.onPressed: event => {
+                            if (event.key === Qt.Key_Comma || event.key === Qt.Key_Semicolon) { add(text); event.accepted = true }
+                            else if (event.key === Qt.Key_Backspace && text === "" && quick.guests.length) {
+                                quick.guests = quick.guests.slice(0, -1); event.accepted = true
+                            }
+                        }
+                        Popup {
+                            y: guestField.height + 4
+                            width: Math.max(guestField.width, 240)
+                            visible: guestField.activeFocus && guestField.hits.length > 0
+                            padding: 4
+                            background: Rectangle { radius: 10; color: quick.c.overlay; border.width: 1; border.color: quick.c.overlayLine }
+                            contentItem: Column {
+                                Repeater {
+                                    model: guestField.hits
+                                    AbstractButton {
+                                        id: hit
+                                        required property var modelData
+                                        width: Math.max(guestField.width, 240) - 8; height: 38
+                                        hoverEnabled: true
+                                        onClicked: { guestField.add(modelData.email); guestField.forceActiveFocus() }
+                                        background: Rectangle { radius: 6; color: hit.hovered ? quick.c.hover : "transparent" }
+                                        contentItem: Column {
+                                            leftPadding: 8
+                                            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                            Text { text: hit.modelData.name || hit.modelData.email; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: quick.c.text }
+                                            Text { text: hit.modelData.email; visible: !!hit.modelData.name; font.family: "Schibsted Grotesk"; font.pixelSize: 11; color: quick.c.muted }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // a Meet for it: one click
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Icon { name: "video"; size: 17; color: quick.meet ? quick.c.action : quick.c.muted }
+                OButton {
+                    visible: !quick.meet
+                    kind: "quiet"; height_: 28
+                    objectName: "quickMeet"
+                    text: quick.creatingMeet ? "…" : plume.t.add_meet
+                    enabled: !quick.creatingMeet
+                    onClicked: { quick.creatingMeet = true; agenda.createMeet(quick.parsed.title || plume.t.untitled) }
+                }
+                Text {
+                    visible: !!quick.meet
+                    Layout.fillWidth: true
+                    text: plume.t.cal_quick_meet
+                    elide: Text.ElideRight
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.Medium
+                    color: quick.c.action
+                }
+                OButton {
+                    visible: !!quick.meet
+                    kind: "quiet"; iconName: "close"; iconSize: 12; height_: 24; implicitWidth: 24
+                    tip: plume.t.delete
+                    onClicked: quick.meet = ""
+                }
+                Item { Layout.fillWidth: !quick.meet }
             }
             // the calendar: one click to change it, the next event starts in the same one
             RowLayout {
@@ -285,7 +551,7 @@ Popup {
                                 required property var modelData
                                 text: modelData.name
                                 dot: Colors.display(modelData.color, theme.dark)
-                                onTriggered: { quick.calendarId = modelData.id; titleField.forceActiveFocus() }
+                                onTriggered: { quick.baseCalendar = modelData.id; quick.calendarId = modelData.id; titleField.forceActiveFocus() }
                             }
                         }
                     }

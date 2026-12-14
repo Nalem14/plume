@@ -21,6 +21,7 @@ Rectangle {
     signal menuRequested(var occ, date when, bool allDay, Item item, real x, real y)
     signal moveRequested(var occ, int days)
     signal copyRequested(var occ, int days)
+    signal renameRequested(var occ, Item item)
     property var selected: ({})
     property var slot: null
     property Item pickedCell: null          // the cell of the selected day: the quick creation opens beside it
@@ -142,6 +143,7 @@ Rectangle {
                                 cursorShape: Qt.PointingHandCursor
                                 Accessible.role: Accessible.Button
                                 Accessible.name: plume.t.new_all_day + ", " + month.loc.toString(cell.day, Locale.LongFormat)
+                                onPressed: month.forceActiveFocus()
                                 onClicked: mouse => {
                                     month.pickedCell = cell
                                     const to = D.addDays(cell.day, 1)
@@ -266,6 +268,7 @@ Rectangle {
                                 property bool copying: false
                                 property int grab: 0            // the day of the bar under the mouse when it was taken
                                 onPressed: mouse => {
+                                    month.forceActiveFocus()
                                     origin = mapToItem(body, mouse.x, mouse.y)
                                     grab = Math.floor(origin.x / month.cellW) - chip.modelData.from
                                     moved = false
@@ -290,6 +293,7 @@ Rectangle {
                                         (d.copy ? month.copyRequested : month.moveRequested)(d.occ, d.days)
                                 }
                                 onCanceled: month.drag = null
+                                onDoubleClicked: mouse => { if (mouse.button === Qt.LeftButton) month.renameRequested(chip.occ, chip) }
                                 onClicked: mouse => {
                                     if (moved)
                                         return

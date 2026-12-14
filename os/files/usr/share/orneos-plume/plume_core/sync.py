@@ -10,6 +10,7 @@ refuses (conflict, rights), the collection is read again and the window is told.
 """
 import json
 import os
+import threading
 import time
 import traceback
 import unicodedata
@@ -52,6 +53,12 @@ class Sync(QObject):
         self._read_at = 0.0              # monotonic: the end of the last full read
         self._addresses_at = 0.0
         self._queued = False             # a read waits in the worker: another one is not added
+        # writes of an object not yet answered: the next write of it takes the etag the previous one leaves
+        # (Alt+→ twice, Ctrl+Z then Ctrl+Z: with the etag of the cache, the second was refused as a conflict and lost)
+        self._writing = {}
+        self._writing_lock = threading.Lock()
+        self._written = {}               # the etag each write got back (a deletion right after one needs it)
+        self._replaced = {}              # etags our own writes replaced: a write still based on one takes the new
         plume.accountChanged.connect(self._account_changed)
         self._account = plume.account()
 
@@ -390,19 +397,69 @@ class Sync(QObject):
                 self._restore(client, collection_id, href, "events")
         self._submit(run)
 
+    def _hold(self, table, collection_id, href):
+        """One more write of this object on its way; True when another one already is."""
+        key = (table, collection_id, href)
+        with self._writing_lock:
+            busy = self._writing.get(key, 0) > 0
+            self._writing[key] = self._writing.get(key, 0) + 1
+        return busy
+
+    def _outdated(self, table, collection_id, href, etag):
+        with self._writing_lock:
+            return etag in self._replaced.get((table, collection_id, href), ())
+
+    def _etag_now(self, table, collection_id, href):
+        """The etag of this object as known now: the cache's, else the one the last write got back."""
+        rows = self._store.query(f"SELECT etag FROM {table} WHERE collection_id = ? AND href = ?", (collection_id, href))
+        if rows and rows[0]["etag"]:
+            return rows[0]["etag"]
+        with self._writing_lock:
+            return self._written.get((table, collection_id, href), "")
+
+    def _release(self, table, collection_id, href):
+        key = (table, collection_id, href)
+        with self._writing_lock:
+            left = self._writing.get(key, 1) - 1
+            if left > 0:
+                self._writing[key] = left
+            else:
+                self._writing.pop(key, None)
+
     def push(self, collection_id, href, data, content_type, etag, table):
         """PUT data (create when etag is empty), then keep the server's new etag. etag None: the one the
-        cache holds when the write leaves (a change right after a creation waits for its etag)."""
+        cache holds when the write leaves (a change right after a creation waits for its etag); so it is too
+        when an earlier write of the same object is still on its way (the etag known here is already old)."""
+        if self._hold(table, collection_id, href) and etag:
+            etag = None
+        elif etag and self._outdated(table, collection_id, href, etag):
+            etag = None                  # read just before our last write of it came back: its etag is the new one
+
         def run():
+            try:
+                write()
+            finally:
+                self._release(table, collection_id, href)
+
+        def write():
             client = self.client()
             nonlocal etag
             if etag is None:
-                rows = self._store.query(f"SELECT etag FROM {table} WHERE collection_id = ? AND href = ?", (collection_id, href))
-                etag = rows[0]["etag"] if rows else ""
+                etag = self._etag_now(table, collection_id, href)
             try:
                 new_etag = client.put(href, data, content_type, etag or None)
                 self._store.execute(f"UPDATE {table} SET etag = ? WHERE collection_id = ? AND href = ?",
                                     (new_etag, collection_id, href))
+                with self._writing_lock:
+                    key = (table, collection_id, href)
+                    self._written[key] = new_etag
+                    if etag:
+                        old = self._replaced.setdefault(key, set())
+                        old.add(etag)
+                        if len(old) > 50:
+                            old.pop()
+                    if len(self._written) > 500:
+                        self._written.pop(next(iter(self._written)))
             except DavError as error:
                 # a card changed elsewhere meanwhile: both changes kept (People.merge_conflict)
                 merge = getattr(self, "on_conflict", None) if table == "contacts" and error.status == 412 else None
@@ -413,8 +470,20 @@ class Sync(QObject):
         self._submit(run)
 
     def remove(self, collection_id, href, etag, table):
+        if self._hold(table, collection_id, href) or (etag and self._outdated(table, collection_id, href, etag)):
+            etag = None                  # read when the deletion leaves, after the write before it
+
         def run():
+            try:
+                drop()
+            finally:
+                self._release(table, collection_id, href)
+
+        def drop():
+            nonlocal etag
             client = self.client()
+            if etag is None:
+                etag = self._etag_now(table, collection_id, href)
             try:
                 client.delete(href, etag or None)
             except DavError as error:

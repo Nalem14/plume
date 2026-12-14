@@ -17,6 +17,8 @@ Rectangle {
     property string sideTab: "calendars"
     property alias editor: editor
     property alias quick: quick
+    property alias renamer: renamer
+    property alias weekDialog: weekDialog
     property alias timeGrid: timeGrid
     property alias invitationKind: invitations.kind
     color: c.bg
@@ -44,7 +46,7 @@ Rectangle {
         if (mode === "day")
             return D.capitalize(loc.toString(anchor, "dddd d MMMM yyyy"))
         if (mode === "week") {
-            const s = rangeStart, e = D.addDays(rangeStart, 6)
+            const s = rangeStart, e = D.addDays(rangeStart, shownDays - 1)
             const head = s.getMonth() === e.getMonth()
                 ? D.capitalize(loc.standaloneMonthName(s.getMonth())) + " " + s.getFullYear()
                 : D.capitalize(loc.monthName(s.getMonth(), Locale.ShortFormat)) + " – " + loc.monthName(e.getMonth(), Locale.ShortFormat) + " " + e.getFullYear()
@@ -111,9 +113,34 @@ Rectangle {
     property bool menuAllDay: false
     property Item menuItem: null
     onRangeStartChanged: { selection = []; slot = null }
+    // the selected events as they are now (moved, renamed): the same keys in the new items
+    onItemsChanged: if (selection.length) {
+        const now = selection.map(e => items.find(i => i.key === e.key)).filter(e => !!e)
+        if (now.length !== selection.length || now.some((e, i) => e !== selection[i]))
+            selection = now
+    }
 
     // a shortcut as this computer writes it: ⌘ on a Mac, Strg in German
     function k(text) { return Qt.platform.os === "osx" ? text.replace(/Ctrl\+/g, "⌘") : plume.lang === "de" ? text.replace(/Ctrl\+/g, "Strg+") : text }
+    // the keyboard back to the view (a closed popup leaves it in its text field, which would keep Ctrl+Z)
+    // (a moment later: a popup closing gives the keyboard back to what had it before it opened)
+    function regainKeys() { takeKeys(); keysBack.restart() }
+    Timer {
+        id: keysBack
+        interval: 160
+        onTriggered: {
+            if (renamer.visible) {
+                renameField.forceActiveFocus()
+                return
+            }
+            view.takeKeys()
+        }
+    }
+    function takeKeys() {
+        if (plume.module === "calendar" && !editor.visible && !renamer.visible && !quick.visible && !card.visible
+                && !weekDialog.visible && !namePrompt.visible && !scope.visible)
+            (mode === "month" ? monthView : timeGrid).forceActiveFocus()
+    }
     function justDismissed() { return Date.now() - dismissedAt < 600 }
     function pickSlot(from, to, allDay) {
         if (justDismissed())
@@ -142,9 +169,12 @@ Rectangle {
         slot = null
         selection = selectedKeys[occ.key] ? selection.filter(e => e.key !== occ.key) : selection.concat([occ])
     }
+    // the days the grid shows (the Week view may hide the weekend)
+    readonly property int shownDays: mode === "week" && plume.prefs.cal_workweek === true ? 5 : rangeDays
     function selectAll() {
         slot = null
-        selection = items.filter(e => !e.task)
+        const last = D.addDays(rangeStart, shownDays)
+        selection = items.filter(e => !e.task && new Date(e.start) < last)
     }
     function copyables() { return selection.filter(e => !e.task) }
     function dayDiff(a, b) { return Math.round((D.startOfDay(b) - D.startOfDay(a)) / 86400000) }
@@ -162,6 +192,56 @@ Rectangle {
         const ns = new Date(D.addDays(s, days).getTime() + minutes * 60000)
         return { start: D.isoLocal(ns), end: D.isoLocal(new Date(ns.getTime() + (end - s))) }
     }
+    // ---- undo and redo: each change made here, back as it was (Ctrl+Z), then again (Ctrl+Maj+Z) ----------
+    // An entry keeps the events as they were and as they became (agenda.snapshot: their whole text, by address),
+    // so undoing puts the old text back and deletes what the change made; redoing does the reverse. 50 steps.
+    property var history: []
+    property var redoable: []
+    function remember(label, undoFn, redoFn) {
+        history = history.slice(-49).concat([{ label: label, undo: undoFn, redo: redoFn }])
+        redoable = []
+    }
+    // run fn (which writes these events or makes new ones) and remember it
+    function track(label, ids, fn) {
+        const before = agenda.snapshot(ids)
+        agenda.takeCreated()
+        const result = fn()
+        const after = agenda.snapshot(ids.concat(agenda.takeCreated()))
+        remember(label, () => agenda.restore(before, after), () => agenda.restore(after, before))
+        return result
+    }
+    function undo() {
+        if (!history.length)
+            return
+        const h = history[history.length - 1]
+        history = history.slice(0, -1)
+        h.undo()
+        redoable = redoable.concat([h])
+        calToast.show(plume.t.cal_undone.replace("%1", h.label), plume.t.redo, () => view.redo(), 6)
+    }
+    function redo() {
+        if (!redoable.length)
+            return
+        const h = redoable[redoable.length - 1]
+        redoable = redoable.slice(0, -1)
+        h.redo()
+        history = history.concat([h])
+        calToast.show(plume.t.cal_redone.replace("%1", h.label), plume.t.undo, () => view.undo(), 6)
+    }
+    // deletions wait a few seconds before reaching the cloud: undone in time, nothing is written at all
+    function rememberRemoval(label, list) {
+        const ids = list.map(e => e.eventId)
+        const before = agenda.snapshot(ids)
+        const scopeOf = e => e.recurring && e.rid ? (e.scope || "this") : "all"
+        const run = () => list.map(e => {
+            const id = agenda.currentId(before, e.eventId)
+            return id ? agenda.removeLater(id, e.rid || "", scopeOf(e), e.start || "") : ""
+        })
+        let tokens = run()
+        remember(label, () => { for (const t of tokens) agenda.undoRemove(t); agenda.restore(before, "") },
+                        () => { tokens = run() })
+    }
+
     function copySelection() {
         const list = copyables()
         if (!list.length)
@@ -177,14 +257,17 @@ Rectangle {
     // the copies of these events, days and minutes later, made at once with « Annuler »
     function copyBy(list, days, minutes) {
         const wanted = list.map(e => Object.assign({ eventId: e.eventId, rid: e.rid || "" }, shifted(e, days, minutes)))
-        const made = agenda.copyEvents(wanted)
-        if (!made.length)
-            return
         const first = list[0]
-        calToast.show(made.length === 1 ? plume.t.cal_pasted.replace("%1", first.title || plume.t.untitled)
-                                                          .replace("%2", whenOf({ start: wanted[0].start, allDay: first.allDay }))
-                                        : plume.t.cal_pasted_n.replace("%1", made.length),
-                      plume.t.undo, () => { for (const id of made) agenda.remove(id, "", "all") }, 8)
+        const label = list.length === 1 ? plume.t.cal_pasted.replace("%1", first.title || plume.t.untitled)
+                                                            .replace("%2", whenOf({ start: wanted[0].start, allDay: first.allDay }))
+                                        : plume.t.cal_pasted_n.replace("%1", list.length)
+        const made = track(label, [], () => agenda.copyEvents(wanted))
+        if (!made.length) {
+            history = history.slice(0, -1)
+            return
+        }
+        selection = []
+        calToast.show(label, plume.t.undo, () => view.undo(), 8)
     }
     function paste() {
         if (!clip) {
@@ -221,9 +304,10 @@ Rectangle {
             selection = []
             return
         }
-        const tokens = list.map(e => agenda.removeLater(e.eventId, e.rid || "", e.recurring && e.rid ? "this" : "all", e.start))
+        const label = plume.t.cal_deleted_n.replace("%1", list.length)
+        rememberRemoval(label, list)
         selection = []
-        calToast.show(plume.t.cal_deleted_n.replace("%1", tokens.length), plume.t.undo, () => { for (const t of tokens) agenda.undoRemove(t) }, 6)
+        calToast.show(label, plume.t.undo, () => view.undo(), 6)
     }
     function eventMenu(occ, when, allDay, item, x, y) {
         if (justDismissed() && !occ)
@@ -243,32 +327,84 @@ Rectangle {
         m.y = Math.min(p.y, view.height - m.implicitHeight - 8)
         m.open()
     }
-    // a drag in the grid: shown there at once, the cloud follows; a recurring one first asks which occurrences
-    function moveEvent(occ, from, to) {
-        const allDay = !!occ.allDay
+    // a drag in the grid: shown there at once, the cloud follows; a recurring one first asks which occurrences.
+    // allDay: where it was dropped (the band or the hours), which may change it. One of several selected events:
+    // they all move by as much (their own occurrence each).
+    function moveEvent(occ, from, to, allDay) {
+        if (allDay === undefined)
+            allDay = !!occ.allDay
+        const group = selectedKeys[occ.key] ? selection.filter(e => e.movable && !e.task && e.key !== occ.key) : []
+        if (group.length && allDay === !!occ.allDay) {
+            const s = new Date(occ.start)
+            moveMany(selection.filter(e => e.movable && !e.task), dayDiff(s, from), allDay ? 0 : D.minutes(from) - D.minutes(s))
+            return
+        }
         const stamp = d => allDay ? D.iso(d) : D.isoLocal(d)
         const fields = { eventId: occ.eventId, calendarId: occ.calendarId, rid: occ.rid || "", allDay: allDay,
                          start: stamp(from), end: stamp(to) }
         const title = occ.title || plume.t.untitled
         const when = allDay || !D.sameDay(from, new Date(occ.start))
             ? D.capitalize(loc.toString(from, "ddd d MMM")) + (allDay ? "" : " " + D.hm(from)) : D.hm(from)
-        const back = Object.assign({}, fields, { start: stamp(new Date(occ.start)), end: stamp(new Date(occ.end)) })
+        const label = plume.t.moved_event.replace("%1", title).replace("%2", when)
         const go = which => {
             fields.scope = which
-            agenda.save(fields)
-            if (which === "all" || which === "future")
-                calToast.show(plume.t.moved_event.replace("%1", title).replace("%2", when))
-            else
-                calToast.show(plume.t.moved_event.replace("%1", title).replace("%2", when), plume.t.undo, () => {
-                    // the occurrence moved: it is now known by its own id, the same rid
-                    back.scope = which
-                    agenda.save(back)
-                }, 6)
+            track(label, [occ.eventId], () => agenda.save(fields))
+            calToast.show(label, plume.t.undo, () => view.undo(), 6)
         }
         if (occ.recurring && occ.rid)
             scope.ask(plume.t.scope_edit, title, go)
         else
             go("all")
+    }
+    // several events at once, days and minutes later (a recurring one: only its occurrence)
+    function moveMany(list, days, minutes) {
+        // the times as written now (a second Alt+→ may come before the views have the first one)
+        list = list.filter(e => e.movable && !e.task).map(e => {
+            if (e.rid)
+                return items.find(i => i.key === e.key) || e
+            const d = agenda.details(e.eventId, "")
+            return d.start ? Object.assign({}, e, { start: d.start, end: d.end, allDay: !!d.allDay }) : e
+        })
+        if (!list.length || (days === 0 && minutes === 0))
+            return
+        const one = list.length === 1
+            ? plume.t.moved_event.replace("%1", list[0].title || plume.t.untitled)
+                                 .replace("%2", whenOf(Object.assign({ allDay: !!list[0].allDay }, shifted(list[0], days, minutes))))
+            : plume.t.cal_moved_n.replace("%1", list.length)
+        track(one, list.map(e => e.eventId), () => {
+            for (const e of list)
+                agenda.save(Object.assign({ eventId: e.eventId, calendarId: e.calendarId, rid: e.rid || "", allDay: !!e.allDay,
+                                            scope: e.recurring && e.rid ? "this" : "all" }, shifted(e, days, minutes)))
+        })
+        calToast.show(one, plume.t.undo, () => view.undo(), 6)
+    }
+    // the title, typed over the event (a double click on it)
+    function rename(occ, title) {
+        title = title.trim()
+        if (!title || title === occ.title)
+            return
+        const label = plume.t.cal_renamed.replace("%1", title)
+        const go = which => {
+            track(label, [occ.eventId], () => agenda.save({ eventId: occ.eventId, calendarId: occ.calendarId, rid: occ.rid || "", scope: which, title: title }))
+            calToast.show(label, plume.t.undo, () => view.undo(), 6)
+        }
+        if (occ.recurring && occ.rid)
+            scope.ask(plume.t.scope_edit, occ.title || plume.t.untitled, go)
+        else
+            go("all")
+    }
+    function startRename(occ, item) {
+        if (!occ || !occ.movable || occ.task)
+            return
+        card.close()
+        select(occ)
+        renamer.show(occ, item)
+    }
+    function lassoed(list) {
+        slot = null
+        selection = list.filter(e => !e.task)
+        if (selection.length > 1)
+            calToast.show(plume.t.cal_selected_n.replace("%1", selection.length))
     }
     function openCard(occ, item) {
         if (occ.task)
@@ -282,8 +418,9 @@ Rectangle {
     function deleteEvent(info) {
         const title = info.title || plume.t.untitled
         const go = scope => {
-            const token = agenda.removeLater(info.eventId, info.rid || "", scope, info.start || "")
-            calToast.show(plume.t["deleted_" + scope].replace("%1", title), plume.t.undo, () => agenda.undoRemove(token), 6)
+            const label = plume.t["deleted_" + scope].replace("%1", title)
+            rememberRemoval(label, [{ eventId: info.eventId, rid: info.rid || "", recurring: !!info.recurring, scope: scope, start: info.start || "" }])
+            calToast.show(label, plume.t.undo, () => view.undo(), 6)
         }
         if (info.recurring && info.rid)
             scope.ask(plume.t.scope_delete, title, go)
@@ -293,8 +430,10 @@ Rectangle {
 
     // the letters of the views: not while a card or the editor has the keyboard
     readonly property bool keys: plume.module === "calendar" && !card.opened && !editor.opened && !scope.opened && !quick.opened
+                                 && !renamer.opened && !weekDialog.opened && !namePrompt.opened
     // copy, paste, duplicate: also with the card of the selected event open
     readonly property bool clipKeys: plume.module === "calendar" && !editor.opened && !scope.opened && !quick.opened
+                                     && !renamer.opened && !weekDialog.opened && !namePrompt.opened
     Shortcut { enabled: view.clipKeys; sequences: [StandardKey.Copy]; onActivated: view.copySelection() }
     Shortcut { enabled: view.clipKeys; sequences: [StandardKey.Paste]; onActivated: { card.close(); view.paste() } }
     Shortcut { enabled: view.clipKeys; sequence: "Ctrl+D"; onActivated: { card.close(); view.duplicate(1) } }
@@ -307,10 +446,21 @@ Rectangle {
         onActivated: view.quickAt(view.slot.from, view.slot.to, view.slot.allDay, view.slotAnchor())
     }
     Shortcut {
-        enabled: plume.module === "calendar" && !editor.opened && calToast.shown && !!calToast.action
+        enabled: view.clipKeys && !renamer.opened && view.history.length > 0
         sequences: [StandardKey.Undo]
-        onActivated: { const fn = calToast.action; calToast.hide(); fn() }
+        onActivated: { card.close(); view.undo() }
     }
+    Shortcut {
+        enabled: view.clipKeys && !renamer.opened && view.redoable.length > 0
+        sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]
+        onActivated: { card.close(); view.redo() }
+    }
+    // Alt + arrows: the selected events a quarter of an hour (a week in the month) or a day further
+    Shortcut { enabled: view.keys && view.selection.length > 0; sequence: "Alt+Up"; onActivated: view.moveMany(view.selection, view.mode === "month" ? -7 : 0, view.mode === "month" ? 0 : -15) }
+    Shortcut { enabled: view.keys && view.selection.length > 0; sequence: "Alt+Down"; onActivated: view.moveMany(view.selection, view.mode === "month" ? 7 : 0, view.mode === "month" ? 0 : 15) }
+    Shortcut { enabled: view.keys && view.selection.length > 0; sequence: "Alt+Left"; onActivated: view.moveMany(view.selection, -1, 0) }
+    Shortcut { enabled: view.keys && view.selection.length > 0; sequence: "Alt+Right"; onActivated: view.moveMany(view.selection, 1, 0) }
+    Shortcut { enabled: view.keys && view.selection.length === 1; sequence: "F2"; onActivated: view.startRename(view.selection[0], null) }
     Shortcut { enabled: view.keys; sequence: "Ctrl+N"; onActivated: view.newEvent(null, false) }
     Shortcut { enabled: view.keys; sequence: "T"; onActivated: view.anchor = new Date() }
     Shortcut { enabled: view.keys; sequences: ["J", "Right"]; onActivated: view.step(1) }
@@ -693,6 +843,21 @@ Rectangle {
                     Keys.onEscapePressed: { text = ""; view.query = ""; focus = false }
                     Timer { id: searchTimer; interval: 220; onTriggered: view.query = searchField.text }
                 }
+                OButton {
+                    id: weeksButton
+                    kind: "quiet"
+                    visible: view.mode === "week" && agenda.defaultCalendar > 0
+                    iconName: "repeat"
+                    text: plume.t.cal_weeks
+                    tip: plume.t.cal_weeks_tip
+                    onClicked: {
+                        agenda.loadWeeks()
+                        const p = weeksButton.mapToItem(view, 0, weeksButton.height + 4)
+                        weeksMenu.x = Math.min(p.x, view.width - weeksMenu.implicitWidth - 8)
+                        weeksMenu.y = p.y
+                        weeksMenu.open()
+                    }
+                }
                 OButton { kind: "quiet"; text: plume.t.today; onClicked: { searchField.clear(); view.anchor = new Date() } }
                 OButton { kind: "quiet"; iconName: "chevronLeft"; Accessible.name: plume.t.previous; implicitWidth: 34; onClicked: view.step(-1) }
                 OButton { kind: "quiet"; iconName: "chevronRight"; Accessible.name: plume.t.next; implicitWidth: 34; onClicked: view.step(1) }
@@ -750,7 +915,7 @@ Rectangle {
                 TimeGrid {
                     id: timeGrid
                     start: view.rangeStart
-                    days: view.mode === "day" ? 1 : 7
+                    days: view.mode === "day" ? 1 : plume.prefs.cal_workweek === true ? 5 : 7
                     items: view.mode === "day" || view.mode === "week" ? view.items : []
                     selected: view.selectedKeys
                     slot: view.slot
@@ -759,8 +924,11 @@ Rectangle {
                     onSlotSelected: (from, to, allDay) => view.pickSlot(from, to, allDay)
                     onSlotActivated: (from, to, allDay, item) => view.quickAt(from, to, allDay, item)
                     onMenuRequested: (occ, when, allDay, item, x, y) => view.eventMenu(occ, when, allDay, item, x, y)
-                    onCopyRequested: (occ, from, to) => view.copyBy([occ], view.dayDiff(new Date(occ.start), from), D.minutes(from) - D.minutes(new Date(occ.start)))
-                    onMoveRequested: (occ, from, to) => view.moveEvent(occ, from, to)
+                    onCopyRequested: (occ, from, to) => view.copyBy(view.selectedKeys[occ.key] && view.selection.length > 1 ? view.copyables() : [occ],
+                                                                    view.dayDiff(new Date(occ.start), from), D.minutes(from) - D.minutes(new Date(occ.start)))
+                    onMoveRequested: (occ, from, to, allDay) => view.moveEvent(occ, from, to, allDay)
+                    onRenameRequested: (occ, item) => view.startRename(occ, item)
+                    onLassoSelected: list => view.lassoed(list)
                     onExternalDropped: (links, from, to) => {
                         const it = links[0] || {}
                         if (it.kind === "task") {
@@ -785,8 +953,9 @@ Rectangle {
                     onSlotSelected: (from, to, allDay) => view.pickSlot(from, to, allDay)
                     onSlotActivated: (from, to, allDay, item) => view.quickAt(from, to, allDay, item)
                     onMenuRequested: (occ, when, allDay, item, x, y) => view.eventMenu(occ, when, allDay, item, x, y)
-                    onCopyRequested: (occ, days) => view.copyBy([occ], days, 0)
+                    onCopyRequested: (occ, days) => view.copyBy(view.selectedKeys[occ.key] && view.selection.length > 1 ? view.copyables() : [occ], days, 0)
                     onMoveRequested: (occ, days) => view.moveEvent(occ, D.addDays(new Date(occ.start), days), D.addDays(new Date(occ.end), days))
+                    onRenameRequested: (occ, item) => view.startRename(occ, item)
                 }
                 AgendaList {
                     start: view.rangeStart
@@ -837,26 +1006,32 @@ Rectangle {
     EventCard {
         id: card
         onAboutToHide: view.dismissedAt = Date.now()
+        onClosed: view.regainKeys()
         onEditRequested: info => view.editEvent(info)
         onDeleteRequested: info => view.deleteEvent(info)
         onDuplicateRequested: info => editor.openDuplicate(info)
     }
     EventEditor {
         id: editor
+        // an edit or a new event from the editor: undone by Ctrl+Z as well
         onSaveRequested: (fields, askScope) => {
+            const go = () => view.track(fields.title || plume.t.untitled, fields.eventId ? [fields.eventId] : [], () => agenda.save(fields))
             if (!askScope) {
-                agenda.save(fields)
+                go()
                 return
             }
-            scope.ask(plume.t.scope_edit, fields.title, which => { fields.scope = which; agenda.save(fields) })
+            scope.ask(plume.t.scope_edit, fields.title, which => { fields.scope = which; go() })
         }
+        onClosed: view.regainKeys()
     }
     QuickEvent {
         id: quick
         onAboutToHide: { view.dismissedAt = Date.now(); if (view.slot) view.slot = Object.assign({}, view.slot, { title: "", color: "" }) }
         onChangedRange: (from, to, allDay) => { if (view.slot) view.slot = Object.assign({}, view.slot, { from: from, to: to, allDay: allDay }) }
         onTitleTyped: (title, color) => { if (view.slot && quick.visible) view.slot = Object.assign({}, view.slot, { title: title, color: color }) }
+        onSaveRequested: f => view.track(f.title, [], () => agenda.save(f))
         onCreated: view.slot = null
+        onClosed: view.regainKeys()
         onMoreRequested: fields => { view.slot = null; editor.openQuick(fields) }
     }
     // the menu of an event (right click): what can be done with it, with its keys
@@ -921,6 +1096,91 @@ Rectangle {
         OMenuItem {
             text: plume.t.cal_select_all; iconName: "check"; hint: view.k("Ctrl+A")
             onTriggered: view.selectAll()
+        }
+    }
+    // the title typed over the event (double click, F2): Entrée keeps it, Échap leaves it
+    Popup {
+        id: renamer
+        property var occ: null
+        parent: Overlay.overlay
+        padding: 3
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        function show(o, item) {
+            occ = o
+            renameField.text = o.title || ""
+            const over = Overlay.overlay
+            width = Math.max(240, item ? item.width + 6 : 300)
+            const p = item ? item.mapToItem(over, -3, -3) : Qt.point((over.width - width) / 2, over.height / 3)
+            x = Math.max(8, Math.min(p.x, over.width - width - 8))
+            y = Math.max(8, Math.min(p.y, over.height - 60))
+            open()
+            renameField.forceActiveFocus()
+            renameField.selectAll()
+            keysBack.restart()          // the card closing at the same time would take the keyboard back
+        }
+        onAboutToHide: view.dismissedAt = Date.now()
+        onClosed: view.regainKeys()
+        background: Rectangle { radius: 9; color: view.c.overlay; border.width: 1.5; border.color: view.c.action }
+        contentItem: OTextField {
+            id: renameField
+            plain: true
+            leftPadding: 10; rightPadding: 10
+            implicitHeight: 38
+            font.pixelSize: 14; font.weight: Font.DemiBold
+            objectName: "renameField"
+            Accessible.name: plume.t.title
+            onAccepted: { const o = renamer.occ; renamer.close(); view.rename(o, text) }
+        }
+    }
+    // the typical weeks (« Semaine type »): kept with the account, applied to the week shown after a preview
+    OMenu {
+        id: weeksMenu
+        heading: plume.t.cal_weeks
+        subheading: agenda.weeks.length ? "" : plume.t.cal_weeks_none
+        Repeater {
+            model: agenda.weeks
+            OMenuItem {
+                required property var modelData
+                text: modelData.name
+                hint: String(modelData.count)
+                iconName: "calendar"
+                onTriggered: weekDialog.preview(modelData)
+            }
+        }
+        OMenuItem {
+            text: plume.t.cal_week_save; iconName: "plus"
+            onTriggered: {
+                if (!agenda.occurrences(D.iso(view.rangeStart), 7).some(o => o.movable && !o.task)) {
+                    calToast.show(plume.t.cal_week_empty)
+                    return
+                }
+                namePrompt.ask(plume.t.cal_week_save, plume.t.cal_week_save_hint, plume.t.cal_week_default,
+                               agenda.weeks.length ? "" : plume.t.cal_week_default, plume.t.save, name => {
+                    const n = agenda.saveWeek(name, D.iso(view.rangeStart))
+                    calToast.show(plume.t.cal_week_saved.replace("%1", name).replace("%2", n))
+                })
+            }
+        }
+    }
+    PromptDialog { id: namePrompt; tint: view.c.famOrganize }
+    WeekDialog {
+        id: weekDialog
+        onClosed: view.regainKeys()
+        weekStart: view.rangeStart
+        onApplied: (week, skip) => {
+            const made = view.track(plume.t.cal_week_applied.replace("%1", week.name), [],
+                                    () => agenda.applyWeek(week.id, D.iso(view.rangeStart), skip))
+            if (!made.length) {
+                view.history = view.history.slice(0, -1)
+                return
+            }
+            calToast.show(plume.t.cal_week_applied_n.replace("%1", week.name).replace("%2", made.length), plume.t.undo, () => view.undo(), 10)
+        }
+        onRenamed: (week, name) => agenda.renameWeek(week.id, name)
+        onDeleted: week => {
+            agenda.deleteWeek(week.id)
+            calToast.show(plume.t.cal_week_deleted.replace("%1", week.name))
         }
     }
     ChoiceDialog { id: choice }

@@ -27,18 +27,25 @@ class Agenda(QObject):
     busyChanged = Signal()
     meetCreated = Signal(str)
     replyMail = Signal("QVariantMap")       # an answer to an invitation that Plume mails itself (Mail sends it)
-    freeBusyReady = Signal("QVariantMap")
-    lastCalendarChanged = Signal()   # {key, people: [{email, known, busy: [[from, to] minutes of the day]}]}
+    freeBusyReady = Signal("QVariantMap")   # {key, people: [{email, known, busy: [[from, to] minutes of the day]}]}
+    lastCalendarChanged = Signal()
+    weeksChanged = Signal()
+    _weeksRead = Signal(object)             # the typical weeks kept with the account (None: no answer)
 
     def __init__(self, store, sync, plume):
         super().__init__()
         self._store, self._sync, self._plume = store, sync, plume
         self._revision = 0
         self._hidden = {}               # deletions waiting for their « Annuler »: token → (event, rid, scope, from ts)
+        self._snapshots = {}            # undo / redo: token → {(calendar, href): ics} (this session only)
+        self._snapshot_ids = {}         # token → {event id then: (calendar, href)}
+        self._created = []              # ids made by the last save or copies (takeCreated)
+        self._weeks = store.get("cal_weeks", None) or []        # the typical weeks (« Semaine type »), see weeks
         app = QCoreApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self._flush_removals)
         sync.calendarsChanged.connect(self._bump)
+        self._weeksRead.connect(self._weeks_from_cloud)
         sync.busyChanged.connect(self.busyChanged)
 
     def _bump(self):
@@ -445,10 +452,13 @@ class Agenda(QObject):
         if isinstance(fields.get("repeat"), dict):
             fields["repeat"] = dict(fields["repeat"])
             fields["repeat"]["byday"] = [str(d) for d in fields["repeat"].get("byday") or []]
+        self._created = []
         if not event_id:
             uid, ics = ical.new_event(fields, self._me())
             self.rememberCalendar(target["id"])
-            return self._sync.save_event(target["id"], target["href"] + uid + ".ics", ics, "")
+            done = self._sync.save_event(target["id"], target["href"] + uid + ".ics", ics, "")
+            self._made(uid)
+            return done
         row = self._event(event_id)
         if row is None:
             return False
@@ -457,7 +467,9 @@ class Agenda(QObject):
             if split is not None:
                 old, uid, ics = split
                 self._sync.save_event(row["collection_id"], row["href"], old, row["etag"])
-                return self._sync.save_event(target["id"], target["href"] + uid + ".ics", ics, "")
+                done = self._sync.save_event(target["id"], target["href"] + uid + ".ics", ics, "")
+                self._made(uid)
+                return done
             scope = "all"                   # the first occurrence: the whole series
         ics = ical.update_event(row["ics"], fields, rid, scope, self._me())
         if row["collection_id"] != target["id"]:
@@ -517,6 +529,7 @@ class Agenda(QObject):
             row = self._by_uid(uid)
             if row is not None:
                 made.append(int(row["id"]))
+        self._created = list(made)
         return made
 
     @Slot(str, result="QVariantList")
@@ -552,6 +565,182 @@ class Agenda(QObject):
                 break
         found.sort(key=lambda f: not f["starts"])
         return found[:5]
+
+    # ---- typical weeks (« Semaine type »): kept with the account (app orneos), a copy here --------------------
+    # A week is a name and its events by day of the week (0 = Monday) and time, each with its length, place,
+    # notes, reminders and calendar (its DAV address: the same on every device). Applying one makes its events in
+    # the week shown, at once, with « Annuler ».
+    WEEKS_PATH = "/ocs/v2.php/apps/orneos/api/v1/calendar/weeks?format=json"
+
+    @Property("QVariantList", notify=weeksChanged)
+    def weeks(self):
+        return [{"id": w.get("id", ""), "name": w.get("name", ""), "count": len(w.get("events") or [])} for w in self._weeks]
+
+    def _set_weeks(self, weeks, push=True):
+        self._weeks = weeks
+        self._store.set("cal_weeks", weeks)
+        self.weeksChanged.emit()
+        account = self._plume.account()
+        if push and account is not None:
+            def run():
+                server, user, password = account
+                cloud.ocs(server, user, password, self.WEEKS_PATH, method="PUT", body={"weeks": weeks})
+            threading.Thread(target=run, daemon=True, name="plume-weeks").start()
+
+    @Slot()
+    def loadWeeks(self):
+        """The weeks kept with the account (another device may have made one): read in the background."""
+        account = self._plume.account()
+        if account is None:
+            return
+
+        def run():
+            server, user, password = account
+            status, body = cloud.ocs(server, user, password, self.WEEKS_PATH)
+            try:
+                weeks = body["ocs"]["data"]["weeks"] if status == 200 else None
+            except (KeyError, TypeError):
+                weeks = None
+            self._weeksRead.emit(weeks)
+        threading.Thread(target=run, daemon=True, name="plume-weeks").start()
+
+    def _weeks_from_cloud(self, weeks):
+        if not isinstance(weeks, list):
+            return                      # no answer (offline, older cloud): the copy here stays
+        if not weeks and self._weeks:
+            self._set_weeks(self._weeks)          # made here before the cloud kept them: sent up
+        elif weeks != self._weeks:
+            self._set_weeks(weeks, push=False)
+
+    def _week_events(self, start_iso):
+        """My events of the week that starts on start_iso (Monday), as a typical week keeps them."""
+        tz = ical.local_zone()
+        monday = datetime.fromisoformat(start_iso[:10]).replace(tzinfo=tz)
+        out = []
+        for occ in self.occurrences(start_iso[:10], 7):
+            if occ.get("readonly") or not occ.get("movable"):
+                continue
+            row = self._event(occ["eventId"])
+            col = self._collection(occ["calendarId"])
+            if row is None or col is None:
+                continue
+            info = ical.details(row["ics"], occ.get("rid", ""), self._sync.addresses)
+            start, end = datetime.fromisoformat(occ["start"]), datetime.fromisoformat(occ["end"])
+            if start.tzinfo is None:
+                start, end = start.replace(tzinfo=tz), end.replace(tzinfo=tz)
+            day = (start.date() - monday.date()).days
+            if not 0 <= day <= 6:
+                continue
+            meet = info.get("meet") or ""
+            description = info.get("description", "")
+            if meet:
+                description = "\n".join(l for l in description.split("\n") if meet not in l).strip()
+            all_day = bool(occ.get("allDay"))
+            out.append({"day": day, "time": "00:00" if all_day else start.strftime("%H:%M"),
+                        "minutes": 0 if all_day else max(0, int((end - start).total_seconds() // 60)),
+                        "allDay": all_day, "days": max(1, (end.date() - start.date()).days) if all_day else 1,
+                        "title": occ.get("title") or "", "calendar": col["href"],
+                        "location": (info.get("location") or "").replace(meet, "").strip() if meet else info.get("location", ""),
+                        "description": description, "alarms": [int(a) for a in info.get("alarms") or []]})
+        out.sort(key=lambda e: (e["day"], not e["allDay"], e["time"]))
+        return out
+
+    @Slot(str, str, result=int)
+    def saveWeek(self, name, start_iso):
+        """The week shown, kept as a typical week (a name used already: replaced). Returns how many events."""
+        events = self._week_events(start_iso)
+        if not events:
+            return 0
+        name = name.strip()[:80] or self._plume.t["cal_week_default"]
+        weeks = [w for w in self._weeks if w.get("name", "").strip().lower() != name.lower()]
+        old = next((w for w in self._weeks if w.get("name", "").strip().lower() == name.lower()), None)
+        weeks.append({"id": old["id"] if old else uuid.uuid4().hex[:12], "name": name, "events": events})
+        self._set_weeks(weeks)
+        return len(events)
+
+    @Slot(str, str)
+    def renameWeek(self, week_id, name):
+        name = name.strip()[:80]
+        if name:
+            self._set_weeks([dict(w, name=name) if w.get("id") == week_id else w for w in self._weeks])
+
+    @Slot(str)
+    def deleteWeek(self, week_id):
+        self._set_weeks([w for w in self._weeks if w.get("id") != week_id])
+
+    def _week_fields(self, week_id, start_iso):
+        week = next((w for w in self._weeks if w.get("id") == week_id), None)
+        if week is None:
+            return []
+        monday = datetime.fromisoformat(start_iso[:10])
+        writable = {c["href"]: c for c in self._store.query("SELECT * FROM collections WHERE kind = 'calendar' AND readonly = 0")}
+        fallback = self.lastCalendar or self.defaultCalendar
+        out = []
+        for e in week.get("events") or []:
+            day = monday + timedelta(days=int(e.get("day", 0)))
+            col = writable.get(e.get("calendar", ""))
+            calendar_id = col["id"] if col is not None else fallback
+            if e.get("allDay"):
+                start, end = day.strftime("%Y-%m-%d"), (day + timedelta(days=int(e.get("days") or 1))).strftime("%Y-%m-%d")
+            else:
+                hour, minute = (int(x) for x in str(e.get("time", "09:00")).split(":"))
+                begin = day.replace(hour=hour, minute=minute)
+                start = begin.strftime("%Y-%m-%dT%H:%M")
+                end = (begin + timedelta(minutes=int(e.get("minutes") or 60))).strftime("%Y-%m-%dT%H:%M")
+            out.append({"title": e.get("title") or self._plume.t["untitled"], "allDay": bool(e.get("allDay")),
+                        "start": start, "end": end, "location": e.get("location", ""),
+                        "description": e.get("description", ""), "alarms": [str(a) for a in e.get("alarms") or []],
+                        "calendarId": calendar_id})
+        return out
+
+    @Slot(str, str, result="QVariantList")
+    def weekPlan(self, week_id, start_iso):
+        """What applying the week would make (the preview): each event with its calendar's colour and whether it
+        overlaps one already there (the same title at the same time counts as already there)."""
+        existing = self.occurrences(start_iso[:10], 7)
+        whole = {(o.get("title"), o["start"][:10]) for o in existing if o.get("allDay")}
+        existing = [o for o in existing if not o.get("allDay")]
+        colors = {c["id"]: c["color"] for c in self._calendars()}
+        names = {c["id"]: c["name"] for c in self._calendars()}
+        plan = []
+        for f in self._week_fields(week_id, start_iso):
+            same = clash = False
+            if f["allDay"]:
+                same = (f["title"], f["start"][:10]) in whole
+            else:
+                s0, e0 = f["start"], f["end"]
+                for o in existing:
+                    o_s, o_e = o["start"][:16], o["end"][:16]
+                    if o_s < e0 and o_e > s0:
+                        if o.get("title") == f["title"] and o_s == s0:
+                            same = True
+                        else:
+                            clash = True
+            plan.append(dict(f, color=colors.get(f["calendarId"], FALLBACK_COLORS[0]), calendarName=names.get(f["calendarId"], ""),
+                             already=same, clash=clash and not same))
+        return plan
+
+    @Slot(str, str, bool, result="QVariantList")
+    def applyWeek(self, week_id, start_iso, skip_already):
+        """Make the events of the week in the week of start_iso, at once; those already there are skipped when
+        asked. Returns the new ids (takeCreated too)."""
+        made = []
+        me = self._me()
+        plan = self.weekPlan(week_id, start_iso)
+        for f in plan:
+            if skip_already and f.get("already"):
+                continue
+            target = self._writable(f["calendarId"]) or self._writable(self.defaultCalendar)
+            if target is None:
+                continue
+            fields = {k: f[k] for k in ("title", "allDay", "start", "end", "location", "description", "alarms")}
+            uid, ics = ical.new_event(fields, me)
+            if self._sync.save_event(target["id"], target["href"] + uid + ".ics", ics, ""):
+                row = self._by_uid(uid)
+                if row is not None:
+                    made.append(int(row["id"]))
+        self._created = list(made)
+        return made
 
     def _move(self, row, target):
         href = target["href"] + row["href"].rstrip("/").rsplit("/", 1)[-1]
@@ -590,10 +779,71 @@ class Agenda(QObject):
         QTimer.singleShot(UNDO_MS, lambda: self._commit_removal(token))
         return token
 
-    @Slot(str)
+    @Slot(str, result=bool)
     def undoRemove(self, token):
         if self._hidden.pop(token, None) is not None:
             self._bump()
+            return True
+        return False
+
+    # ---- undo and redo: the events as they were, put back (Ctrl+Z, Ctrl+Maj+Z) ------------------------------
+    @Slot("QVariantList", result=str)
+    def snapshot(self, event_ids):
+        """These events as they are now (their calendar, address and whole text): what restore() puts back."""
+        token = uuid.uuid4().hex
+        rows = {}
+        for event_id in event_ids:
+            row = self._event(int(event_id))
+            if row is not None:
+                rows[(row["collection_id"], row["href"])] = row["ics"]
+        self._snapshots[token] = rows
+        self._snapshot_ids[token] = {int(i): (r["collection_id"], r["href"]) for i in event_ids
+                                     if (r := self._event(int(i))) is not None}
+        if len(self._snapshots) > 400:
+            for old in list(self._snapshots)[:100]:
+                self._snapshots.pop(old, None)
+                self._snapshot_ids.pop(old, None)
+        return token
+
+    @Slot(str, str)
+    def restore(self, token, other=""):
+        """Put the events of `token` back as they were; those only in `other` (made since) are deleted. Undo is
+        restore(before, after), redo restore(after, before). Each write goes to the cloud as any other."""
+        wanted = self._snapshots.get(token, {})
+        for (collection_id, href), ics in wanted.items():
+            if self._collection(collection_id) is None:
+                continue
+            rows = self._store.query("SELECT ics, etag FROM events WHERE collection_id = ? AND href = ?", (collection_id, href))
+            if rows and rows[0]["ics"] == ics:
+                continue
+            self._sync.save_event(collection_id, href, ics, None if rows else "")
+        for (collection_id, href) in self._snapshots.get(other, {}):
+            if (collection_id, href) in wanted:
+                continue
+            rows = self._store.query("SELECT etag FROM events WHERE collection_id = ? AND href = ?", (collection_id, href))
+            if rows:
+                self._sync.delete("events", collection_id, href, rows[0]["etag"])
+
+    @Slot(str, int, result=int)
+    def currentId(self, token, event_id):
+        """The id now of an event of the snapshot (put back, it may be a new row): 0 when it is gone."""
+        key = self._snapshot_ids.get(token, {}).get(int(event_id))
+        if key is None:
+            return 0
+        rows = self._store.query("SELECT id FROM events WHERE collection_id = ? AND href = ?", key)
+        return int(rows[0]["id"]) if rows else 0
+
+    @Slot(result="QVariantList")
+    def takeCreated(self):
+        made, self._created = self._created, []
+        return made
+
+    def _made(self, uid):
+        row = self._by_uid(uid)
+        if row is not None:
+            self._created.append(int(row["id"]))
+            return int(row["id"])
+        return 0
 
     def _commit_removal(self, token):
         entry = self._hidden.pop(token, None)
