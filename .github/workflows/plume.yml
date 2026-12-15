@@ -145,6 +145,10 @@ jobs:
           # Touch ID for the lock of Passwords (passwords_core/lock.py): beside Plume, so macOS names Plume in its dialog
           swiftc -O -target ${{ matrix.arch }}-apple-macos12 plume/macos/touchid.swift -o "$APP/Contents/MacOS/plume-touchid"
           codesign --force --sign - "$APP/Contents/MacOS/plume-touchid"
+          # the microphone and the camera asked to macOS before a call (meet_core/micaccess.py): beside Plume, so macOS
+          # names Plume in its dialog; refused or not asked, the page of the call would get digital silence
+          swiftc -O -target ${{ matrix.arch }}-apple-macos12 plume/macos/media.swift -o "$APP/Contents/MacOS/plume-media"
+          codesign --force --sign - "$APP/Contents/MacOS/plume-media"
           codesign --force --sign - "$APP"
           codesign --verify --deep --strict "$APP"
           mkdir -p build/dmg dist

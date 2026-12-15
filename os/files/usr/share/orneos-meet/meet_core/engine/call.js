@@ -337,9 +337,11 @@ class Call {
             this.devices()
             return
         }
+        // no id: the system's own (the microphone opened again once the system allows it: reopenMic)
+        const which = deviceId ? { deviceId: { exact: deviceId } } : {}
         const constraints = kind === 'audio'
-            ? { audio: { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }
-            : { video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } } }
+            ? { audio: Object.assign({ echoCancellation: true, noiseSuppression: true, autoGainControl: true }, which) }
+            : { video: Object.assign({ width: { ideal: 1280 }, height: { ideal: 720 } }, which) }
         let stream
         try {
             stream = await navigator.mediaDevices.getUserMedia(constraints)
@@ -348,6 +350,7 @@ class Call {
             return
         }
         const track = stream.getTracks()[0]
+        if (!this.local) this.local = new MediaStream()      // nothing could be opened before (refused by the system)
         const old = kind === 'audio' ? this.local.getAudioTracks()[0] : this.local.getVideoTracks()[0]
         const blurred = kind === 'video' && Blur.active
         const raw = blurred ? Blur.stop(this, true) : old
@@ -387,17 +390,33 @@ class Call {
         const analyser = context.createAnalyser()
         analyser.fftSize = 512
         context.createMediaStreamSource(new MediaStream(this.local.getAudioTracks())).connect(analyser)
-        const data = new Uint8Array(analyser.fftSize)
-        let loud = 0, quiet = 0
+        const data = new Float32Array(analyser.fftSize)
+        let loud = 0, quiet = 0, zero = 0, heard = false
+        this.micSilent = false
         this.levelTimer = setInterval(() => {
-            analyser.getByteTimeDomainData(data)
-            let sum = 0
+            analyser.getFloatTimeDomainData(data)
+            let sum = 0, peak = 0
             for (let i = 0; i < data.length; i++) {
-                const v = (data[i] - 128) / 128
-                sum += v * v
+                sum += data[i] * data[i]
+                const a = Math.abs(data[i])
+                if (a > peak) peak = a
             }
             const level = Math.sqrt(sum / data.length)
             this.level = level
+            // digital silence: not a sample above zero for 4 s while the microphone is on (a real microphone, even in a
+            // quiet room, always gives a little noise). Said once it starts, and when it stops.
+            const track = this.local && this.local.getAudioTracks()[0]
+            if (track && track.enabled && track.readyState === 'live') {
+                if (peak === 0) zero++
+                else { zero = 0; heard = true }
+                // never a sample since it was opened: a system that blocks it (a microphone that worked, then went
+                // quiet, is noise suppression in a silent room: nothing said)
+                const silent = zero >= 40 && !heard
+                if (silent !== this.micSilent) {
+                    this.micSilent = silent
+                    this.emit({ type: 'micSilent', silent, label: (track.label || '').slice(0, 80), heard })
+                }
+            } else zero = 0
             // before the call, the meter of « Prêt à rejoindre ? »
             if (!this.signaling && (this.tick = (this.tick || 0) + 1) % 2 === 0) this.emit({ type: 'level', level: Math.min(1, level * 6) })
             if (!this.audioOn) {
@@ -947,6 +966,12 @@ class Call {
         case 'leave': this.leave(); break
         case 'devices': this.devices(); break
         case 'mic': this.switchDevice('audio', data.id); break
+        // the system has just allowed the microphone (Plume asked macOS): opened again, the one chosen or the system's
+        case 'reopenMic': {
+            const t = this.local && this.local.getAudioTracks()[0]
+            this.switchDevice('audio', (t && t.getSettings().deviceId) || '', true)
+            break
+        }
         case 'camera': this.switchDevice('video', data.id); break
         case 'speaker': this.setOutput(data.id, data.label); break
         case 'layout': this.view.setLayout(data.layout); break
@@ -993,11 +1018,16 @@ class Call {
 
     async pathOf(pc, kind) {
         const st = await pc.getStats()
-        let bytes = 0, pair = '', rtt = 0, packetsLost = 0
+        let bytes = 0, pair = '', rtt = 0, packetsLost = 0, energy = 0, level = 0
         st.forEach((r) => {
             if (r.type === (kind === 'out' ? 'outbound-rtp' : 'inbound-rtp') && r.kind === 'audio') {
                 bytes += (kind === 'out' ? r.bytesSent : r.bytesReceived) || 0
                 packetsLost += r.packetsLost || 0
+                if (kind === 'in') { energy += r.totalAudioEnergy || 0; level = Math.max(level, r.audioLevel || 0) }
+            }
+            // what our microphone gives, before it is encoded (0: nothing at all)
+            if (kind === 'out' && r.type === 'media-source' && r.kind === 'audio') {
+                energy += r.totalAudioEnergy || 0; level = Math.max(level, r.audioLevel || 0)
             }
             if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') {
                 const l = st.get(r.localCandidateId), rem = st.get(r.remoteCandidateId)
@@ -1005,7 +1035,8 @@ class Call {
                 rtt = Math.round((r.currentRoundTripTime || 0) * 1000)
             }
         })
-        return { bytes, pair, rtt, lost: packetsLost, ice: pc.iceConnectionState, conn: pc.connectionState }
+        return { bytes, energy: Math.round(energy * 1e6) / 1e6, level: Math.round(level * 1000) / 1000, pair, rtt,
+                 lost: packetsLost, ice: pc.iceConnectionState, conn: pc.connectionState }
     }
 
     async healthReading() {
@@ -1023,7 +1054,13 @@ class Call {
         })
         return {
             seconds: Math.round((Date.now() - (this.callAt || Date.now())) / 1000),
-            mic: track ? { on: this.audioOn, live: track.readyState === 'live', muted: track.muted, label: (track.label || '').slice(0, 60) } : null,
+            mic: track ? { on: this.audioOn, live: track.readyState === 'live', muted: track.muted, silent: !!this.micSilent,
+                           label: (track.label || '').slice(0, 60) } : null,
+            speaker: (this.outputId || 'default').slice(0, 12),
+            // the tiles of the others: playing, not muted, where to (the sound arrives but is not heard)
+            play: [...document.querySelectorAll('.tile video')].filter((v) => !v.muted || v.srcObject).slice(0, 6).map((v) => ({
+                paused: v.paused, muted: v.muted, volume: v.volume, audio: !!(v.srcObject && v.srcObject.getAudioTracks().length),
+                sink: (v.sinkId || 'default').slice(0, 12) })),
             camera: this.liveVideo(), ice: this.ice.map((s) => [].concat(s.urls).join(' ')).join(', ').slice(0, 300),
             pub, peers, waiting, ua: navigator.userAgent.slice(0, 160),
         }
@@ -1055,10 +1092,11 @@ class Call {
             const p = peer && snap.peers.find((x) => x.session === session.slice(0, 8))
             if (!p || p.conn !== 'connected' || !grows(key, p.bytes)) receive.push(this.nameOf(session) || u.userId || '')
         })
-        const changed = send !== this.health.send || receive.join('\n') !== this.health.receive.join('\n')
-        this.health = { send, receive }
-        if (changed) this.emit({ type: 'health', send, receive })
-        if ((!send || receive.length) && !this.reported) {
+        const silent = !!this.micSilent && this.audioOn
+        const changed = send !== this.health.send || silent !== !!this.health.silent || receive.join('\n') !== this.health.receive.join('\n')
+        this.health = { send, receive, silent }
+        if (changed) this.emit({ type: 'health', send, receive, silent })
+        if ((!send || receive.length || silent) && !this.reported) {
             this.reported = true
             this.report('health', snap)
         }

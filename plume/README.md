@@ -10,7 +10,7 @@ les garde. Ses vidéos s'ouvrent dans le lecteur de l'ordinateur (QtMultimedia e
 
 Meet démarre avec Plume (les appels sonnent fenêtre fermée) ; sa page d'appel (QtWebEngine) n'est chargée que pendant un appel.
 QtWebSockets (signaling : sonnerie immédiate, « … écrit ») et QtMultimedia (messages vocaux) restent donc dans le paquet.
-Sur macOS, la caméra et le micro sont demandés une fois (Meet, et la photo envoyée à Ornis ; `NSCameraUsageDescription`, `NSMicrophoneUsageDescription` de `plume.spec`).
+Sur macOS, la caméra et le micro sont demandés une fois (Meet, et la photo envoyée à Ornis ; `NSCameraUsageDescription`, `NSMicrophoneUsageDescription` de `plume.spec`). Avant chaque appel, `plume-media` (`plume/macos/media.swift`, à côté de Plume pour que macOS nomme Plume) les demande à macOS : la page de l'appel (QtWebEngine) ne le fait pas, et un micro refusé ou pas encore demandé lui donne du silence sans erreur. Chaque mise à jour (signature ad hoc) peut faire redemander. Sous Windows, `meet_core/micaccess.py` lit le réglage « Autoriser les applications de bureau à accéder à votre microphone » (Plume en est une, Teams non).
 
 **Ce dossier ne contient que l'empaquetage.** Le code est celui des apps d'Orneos OS
 (`os/files/usr/share/orneos*`). Toute amélioration d'un module profite donc aux deux. Ce qui dépend du système

@@ -52,6 +52,26 @@ Rectangle {
 
     // the card of « Prêt à rejoindre ? » (our picture goes in it)
     readonly property bool wide: width > 900
+    // the system refuses the microphone, or it gives nothing at all (micaccess, engine › watchLevel): what to do
+    readonly property string accessText: calls.access === "windows-off" ? app.t.call_access_windows_off
+        : calls.access === "windows-desktop" ? app.t.call_access_windows_desktop
+        : calls.access === "mac-denied" ? app.t.call_access_mac_denied
+        : calls.access === "mac-ask" ? app.t.call_access_mac_ask
+        : calls.micSilent !== "" ? app.t.call_mic_silent.replace("%1", calls.micSilent) : ""
+    readonly property bool accessButton: (calls.access !== "" && calls.access !== "mac-ask")
+        || (calls.micSilent !== "" && (Qt.platform.os === "windows" || Qt.platform.os === "osx"))
+    component SettingsLink: AbstractButton {
+        id: link
+        implicitHeight: 32
+        implicitWidth: linkText.implicitWidth + 24
+        hoverEnabled: true
+        onClicked: calls.openAccessSettings()
+        Accessible.name: app.t.call_open_settings
+        background: Rectangle { radius: 9; color: link.hovered ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
+            border.width: link.visualFocus ? 2 : 1; border.color: link.visualFocus ? "#F0A202" : Qt.rgba(1, 1, 1, 0.22) }
+        contentItem: Text { id: linkText; textFormat: Text.PlainText; text: app.t.call_open_settings; font.pixelSize: 13
+            font.weight: Font.DemiBold; color: "#FFFFFF"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+    }
     Item {
         id: frame
         x: stage.wide ? 40 : 24
@@ -259,6 +279,31 @@ Rectangle {
                         currentIndex: Math.max(0, kind.list.findIndex(d => d.id === (app.prefs[kind.modelData[2]] || "")))
                         onActivated: index => calls.send(kind.modelData[2], kind.list[index].id)
                     }
+                }
+            }
+            // the microphone refused by the system, or silent: said here, where it can still be changed
+            Rectangle {
+                objectName: "accessNote"
+                visible: stage.accessText !== ""
+                Layout.fillWidth: true
+                implicitHeight: noteCol.implicitHeight + 22
+                radius: 11
+                color: Qt.rgba(0.84, 0.27, 0.25, 0.16)
+                border.width: 1; border.color: Qt.rgba(0.84, 0.27, 0.25, 0.5)
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: stage.accessText
+                ColumnLayout {
+                    id: noteCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 11 }
+                    spacing: 8
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Icon { name: "warning"; size: 16; color: "#F6C9C7"; Layout.alignment: Qt.AlignTop; Layout.topMargin: 1 }
+                        Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: stage.accessText; wrapMode: Text.Wrap
+                            font.pixelSize: 13; lineHeight: 1.15; color: "#F6C9C7" }
+                    }
+                    SettingsLink { visible: stage.accessButton; Layout.leftMargin: 24 }
                 }
             }
             // the consent to the recording, when the cloud or the conversation asks it (Talk refuses the call without)
@@ -504,9 +549,10 @@ Rectangle {
             }
             Round {
                 id: moreButton
+                objectName: "callSettings"
                 iconName: "settings"
                 tip: app.t.call_settings
-                onClicked: { calls.send("devices"); devices.popupAbove(moreButton) }
+                onClicked: { calls.send("devices", null); devices.popupAbove(moreButton) }
             }
             Rectangle { implicitWidth: 1; implicitHeight: 28; color: stage.glassLine }
             AbstractButton {
@@ -552,7 +598,7 @@ Rectangle {
     Rectangle {
         id: soundAlert
         readonly property var h: calls.health || {}
-        readonly property string text: [h.send === false ? app.t.call_sound_not_sent : "",
+        readonly property string text: [stage.accessText || (h.send === false ? app.t.call_sound_not_sent : ""),
                                         (h.receive || []).length ? app.t.call_sound_not_received.replace("%1", h.receive.join(", ")) : ""]
                                        .filter(x => x).join(" ")
         visible: !stage.preview && !stage.connecting && !stage.s.reconnecting && text !== ""
@@ -574,6 +620,7 @@ Rectangle {
                 text: soundAlert.text; color: "#F6C9C7"; font.pixelSize: 13; font.weight: Font.DemiBold
                 wrapMode: Text.WordWrap; lineHeight: 1.15
             }
+            SettingsLink { visible: stage.accessButton && stage.accessText !== ""; Layout.alignment: Qt.AlignVCenter }
         }
         Accessible.role: Accessible.AlertMessage
         Accessible.name: text
@@ -716,6 +763,7 @@ Rectangle {
 
     MeetMenu {
         id: devices
+        objectName: "callSettingsMenu"
         heading: app.t.call_settings
         implicitWidth: 320
         OMenuItem {

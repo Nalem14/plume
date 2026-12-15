@@ -10,7 +10,9 @@ import time
 
 from PySide6.QtCore import Property, QObject, Qt, QTimer, Signal, Slot
 
-from meet_core import vision
+import system
+
+from meet_core import micaccess, vision
 from meet_core.call import Call
 
 
@@ -24,6 +26,8 @@ class Calls(QObject):
     qualityChanged = Signal()
     _vision = Signal(object)
     healthChanged = Signal()
+    accessChanged = Signal()     # what the system lets the call do with the microphone (micaccess), its silence
+    _accessRead = Signal(str, str)
 
     def __init__(self, app, library, theme):
         super().__init__()
@@ -33,7 +37,10 @@ class Calls(QObject):
         self._name = ""
         self._started = 0
         self._devices = []
-        self._health = {"send": True, "receive": []}   # the sound of the call flows (engine › checkHealth)
+        self._health = {"send": True, "receive": [], "silent": False}   # the sound of the call flows (engine › checkHealth)
+        self._access = ""               # micaccess.check(): "ok", "windows-off", "windows-desktop", "mac-denied", "mac-ask"
+        self._mic_silent = ""           # the microphone gives digital silence: its name (engine › watchLevel)
+        self._accessRead.connect(self._access_read, Qt.ConnectionType.QueuedConnection)
         self._level = 0.0
         self._blur_loading = False
         self._switch_to = ""            # breakout rooms: the room the call moves to once this one is left
@@ -81,6 +88,37 @@ class Calls(QObject):
     @Property("QVariantList", notify=stateChanged)
     def devices(self):
         return self._devices
+
+    @Property(str, notify=accessChanged)
+    def access(self):
+        """Refused by the system (micaccess): "windows-off", "windows-desktop", "mac-denied", "mac-ask"; "" when allowed or
+        not known."""
+        return self._access if self._access not in ("ok", "") else ""
+
+    @Property(str, notify=accessChanged)
+    def micSilent(self):
+        """The name of the microphone that gives nothing at all (not even a little noise), or ""."""
+        return self._mic_silent
+
+    @Slot()
+    def openAccessSettings(self):
+        """« Ouvrir les réglages »: the system's page where the microphone is allowed."""
+        url = micaccess.settings_url(self._access) or micaccess.settings_url("windows" if system.WINDOWS else "mac" if system.MACOS else "")
+        if url:
+            system.open_url(url)
+
+    def _check_access(self, token, camera):
+        """Read (Windows) or asked (macOS: its dialog waits for the person) out of the window's way."""
+        threading.Thread(target=lambda: self._accessRead.emit(token, micaccess.request(camera)), daemon=True).start()
+
+    def _access_read(self, token, state):
+        if token != self._token or self._call is None:
+            return
+        before, self._access = self._access, state
+        self.accessChanged.emit()
+        # macOS has just said yes: the page opened the microphone before, in silence; opened again
+        if state == "ok" and before == "mac-ask":
+            self._call.send("reopenMic", None)
 
     @Property("QVariantMap", notify=healthChanged)
     def health(self):
@@ -151,6 +189,12 @@ class Calls(QObject):
         self.library.in_call = token
         self.library.loadAutoshare()                  # for the words after « Stop » (shared by itself or not)
         self.changed.emit()
+        self._access, self._mic_silent = "", ""
+        self.accessChanged.emit()
+        if system.MACOS and micaccess.check() == "mac-ask":
+            self._access = "mac-ask"            # the dialog of macOS comes: « Autorisez le micro… » until it is answered
+            self.accessChanged.emit()
+        self._check_access(token, bool(call._want.get("video")))
         if preview:
             call.preview()
         else:
@@ -252,8 +296,8 @@ class Calls(QObject):
         call = self._call
         self._last = call
         self._call, self._token, self._started = None, "", 0
-        if self._health != {"send": True, "receive": []}:
-            self._health = {"send": True, "receive": []}
+        if self._health != {"send": True, "receive": [], "silent": False}:
+            self._health = {"send": True, "receive": [], "silent": False}
             self.healthChanged.emit()
         self.library.in_call = ""
         self._timer.stop()
@@ -308,7 +352,7 @@ class Calls(QObject):
                         self.app.setPref(kind + "_label", data[kind + "Label"])
             self.stateChanged.emit()
         if data.get("type") == "health":
-            self._health = {"send": bool(data.get("send", True)),
+            self._health = {"send": bool(data.get("send", True)), "silent": bool(data.get("silent")),
                             "receive": [n or self.app.t["stage_guest"] for n in (data.get("receive") or [])]}
             self.healthChanged.emit()
         # the report of the end comes as the call closes: the call just ended is still known (_last)
@@ -316,6 +360,9 @@ class Calls(QObject):
         if data.get("type") == "report" and isinstance(data.get("report"), dict) and last is not None:
             talk, token, report = last.talk, last.token, data["report"]
             threading.Thread(target=lambda: talk.call_report(token, report), daemon=True).start()
+        if data.get("type") == "micSilent":
+            self._mic_silent = (data.get("label") or self.app.t["device_unnamed"]) if data.get("silent") else ""
+            self.accessChanged.emit()
         if data.get("type") == "deviceGone":
             t = self.app.t
             key = "call_mic_gone" if data.get("kind") == "audio" else "call_camera_gone"
