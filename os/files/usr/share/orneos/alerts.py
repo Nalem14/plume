@@ -2,8 +2,8 @@
 flash of the taskbar, and the quiet hours. Shared by Plume and the apps of Orneos OS (Meet in its own window):
 one setting for all, in notify.json beside their data.
 
-- sound: "plume" (two rising notes for a message of Meet, one round note for a mail), "soft" (a short tick for
-  both), "none". Played by QSoundEffect (QtMultimedia); without it, the system's notification alone.
+- sound: "plume" (« Pétillant »: three bubble pops rising for a message of Meet, two lower ones for a mail),
+  "soft" (one pop for both), "none" (os/tools/notify-sounds.py). Played by QSoundEffect (QtMultimedia); without it, the system's notification alone.
 - meet: "all" (every message of a conversation not muted), "direct" (one-to-one and mentions), "none".
 - quiet hours (quiet, quiet_from, quiet_to, quiet_weekend): nothing rings; only direct messages, mentions and
   calls still show (without a sound), mails wait in the inbox.
