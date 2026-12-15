@@ -490,7 +490,7 @@ Item {
                                         clip: true
                                         Image {
                                             anchors.fill: parent
-                                            source: tileButton.modelData.local ? tileButton.modelData.local : "image://meet/preview/" + tileButton.modelData.id
+                                            source: tileButton.modelData.local ? tileButton.modelData.local : pictures.url("image://meet/preview/" + tileButton.modelData.id, 480, pictures.rev)
                                             sourceSize: Qt.size(480, 480)
                                             fillMode: Image.PreserveAspectCrop
                                             asynchronous: true
@@ -672,7 +672,7 @@ Item {
                         Image {
                             visible: !!linkCard.info.image && status === Image.Ready
                             Layout.preferredWidth: 72; Layout.preferredHeight: 72
-                            source: linkCard.info.image || ""
+                            source: pictures.url(linkCard.info.image || "", 144, pictures.rev)
                             sourceSize: Qt.size(144, 144)
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true

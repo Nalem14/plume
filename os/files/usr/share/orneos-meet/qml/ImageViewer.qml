@@ -38,7 +38,7 @@ Popup {
             anchors.fill: parent
             anchors.margins: 64
             anchors.topMargin: 72
-            source: viewer.original || (viewer.file.local ? viewer.file.local : viewer.file.id ? "image://meet/preview/" + viewer.file.id : "")
+            source: viewer.original || (viewer.file.local ? viewer.file.local : viewer.file.id ? pictures.url("image://meet/preview/" + viewer.file.id, 1024, pictures.rev) : "")
             sourceSize: viewer.original ? undefined : Qt.size(1024, 1024)
             fillMode: Image.PreserveAspectFit
             asynchronous: true

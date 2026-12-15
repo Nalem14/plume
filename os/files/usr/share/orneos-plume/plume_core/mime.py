@@ -197,14 +197,13 @@ def read(raw, images=False, dark=False, whole=True):
     whole=False: a message of a conversation (its fragment and pictures, no page of its own, nothing to edit).
     The pictures stay cid: references, named by their content ("pictures": key → data: URI)."""
     msg = parse(raw)
-    html_part = msg.get_body(preferencelist=("html",))
-    text_part = msg.get_body(preferencelist=("plain",))
+    html_part, text_part, pieces = _bodies(msg)
     text = _text_of(text_part) if text_part is not None else ""
     remote = 0
     pictures, shown_cids = {}, set()
     if html_part is not None:
         # everything read from the HTML before its pictures are in (megabytes of base64 to search otherwise)
-        body = _sanitize(_text_of(html_part))
+        body = _sanitize("".join(_text_of(p) for p in pieces) if len(pieces) > 1 else _text_of(html_part))
         remote = len(REMOTE.findall(body))
         if not text:
             text = re.sub(r"\s+\n", "\n", html.unescape(re.sub(r"(?s)<[^>]+>", " ", re.sub(r"(?is)<(style|head)\b.*?</\1>", "", body))))
@@ -560,6 +559,8 @@ def attachment(raw, index):
     msg = parse(raw)
     for i, part in enumerate(_files(msg)):
         if i == index:
+            if part.get_content_type() == "message/rfc822" and part.is_multipart():
+                return _file_name(part, index), part.get_payload(0).as_bytes()
             return _file_name(part, index), part.get_payload(decode=True) or b""
     return None, None
 
@@ -569,12 +570,51 @@ def _is_calendar(part):
         or (part.get_filename() or "").lower().endswith(".ics")
 
 
+def _bodies(msg):
+    """The parts shown as the message: the HTML and the plain text chosen, and the other pieces of an HTML text that
+    Apple Mail cuts around a file (multipart/mixed { text/html, the file, text/html } inside the alternative)."""
+    html_part = msg.get_body(preferencelist=("html",))
+    text_part = msg.get_body(preferencelist=("plain",))
+    pieces = [html_part] if html_part is not None else []
+    if html_part is not None:
+        for part in msg.walk():
+            if part.get_content_type() != "multipart/mixed":
+                continue
+            children = list(part.iter_parts())
+            if any(c is html_part for c in children):
+                pieces = [c for c in children if c.get_content_type() == "text/html"
+                          and c.get_content_disposition() != "attachment" and not c.get_filename()]
+                break
+    return html_part, text_part, pieces
+
+
 def _files(msg):
-    """The attachments, plus an invitation's calendar part: Outlook and Teams send it inside the text
-    alternatives (not as an attachment), and it is still the file people look for (Google sends both: one)."""
-    files = list(msg.iter_attachments())
+    """Every file of the message, wherever it sits: Python's iter_attachments() reads only the first level, and Apple
+    Mail puts files inside the alternative (rich text) or marks them inline (15/12: a crash report from iCloud, the
+    paperclip in the list and nothing in the reader). Plus an invitation's calendar part: Outlook and Teams send it
+    inside the text alternatives (not as an attachment), and it is still the file people look for (Google sends both:
+    one)."""
+    html_part, text_part, pieces = _bodies(msg)
+    shown = {id(p) for p in pieces} | ({id(text_part)} if text_part is not None else set())
+    files, calendars = [], []
+
+    def walk(part):
+        if part.get_content_maintype() == "multipart":
+            for sub in part.iter_parts():
+                walk(sub)
+            return
+        if id(part) in shown:
+            return
+        named = part.get_content_disposition() == "attachment" or bool(part.get_filename())
+        if _is_calendar(part) and not named:
+            calendars.append(part)
+        elif named or part.get_content_maintype() in ("application", "audio", "video", "image", "message"):
+            files.append(part)
+
+    if msg.is_multipart():
+        walk(msg)
     if not any(_is_calendar(f) for f in files):
-        files += [p for p in msg.walk() if not p.is_multipart() and _is_calendar(p)][:1]
+        files += calendars[:1]
     return files
 
 

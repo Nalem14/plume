@@ -42,7 +42,7 @@ AbstractButton {
         Image {
             visible: card.image && !card.video
             anchors.fill: parent
-            source: !card.image ? "" : card.file.local ? card.file.local : "image://meet/preview/" + card.file.id
+            source: !card.image ? "" : card.file.local ? card.file.local : pictures.url("image://meet/preview/" + card.file.id, 720, pictures.rev)
             sourceSize: Qt.size(720, 720)
             fillMode: Image.PreserveAspectCrop
             asynchronous: true

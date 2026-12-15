@@ -52,7 +52,6 @@ def main():
         if engine is None:
             engine = QQmlApplicationEngine()
             qmlvalue.use(engine)
-            bundle.add_images(engine, library)
             for name, obj in meet.context.items():
                 engine.rootContext().setContextProperty(name, obj)
             engine.load(QUrl.fromLocalFile(str(meet.window)))

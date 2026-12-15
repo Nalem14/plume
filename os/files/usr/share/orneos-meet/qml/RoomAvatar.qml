@@ -34,7 +34,7 @@ Item {
         id: image
         anchors.fill: parent
         // the cloud draws its pictures for a dark background too
-        source: avatar.source && theme.dark && avatar.source.startsWith("image://meet/") ? avatar.source + "/dark" : avatar.source
+        source: pictures.url(avatar.source && theme.dark && avatar.source.startsWith("image://meet/") ? avatar.source + "/dark" : avatar.source, avatar.size * 2, pictures.rev)
         sourceSize: Qt.size(avatar.size * 2, avatar.size * 2)
         fillMode: Image.PreserveAspectCrop
         asynchronous: true

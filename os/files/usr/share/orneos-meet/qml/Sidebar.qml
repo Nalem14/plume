@@ -682,7 +682,7 @@ Rectangle {
             name: app.profile.name || ""
             email: app.profile.email || ""
             initials: app.profile.initials || ""
-            avatar: app.profile.avatar ? app.profile.avatar + (theme.dark ? "/dark" : "") : ""
+            avatar: app.profile.avatar ? pictures.url(app.profile.avatar + (theme.dark ? "/dark" : ""), 60, pictures.rev) : ""
             onSettingsRequested: side.settingsRequested()
             // our status, as the others see it: chosen here, its message beside
             readonly property var mine: meet.myStatus

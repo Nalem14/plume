@@ -386,7 +386,7 @@ Rectangle {
                                             Image {
                                                 anchors.fill: parent
                                                 visible: !!thumb.file.preview
-                                                source: thumb.file.preview ? "image://meet/preview/" + thumb.file.id : ""
+                                                source: thumb.file.preview ? pictures.url("image://meet/preview/" + thumb.file.id, 240, pictures.rev) : ""
                                                 sourceSize: Qt.size(240, 240)
                                                 fillMode: Image.PreserveAspectCrop
                                                 asynchronous: true

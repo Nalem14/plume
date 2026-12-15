@@ -268,7 +268,7 @@ Rectangle {
                         Image {
                             anchors.fill: parent; anchors.margins: 1
                             visible: !!(tile.file && tile.file.preview)
-                            source: tile.file && tile.file.preview ? "image://meet/preview/" + tile.file.id : ""
+                            source: tile.file && tile.file.preview ? pictures.url("image://meet/preview/" + tile.file.id, 360, pictures.rev) : ""
                             sourceSize: Qt.size(360, 360)
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
@@ -348,7 +348,7 @@ Rectangle {
                     Image {
                         anchors.fill: parent
                         visible: !!(row.file && row.file.preview)
-                        source: row.file && row.file.preview ? "image://meet/preview/" + row.file.id : ""
+                        source: row.file && row.file.preview ? pictures.url("image://meet/preview/" + row.file.id, 84, pictures.rev) : ""
                         sourceSize: Qt.size(84, 84)
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true

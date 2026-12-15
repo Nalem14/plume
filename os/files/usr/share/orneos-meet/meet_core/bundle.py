@@ -3,7 +3,6 @@ messages notify as long as the app (or Plume) runs, window or not."""
 import os
 from pathlib import Path
 
-from PySide6.QtQml import QQmlEngine
 
 import alerts
 import cloud
@@ -11,7 +10,7 @@ from module import Bundle
 from meet_core.app import App
 from meet_core.calls import Calls
 from meet_core.desktop import Count, Notifier, dock_count
-from meet_core.images import Provider, trim
+from meet_core.images import Pictures, trim
 from meet_core.library import Library
 from meet_core.ornis import Ornis
 from meet_core.sounds import Sounds
@@ -19,17 +18,6 @@ from meet_core.theme import Theme
 from meet_core.voice import Voice
 
 QML = Path(__file__).resolve().parent.parent / "qml"
-
-
-def add_images(engine: QQmlEngine, library):
-    """image://meet/… for an engine (the window's, or Plume's)."""
-    if engine.imageProvider("meet") is None:
-        engine.addImageProvider("meet", Provider(library.talk))
-
-
-def prepare_engine(engine, built):
-    """Plume's engine, before Meet's view is made in it (suite.py)."""
-    add_images(engine, built.context["meet"])
 
 
 def build(qt):
@@ -117,5 +105,7 @@ def build(qt):
 
     voice = Voice(library)
     voice.recorded.connect(library.sendVoice)
-    context = {"app": app, "theme": theme, "meet": library, "calls": calls, "ornis": Ornis(app), "voice": voice}
+    # the pictures (images.Pictures: files made ready on disk, no image provider: see images.py)
+    context = {"app": app, "theme": theme, "meet": library, "calls": calls, "ornis": Ornis(app), "voice": voice,
+               "pictures": Pictures(library.talk)}
     return Bundle("meet", app, context, QML / "MeetView.qml", QML / "Main.qml", on_active, keep=[notifier, count, sounds])

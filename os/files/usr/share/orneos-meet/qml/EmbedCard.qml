@@ -50,7 +50,7 @@ Rectangle {
                     Image {
                         visible: !!card.embed.authorIcon && status === Image.Ready
                         Layout.preferredWidth: 20; Layout.preferredHeight: 20
-                        source: card.embed.authorIcon; sourceSize: Qt.size(40, 40)
+                        source: pictures.url(card.embed.authorIcon, 40, pictures.rev); sourceSize: Qt.size(40, 40)
                         asynchronous: true; fillMode: Image.PreserveAspectCrop
                     }
                     Text {
@@ -142,7 +142,7 @@ Rectangle {
                 visible: card.hasThumb && status === Image.Ready
                 Layout.alignment: Qt.AlignTop
                 Layout.preferredWidth: card.narrow ? 48 : 80; Layout.preferredHeight: card.narrow ? 48 : 80
-                source: card.embed.thumbnail; sourceSize: Qt.size(160, 160)
+                source: pictures.url(card.embed.thumbnail, 160, pictures.rev); sourceSize: Qt.size(160, 160)
                 asynchronous: true; fillMode: Image.PreserveAspectFit
             }
         }
@@ -154,7 +154,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.topMargin: 4
             Layout.preferredHeight: status === Image.Ready && implicitWidth > 0 ? Math.min(300, width * implicitHeight / implicitWidth) : 0
-            source: card.embed.image
+            source: pictures.url(card.embed.image, 0, pictures.rev)
             asynchronous: true; fillMode: Image.PreserveAspectFit
             horizontalAlignment: Image.AlignLeft
         }
@@ -167,7 +167,7 @@ Rectangle {
             Image {
                 visible: !!card.embed.footerIcon && status === Image.Ready
                 Layout.preferredWidth: 16; Layout.preferredHeight: 16
-                source: card.embed.footerIcon; sourceSize: Qt.size(32, 32)
+                source: pictures.url(card.embed.footerIcon, 32, pictures.rev); sourceSize: Qt.size(32, 32)
                 asynchronous: true; fillMode: Image.PreserveAspectCrop
             }
             Text {
