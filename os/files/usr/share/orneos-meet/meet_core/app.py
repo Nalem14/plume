@@ -27,6 +27,9 @@ PREFS = {
     "camera": "",                # the devices chosen last
     "mic": "",
     "speaker": "",
+    "mic_label": "",             # …and their names: an id changes from one launch to the next, the name finds it again
+    "camera_label": "",
+    "speaker_label": "",
     "join_audio": True,          # how a call starts
     "join_video": True,
     "enter_sends": True,         # Entrée sends, Maj+Entrée goes to the line (else Ctrl+Entrée sends)

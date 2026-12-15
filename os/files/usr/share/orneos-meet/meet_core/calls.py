@@ -23,6 +23,7 @@ class Calls(QObject):
     levelChanged = Signal()
     qualityChanged = Signal()
     _vision = Signal(object)
+    healthChanged = Signal()
 
     def __init__(self, app, library, theme):
         super().__init__()
@@ -32,6 +33,7 @@ class Calls(QObject):
         self._name = ""
         self._started = 0
         self._devices = []
+        self._health = {"send": True, "receive": []}   # the sound of the call flows (engine › checkHealth)
         self._level = 0.0
         self._blur_loading = False
         self._switch_to = ""            # breakout rooms: the room the call moves to once this one is left
@@ -79,6 +81,11 @@ class Calls(QObject):
     @Property("QVariantList", notify=stateChanged)
     def devices(self):
         return self._devices
+
+    @Property("QVariantMap", notify=healthChanged)
+    def health(self):
+        """{send: our sound reaches the others, receive: [names of those whose sound does not reach us]}."""
+        return dict(self._health)
 
     @Property("QVariantMap", notify=qualityChanged)
     def quality(self):
@@ -133,7 +140,8 @@ class Calls(QObject):
                     audio=self.app.pref("join_audio") if audio is None else audio,
                     video=self.app.pref("join_video") if video is None else video,
                     theme="dark" if self.theme.dark else "light", labels=self._labels(), people=people,
-                    avatars=avatars, devices={"mic": self.app.pref("mic"), "camera": self.app.pref("camera")},
+                    avatars=avatars, devices={k: self.app.pref(k) for k in ("mic", "camera", "speaker", "mic_label",
+                                                                              "camera_label", "speaker_label")},
                     blur=self.app.pref("blur") == "blur", vision=vision.paths(), parent=self)
         call.stateChanged.connect(self._state_changed)
         call.event.connect(self._event)
@@ -242,7 +250,11 @@ class Calls(QObject):
         self._quality = {"level": 0, "loss": 0.0, "rtt": 0}
         self.qualityChanged.emit()
         call = self._call
+        self._last = call
         self._call, self._token, self._started = None, "", 0
+        if self._health != {"send": True, "receive": []}:
+            self._health = {"send": True, "receive": []}
+            self.healthChanged.emit()
         self.library.in_call = ""
         self._timer.stop()
         self.changed.emit()
@@ -288,7 +300,26 @@ class Calls(QObject):
                 self.library.watchRecordings(self._token)
         if data.get("type") == "devices":
             self._devices = data.get("devices") or []
+            # the device in use, by its id and its name (the page found it again by its name: its id of this launch)
+            for kind in ("mic", "camera", "speaker"):
+                if data.get(kind):
+                    self.app.setPref(kind, data[kind])
+                    if data.get(kind + "Label"):
+                        self.app.setPref(kind + "_label", data[kind + "Label"])
             self.stateChanged.emit()
+        if data.get("type") == "health":
+            self._health = {"send": bool(data.get("send", True)),
+                            "receive": [n or self.app.t["stage_guest"] for n in (data.get("receive") or [])]}
+            self.healthChanged.emit()
+        # the report of the end comes as the call closes: the call just ended is still known (_last)
+        last = self._call or getattr(self, "_last", None)
+        if data.get("type") == "report" and isinstance(data.get("report"), dict) and last is not None:
+            talk, token, report = last.talk, last.token, data["report"]
+            threading.Thread(target=lambda: talk.call_report(token, report), daemon=True).start()
+        if data.get("type") == "deviceGone":
+            t = self.app.t
+            key = "call_mic_gone" if data.get("kind") == "audio" else "call_camera_gone"
+            self.failed.emit(t[key].format(name=data.get("label", ""), used=data.get("used") or t["call_device_default"]))
         self.event.emit(data)
 
     def _failed(self, code):
@@ -307,7 +338,10 @@ class Calls(QObject):
         if self._call is None:
             return
         if cmd in ("mic", "camera", "speaker") and value:
+            label = next((d.get("label", "") for d in self._devices if d.get("id") == value), "")
             self.app.setPref(cmd, value)
+            self.app.setPref(cmd + "_label", label)
+            value = {"id": value, "label": label}
         if cmd == "layout":
             self.app.setPref("layout", value)
         self._call.send(cmd, value)

@@ -12,6 +12,16 @@ class Grid {
         this.layout = 'grid'
         this.pinned = ''
         this.lastSpeaker = ''
+        // the stage changes size without the window (a banner above it, the side opened, the captions): laid out again
+        if (window.ResizeObserver && root) {
+            let queued = false
+            this.resizer = new ResizeObserver(() => {
+                if (queued) return
+                queued = true
+                requestAnimationFrame(() => { queued = false; if (this.root.isConnected) this.update() })
+            })
+            this.resizer.observe(root)
+        }
     }
 
     setLayout(layout) {

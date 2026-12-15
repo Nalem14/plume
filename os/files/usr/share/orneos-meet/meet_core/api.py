@@ -677,6 +677,11 @@ class Talk:
             body["duedate"] = duedate
         return self._req("POST", f"/index.php/apps/deck/api/v1.0/boards/{int(board)}/stacks/{int(stack)}/cards", body)
 
+    def call_report(self, token, report):
+        """The technical report of a call (engine › report: states, kind of path, audio bytes; Meet web's
+        CallReportController), kept on the server to understand a call where the sound did not flow."""
+        return self._req("POST", f"/index.php/apps/meet/api/call-report/{urllib.parse.quote(token)}", {"report": report})
+
     # ---- the list in sections (Meet web's Service\Sections: the same for the web and Plume) ----------------------
     def sidebar(self):
         """{sections: [{id, name, collapsed}], rooms: {token: sectionId}, bots: [token], prefs: {...}}; 404 without Meet web."""

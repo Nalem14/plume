@@ -109,6 +109,8 @@ class Call {
     // Python joined the call (POST /call): publish what we have, ask the others for theirs
     enterCall() {
         this.inCall = true
+        this.callAt = Date.now()
+        this.startHealth()
         this.publish()
         this.users.forEach((user, session) => {
             if (user.inCall) this.subscribe(session, user)
@@ -117,6 +119,9 @@ class Call {
     }
 
     leave() {
+        // the last reading of the health watch (the peers are closed just below): told before they go
+        if (this.inCall && this.lastSnap && Date.now() - this.callAt > 5000) this.report('end', this.lastSnap)
+        clearInterval(this.healthTimer)
         this.inCall = false
         this.left = true
         this.retries.forEach((timer) => clearInterval(timer))
@@ -151,13 +156,32 @@ class Call {
     }
 
     // ---- our camera and microphone ---------------------------------------------------------------------------
+    // the device chosen before, found again: by its id, else by its name (an id is not kept from one launch to the next
+    // in Plume's web engine, nor when a headset comes back on another port), else '' (the system's own); 15/12: a
+    // microphone chosen once, its old id asked for « exact », and the call opened the camera alone, without a sound
+    async findDevice(kind, id, label) {
+        if (!id && !label) return ''
+        let list = []
+        try { list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === kind) } catch (e) { return id || '' }
+        if (id && list.some((d) => d.deviceId === id)) return id
+        const named = label && list.find((d) => d.label === label)
+        if (named) return named.deviceId
+        // no names yet (the permission comes with the first opening): the id may still be good
+        return list.some((d) => d.label) ? '' : (id || '')
+    }
+
     async openMedia() {
-        const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-        if (this.config.mic) audio.deviceId = { exact: this.config.mic }
-        const video = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }
-        if (this.config.camera) video.deviceId = { exact: this.config.camera }
-        // without the video, the camera is not opened at all: a disabled track keeps the device (and its light) on
-        const tries = this.videoOn ? [{ audio, video }, { audio, video: false }, { audio: false, video }] : [{ audio, video: false }]
+        const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        const look = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }
+        const micId = await this.findDevice('audioinput', this.config.mic, this.config.micLabel)
+        const camId = await this.findDevice('videoinput', this.config.camera, this.config.cameraLabel)
+        const audio = micId ? { ...base, deviceId: { exact: micId } } : base
+        const video = camId ? { ...look, deviceId: { exact: camId } } : look
+        // the chosen devices, then the system's own (one of them gone: never a call without the microphone because of
+        // it), then the microphone alone, then the camera alone; without the video, the camera is not opened at all
+        const tries = this.videoOn
+            ? [{ audio, video }, { audio: base, video: look }, { audio: base, video: false }, { audio: false, video: look }]
+            : [{ audio, video: false }, { audio: base, video: false }]
         for (const constraints of tries) {
             try {
                 this.local = await navigator.mediaDevices.getUserMedia(constraints)
@@ -184,7 +208,21 @@ class Call {
         if (!this.local.getAudioTracks().length) this.audioOn = false
         this.applyMute()
         this.watchLevel()
+        await this.rejoinChosen()
         this.devices()
+    }
+
+    // opened before the names were known (Plume, first opening of a launch): the chosen device by its name, now that
+    // the names are there; else told, so that the window says which one is used
+    async rejoinChosen() {
+        for (const [kind, track, label, cmd] of [['audioinput', this.local.getAudioTracks()[0], this.config.micLabel, 'audio'],
+            ['videoinput', this.local.getVideoTracks()[0], this.config.cameraLabel, 'video']]) {
+            if (!track || !label || track.label === label) continue
+            const id = await this.findDevice(kind, '', label)
+            if (id && id !== track.getSettings().deviceId) await this.switchDevice(cmd, id, true)
+            else if (!id) this.emit({ type: 'deviceGone', kind: cmd, label, used: track.label })
+        }
+        if (this.config.speaker || this.config.speakerLabel) this.setOutput(this.config.speaker || '', this.config.speakerLabel)
     }
 
     hasAudio() {
@@ -274,10 +312,13 @@ class Call {
     async devices() {
         try {
             const list = await navigator.mediaDevices.enumerateDevices()
+            const label = (id) => ((list.find((d) => d.deviceId === id) || {}).label || '')
+            const mic = this.trackDevice('audio'), camera = this.trackDevice('video')
             this.emit({
                 type: 'devices',
                 devices: list.map((d) => ({ id: d.deviceId, kind: d.kind, label: d.label })),
-                mic: this.trackDevice('audio'), camera: this.trackDevice('video'),
+                mic, camera, micLabel: label(mic), cameraLabel: label(camera),
+                speaker: this.outputId || '', speakerLabel: this.outputId ? label(this.outputId) : '',
             })
         } catch (e) {}
     }
@@ -289,7 +330,7 @@ class Call {
     }
 
     // another microphone or camera, in the middle of a call: the new track replaces the old one in the publisher
-    async switchDevice(kind, deviceId) {
+    async switchDevice(kind, deviceId, quiet) {
         if (kind === 'video' && !this.liveVideo()) {      // the camera is off: the one opened next time
             this.cameraId = deviceId
             this.camera = true
@@ -303,7 +344,7 @@ class Call {
         try {
             stream = await navigator.mediaDevices.getUserMedia(constraints)
         } catch (e) {
-            this.emit({ type: 'error', code: 'device' })
+            if (!quiet) this.emit({ type: 'error', code: 'device' })
             return
         }
         const track = stream.getTracks()[0]
@@ -327,10 +368,12 @@ class Call {
         this.render()
     }
 
-    async setOutput(deviceId) {
-        this.outputId = deviceId
+    // the loudspeaker: by its id, else by its name (the id of another launch), else the system's own
+    async setOutput(deviceId, label) {
+        const id = await this.findDevice('audiooutput', deviceId, label)
+        this.outputId = id
         ;(this.view.root.parentElement || document).querySelectorAll('video, audio').forEach((el) => {
-            if (el.setSinkId) el.setSinkId(deviceId).catch(() => {})
+            if (el.setSinkId) el.setSinkId(id).catch(() => {})
         })
     }
 
@@ -905,7 +948,7 @@ class Call {
         case 'devices': this.devices(); break
         case 'mic': this.switchDevice('audio', data.id); break
         case 'camera': this.switchDevice('video', data.id); break
-        case 'speaker': this.setOutput(data.id); break
+        case 'speaker': this.setOutput(data.id, data.label); break
         case 'layout': this.view.setLayout(data.layout); break
         case 'pin': this.view.pin(data.session || ''); break
         case 'people': Object.assign(this.people, data.people || {}); this.render(); break
@@ -934,6 +977,100 @@ class Call {
     }
 
     // the quality of the call: bytes and packets lost for what we receive and send, the round trip to the SFU
+    // ---- the health of the call -------------------------------------------------------------------------------
+    // Every few seconds: does our sound leave (the publisher connected, its audio bytes growing), does each other one's
+    // arrive (their peer connected, its audio bytes growing; a muted microphone still sends its silence)? A sound that
+    // does not flow is told ("health": the window says it, instead of a call where one side talks to nobody), and a
+    // technical report goes to the cloud once ("report": states, kinds of path, bytes; never a word of the call), so
+    // that a failure seen elsewhere can be understood (15/12: two calls where one side heard nothing)
+    startHealth() {
+        clearInterval(this.healthTimer)
+        this.flow = new Map()                  // key -> {bytes, at (last growth), since (first seen)}
+        this.health = { send: true, receive: [] }
+        this.reported = false
+        this.healthTimer = setInterval(() => this.checkHealth().catch(() => {}), 4000)
+    }
+
+    async pathOf(pc, kind) {
+        const st = await pc.getStats()
+        let bytes = 0, pair = '', rtt = 0, packetsLost = 0
+        st.forEach((r) => {
+            if (r.type === (kind === 'out' ? 'outbound-rtp' : 'inbound-rtp') && r.kind === 'audio') {
+                bytes += (kind === 'out' ? r.bytesSent : r.bytesReceived) || 0
+                packetsLost += r.packetsLost || 0
+            }
+            if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') {
+                const l = st.get(r.localCandidateId), rem = st.get(r.remoteCandidateId)
+                pair = (l ? l.candidateType + '/' + (l.relayProtocol || l.protocol) : '?') + '>' + (rem ? rem.candidateType : '?')
+                rtt = Math.round((r.currentRoundTripTime || 0) * 1000)
+            }
+        })
+        return { bytes, pair, rtt, lost: packetsLost, ice: pc.iceConnectionState, conn: pc.connectionState }
+    }
+
+    async healthReading() {
+        const pub = this.publisher ? await this.pathOf(this.publisher.pc, 'out') : null
+        const peers = []
+        for (const [key, peer] of this.peers) {
+            if (!key.endsWith('|video')) continue
+            const u = this.users.get(peer.session) || {}
+            peers.push(Object.assign({ session: peer.session.slice(0, 8), user: u.userId || 'guest', audio: !!u.audio }, await this.pathOf(peer.pc, 'in')))
+        }
+        const track = this.local && this.local.getAudioTracks()[0]
+        const waiting = []
+        this.users.forEach((u, session) => {
+            if (u.inCall && session !== (this.signaling && this.signaling.sessionId) && !this.peers.has(session + '|video')) waiting.push(u.userId || 'guest')
+        })
+        return {
+            seconds: Math.round((Date.now() - (this.callAt || Date.now())) / 1000),
+            mic: track ? { on: this.audioOn, live: track.readyState === 'live', muted: track.muted, label: (track.label || '').slice(0, 60) } : null,
+            camera: this.liveVideo(), ice: this.ice.map((s) => [].concat(s.urls).join(' ')).join(', ').slice(0, 300),
+            pub, peers, waiting, ua: navigator.userAgent.slice(0, 160),
+        }
+    }
+
+    async checkHealth() {
+        if (!this.inCall || this.left) return
+        const snap = this.lastSnap = await this.healthReading()
+        const now = Date.now()
+        const grows = (key, bytes) => {
+            const f = this.flow.get(key)
+            if (!f) { this.flow.set(key, { bytes, at: now, since: now }); return true }
+            if (bytes > f.bytes) { f.bytes = bytes; f.at = now; return true }
+            return now - f.at < 10000 && f.bytes > 0
+        }
+        // ours: a microphone, and a publisher connected whose audio grows, after a grace of 15 s
+        let send = true
+        if (this.hasAudio() && now - this.callAt > 15000) {
+            send = !!(snap.pub && snap.pub.conn === 'connected' && grows('pub', snap.pub.bytes))
+        }
+        // theirs: each one in the call with a sound to send, 15 s after we first saw them
+        const receive = []
+        this.users.forEach((u, session) => {
+            if (!u.inCall || session === this.signaling.sessionId || !(u.inCall & WITH_AUDIO)) return
+            const key = 'in|' + session
+            if (!this.flow.has('seen|' + session)) this.flow.set('seen|' + session, { at: now })
+            if (now - this.flow.get('seen|' + session).at < 15000) return
+            const peer = this.peers.get(session + '|video')
+            const p = peer && snap.peers.find((x) => x.session === session.slice(0, 8))
+            if (!p || p.conn !== 'connected' || !grows(key, p.bytes)) receive.push(this.nameOf(session) || u.userId || '')
+        })
+        const changed = send !== this.health.send || receive.join('\n') !== this.health.receive.join('\n')
+        this.health = { send, receive }
+        if (changed) this.emit({ type: 'health', send, receive })
+        if ((!send || receive.length) && !this.reported) {
+            this.reported = true
+            this.report('health', snap)
+        }
+    }
+
+    async report(reason, snap) {
+        try {
+            const data = snap || await this.healthReading()       // given: no wait (leave() closes the peers right after)
+            this.emit({ type: 'report', reason, report: Object.assign({ reason, token: this.config.token, health: this.health }, data) })
+        } catch (e) {}
+    }
+
     async stats() {
         const out = { inbound: { audio: 0, video: 0 }, lost: 0, received: 0, outbound: { audio: 0, video: 0 }, rtt: 0 }
         const read = async (pc, inbound) => {

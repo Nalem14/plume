@@ -548,6 +548,37 @@ Rectangle {
         Accessible.name: app.t.call_reconnecting
     }
 
+    // ---- the sound does not flow (engine › checkHealth): said in the call, until it does again ----------------
+    Rectangle {
+        id: soundAlert
+        readonly property var h: calls.health || {}
+        readonly property string text: [h.send === false ? app.t.call_sound_not_sent : "",
+                                        (h.receive || []).length ? app.t.call_sound_not_received.replace("%1", h.receive.join(", ")) : ""]
+                                       .filter(x => x).join(" ")
+        visible: !stage.preview && !stage.connecting && !stage.s.reconnecting && text !== ""
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: 70
+        width: Math.min(stage.width - 48, alertRow.implicitWidth + 32)
+        height: alertRow.implicitHeight + 20; radius: 16
+        color: "#4A1614"
+        border.width: 1; border.color: Qt.rgba(0.84, 0.27, 0.25, 0.6)
+        RowLayout {
+            id: alertRow
+            anchors.centerIn: parent
+            width: Math.min(implicitWidth, soundAlert.width - 32)
+            spacing: 10
+            Icon { name: "warning"; size: 18; color: "#F6C9C7"; Layout.alignment: Qt.AlignTop }
+            Text {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 640
+                text: soundAlert.text; color: "#F6C9C7"; font.pixelSize: 13; font.weight: Font.DemiBold
+                wrapMode: Text.WordWrap; lineHeight: 1.15
+            }
+        }
+        Accessible.role: Accessible.AlertMessage
+        Accessible.name: text
+    }
+
     // ---- who is in the call ----------------------------------------------------------------------------------
     Rectangle {
         id: peoplePanel

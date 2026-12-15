@@ -121,6 +121,8 @@ class Call(QObject):
             "labels": self._labels, "people": self._people, "avatars": self._avatars,
             "selfAvatar": self._avatars.get(self.talk.user, ""),
             "mic": self._devices.get("mic", ""), "camera": self._devices.get("camera", ""),
+            "speaker": self._devices.get("speaker", ""), "micLabel": self._devices.get("mic_label", ""),
+            "cameraLabel": self._devices.get("camera_label", ""), "speakerLabel": self._devices.get("speaker_label", ""),
             "blur": self._blur, "vision": self._vision,
         }
         self.bridge = Bridge(config, self)
