@@ -15,9 +15,11 @@ Usage: plume [--mail | --calendar | --contacts | --notes | --tasks | --passwords
        plume --edition=mail|calendar|contacts [arguments as above]   (orneos-mail, orneos-calendar, orneos-contacts)
        plume --self-test=<report file>   (the packages' check: the views load, Chromium starts; then quits)
 """
+import faulthandler
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -35,6 +37,7 @@ from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent  # noqa: E402
 from PySide6.QtQuickControls2 import QQuickStyle  # noqa: E402
 from PySide6.QtWebEngineQuick import QtWebEngineQuick  # noqa: E402
+import shiboken6  # noqa: E402
 
 from plume_core import VERSION  # noqa: E402
 from plume_core.agenda import Agenda  # noqa: E402
@@ -142,12 +145,40 @@ def self_test(engine, suite, report):
     return 0 if all(results.values()) else 1
 
 
+FROZEN_AFTER = 10
+
+
+def watch_window(app):
+    """A window that stops answering (beach ball, « ne répond pas ») writes, after FROZEN_AFTER seconds, every
+    thread's Python stack to Plume's log (launch.py: ~/Library/Logs/Plume.log, %LOCALAPPDATA%\\Orneos\\State\\plume.log),
+    once per freeze: what the window's thread was doing and what the others hold. faulthandler writes it from a thread
+    of its own that needs no Python lock (a deadlock writes too: 15/12, two freezes of Meet without any trace)."""
+    out = sys.stderr
+    try:
+        out.fileno()
+    except (AttributeError, OSError, ValueError):
+        return None
+
+    def beat():
+        faulthandler.cancel_dump_traceback_later()
+        try:
+            faulthandler.dump_traceback_later(FROZEN_AFTER, repeat=False, file=out, exit=False)
+        except (OSError, ValueError, RuntimeError):
+            pass
+    timer = QTimer(app)
+    timer.timeout.connect(beat)
+    timer.start(1000)
+    beat()
+    app.aboutToQuit.connect(faulthandler.cancel_dump_traceback_later)
+    app.aboutToQuit.connect(timer.stop)
+    return timer
+
+
 def main():
     args = sys.argv[1:]
     report = next((a.split("=", 1)[1] for a in args if a.startswith("--self-test=")), None)
     if report is not None and sys.stderr is not None:
-        import faulthandler  # noqa: PLC0415 - a crash of the CI's self-test says where (Python's stack, every thread)
-        faulthandler.enable(all_threads=True)
+        faulthandler.enable(all_threads=True)    # a crash of the CI's self-test says where (Python's stack, every thread)
     edition = next((a.split("=", 1)[1] for a in args if a.startswith("--edition=")), "")
     if edition not in ("", *MODULES):
         print("plume: --edition is mail, calendar or contacts", file=sys.stderr)
@@ -314,7 +345,15 @@ def main():
         app.open_with(plume.handle_args)
     plume.handle_args(args)
     sync.refresh()
-    return app.exec()
+    watch_window(app)
+    # which Plume wrote what follows, and when (the log keeps several launches)
+    print(f"plume {VERSION} started {time.strftime('%Y-%m-%d %H:%M:%S %z')} ({sys.platform})", file=sys.stderr, flush=True)
+    code = app.exec()
+    # the window and its views before the objects they read (plume, theme, mail…): Python would free those first,
+    # and every binding still alive said « Cannot read property … of null » (4 000 lines a quit, the log of a freeze
+    # emptied past 1 MB with them)
+    shiboken6.delete(engine)
+    return code
 
 
 if __name__ == "__main__":

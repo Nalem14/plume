@@ -197,6 +197,10 @@ Popup {
         }
     }
 
-    Keys.onRightPressed: if (index < items.length - 1) index++
-    Keys.onLeftPressed: if (index > 0) index--
+    // ← → turn the pages (on an item of the window: a Popup takes no Keys of its own)
+    Item {
+        focus: true
+        Keys.onRightPressed: if (dialog.index < dialog.items.length - 1) dialog.index++
+        Keys.onLeftPressed: if (dialog.index > 0) dialog.index--
+    }
 }

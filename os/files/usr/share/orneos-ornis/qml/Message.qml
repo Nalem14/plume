@@ -20,9 +20,11 @@ Item {
     property int version: -1
     readonly property bool olderShown: version >= 0 && version < versions.length - 1
     readonly property string answer: olderShown ? String(versions[version].content || "") : String(message.content || "")
-    function lookPictures() { if (ornisLoader.item) ornisLoader.item.lookPictures() }
-    onAnswerChanged: Qt.callLater(lookPictures)          // its pictures (picturesLoader), once the text is set
-    onStreamingChanged: Qt.callLater(lookPictures)
+    // its pictures (picturesLoader), once the text is set; a Timer of this row, not Qt.callLater: a row gone in the
+    // meantime (the list scrolled, a new conversation) takes its Timer with it, instead of a call in a dead context
+    Timer { id: lookTimer; interval: 0; onTriggered: if (ornisLoader.item) ornisLoader.item.lookPictures() }
+    onAnswerChanged: lookTimer.restart()
+    onStreamingChanged: lookTimer.restart()
     onVersionsChanged: version = -1
     property bool streaming
     // Bot chat: only the « is typing » pose — no tools, thoughts or computer cards
@@ -164,7 +166,7 @@ Item {
                     model: (msg.message.files || []).slice().reverse()     // right to left: the first one ends up first
                     AttachmentChip {
                         required property var modelData
-                        name: modelData.name; kind: modelData.kind; thumb: modelData.thumb
+                        name: modelData.name || ""; kind: modelData.kind || ""; thumb: modelData.thumb || ""
                         openable: msg.localFiles || modelData.file_id !== "" || (modelData.kind === "image" && modelData.thumb !== "")
                         // an image opens in large here (the viewer); any other file where it is kept, in the Drive
                         onOpenRequested: {

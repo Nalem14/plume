@@ -208,8 +208,8 @@ Rectangle {
             x = p.x; y = p.y
             open()
         }
-        OMenuItem { text: app.t.folder_rename; iconName: "edit"; enabled: vault.online && !folderMenu.folder.pending; onTriggered: folderDialog.ask(folderMenu.folder.id, folderMenu.folder.label) }
-        OMenuItem { text: app.t.folder_delete; iconName: "trash"; enabled: vault.online && !folderMenu.folder.pending; onTriggered: deleteFolder.ask(app.t.folder_delete_title.replace("%1", folderMenu.folder.label), app.t.folder_delete_text, [{ id: "cancel", text: app.t.cancel }, { id: "yes", text: app.t.folder_delete, kind: "danger" }], () => vault.deleteFolder(folderMenu.folder.id)) }
+        OMenuItem { text: app.t.folder_rename; iconName: "edit"; enabled: vault.online && !(folderMenu.folder && folderMenu.folder.pending); onTriggered: folderDialog.ask(folderMenu.folder.id, folderMenu.folder.label) }
+        OMenuItem { text: app.t.folder_delete; iconName: "trash"; enabled: vault.online && !(folderMenu.folder && folderMenu.folder.pending); onTriggered: deleteFolder.ask(app.t.folder_delete_title.replace("%1", folderMenu.folder.label), app.t.folder_delete_text, [{ id: "cancel", text: app.t.cancel }, { id: "yes", text: app.t.folder_delete, kind: "danger" }], () => vault.deleteFolder(folderMenu.folder.id)) }
     }
     ChoiceDialog { id: deleteFolder }
 

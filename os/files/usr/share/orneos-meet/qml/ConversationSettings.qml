@@ -108,14 +108,14 @@ Popup {
         property string iconName
         property string lead
         property bool on
-        signal toggled(bool value)
+        signal switched(bool value)        // not « toggled »: AbstractButton has one (invalid override)
         Layout.fillWidth: true
         implicitHeight: Math.max(48, texts.implicitHeight + 20)
         hoverEnabled: true
         Accessible.role: Accessible.CheckBox
         Accessible.checked: on
         Accessible.description: lead
-        onClicked: if (enabled) toggled(!on)
+        onClicked: if (enabled) switched(!on)
         background: Rectangle { radius: 8; color: (sw.hovered || sw.visualFocus) && sw.enabled ? dialog.c.hover : "transparent" }
         contentItem: RowLayout {
             spacing: 12
@@ -136,7 +136,7 @@ Popup {
                 enabled: sw.enabled
                 checked: sw.on
                 // the line's value stays the truth (an answer of the cloud may put it back)
-                onToggled: { sw.toggled(checked); checked = Qt.binding(() => sw.on) }
+                onToggled: { sw.switched(checked); checked = Qt.binding(() => sw.on) }
             }
         }
     }
@@ -459,26 +459,26 @@ Popup {
                     visible: !!dialog.can.calls && dialog.room.type !== 6
                     iconName: "phone"; text: app.t.rs_notify_calls; lead: app.t.rs_notify_calls_lead
                     on: !!dialog.room.notifyCalls
-                    onToggled: v => meet.setNotifyCalls(v)
+                    onSwitched: v => meet.setNotifyCalls(v)
                 }
                 SwitchRow {
                     visible: !!dialog.can.important
                     iconName: "flag"; text: app.t.rs_important; lead: app.t.rs_important_lead
                     on: !!dialog.room.important
-                    onToggled: v => meet.setImportant(v)
+                    onSwitched: v => meet.setImportant(v)
                 }
                 SwitchRow {
                     visible: !!dialog.can.sensitive
                     iconName: "eye"; text: app.t.rs_sensitive; lead: app.t.rs_sensitive_lead
                     on: !!dialog.room.sensitive
-                    onToggled: v => meet.setSensitive(v)
+                    onSwitched: v => meet.setSensitive(v)
                 }
             }
 
             Group {
                 title: app.t.rs_tidy
-                SwitchRow { iconName: "star"; text: app.t.rs_favorite; lead: app.t.rs_favorite_lead; on: !!dialog.room.favorite; onToggled: v => meet.setFavorite(v) }
-                SwitchRow { iconName: "archive"; text: app.t.rs_archived; lead: app.t.rs_archived_lead; on: !!dialog.room.archived; onToggled: v => meet.setArchived(v) }
+                SwitchRow { iconName: "star"; text: app.t.rs_favorite; lead: app.t.rs_favorite_lead; on: !!dialog.room.favorite; onSwitched: v => meet.setFavorite(v) }
+                SwitchRow { iconName: "archive"; text: app.t.rs_archived; lead: app.t.rs_archived_lead; on: !!dialog.room.archived; onSwitched: v => meet.setArchived(v) }
             }
 
             Group {
@@ -548,12 +548,12 @@ Popup {
                     visible: !!dialog.can.listable
                     iconName: "people"; text: app.t.rs_listable; lead: app.t.rs_listable_lead
                     on: (dialog.room.listable || 0) > 0
-                    onToggled: v => meet.setListable(v ? 1 : 0)
+                    onSwitched: v => meet.setListable(v ? 1 : 0)
                 }
                 SwitchRow {
                     iconName: "globe"; text: app.t.public_link; lead: app.t.public_link_lead
                     on: !!dialog.room["public"]
-                    onToggled: v => meet.setPublic(v)
+                    onSwitched: v => meet.setPublic(v)
                 }
                 ColumnLayout {
                     visible: !!dialog.room["public"]
@@ -564,7 +564,7 @@ Popup {
                         iconName: "lock"; text: app.t.password
                         lead: dialog.room.hasPassword ? app.t.password_on : app.t.password_lead
                         on: !!dialog.room.hasPassword
-                        onToggled: v => { if (v) passwordDialog.ask(); else meet.setPassword("") }
+                        onSwitched: v => { if (v) passwordDialog.ask(); else meet.setPassword("") }
                     }
                     ActionRow {
                         visible: !!dialog.room.hasPassword
@@ -603,7 +603,7 @@ Popup {
                 SwitchRow {
                     iconName: "clock"; text: app.t.rs_lobby; lead: app.t.lobby_lead
                     on: dialog.room.lobby === 1
-                    onToggled: v => meet.setLobby(v)
+                    onSwitched: v => meet.setLobby(v)
                 }
                 ColumnLayout {
                     visible: dialog.room.lobby === 1
@@ -662,12 +662,12 @@ Popup {
                     visible: !!dialog.can.mentions
                     iconName: "people"; text: app.t.rs_mention_all; lead: app.t.rs_mention_all_lead
                     on: !!dialog.room.mentionModerators
-                    onToggled: v => meet.setMentionModerators(v)
+                    onSwitched: v => meet.setMentionModerators(v)
                 }
                 SwitchRow {
                     iconName: "lock"; text: app.t.rs_lock; lead: app.t.read_only_lead
                     on: !!dialog.room.readOnly
-                    onToggled: v => meet.setReadOnly(v)
+                    onSwitched: v => meet.setReadOnly(v)
                 }
             }
         }
@@ -746,7 +746,7 @@ Popup {
                         lead: bots.about(modelData) + (modelData.state === 2 ? " · " + app.t.rs_bot_always : "")
                         on: modelData.state !== 0
                         enabled: modelData.state !== 2
-                        onToggled: v => meet.setBot(modelData.id, v)
+                        onSwitched: v => meet.setBot(modelData.id, v)
                     }
                 }
                 AbstractButton {
@@ -771,7 +771,7 @@ Popup {
                         text: modelData.name
                         lead: bots.about(modelData)
                         on: modelData.state !== 0
-                        onToggled: v => meet.setBot(modelData.id, v)
+                        onSwitched: v => meet.setBot(modelData.id, v)
                     }
                 }
             }
@@ -910,7 +910,7 @@ Popup {
                 SwitchRow {
                     iconName: "pin"; text: app.t.rs_preserve; lead: app.t.rs_preserve_lead
                     on: !!dialog.room.preserved
-                    onToggled: v => meet.setPreserved(v)
+                    onSwitched: v => meet.setPreserved(v)
                 }
             }
             Group {

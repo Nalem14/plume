@@ -44,6 +44,8 @@ seul `/usr/bin/plume`, `eu.orneos.plume.desktop` et son icône, que l'image n'a 
 | `linux/build.sh` | AppImage (qui s'ajoute elle-même au menu) et `.deb` (`/opt/plume`). |
 | `linux/rpm.sh` | `.rpm` noarch : les sources sur le Qt de Fedora, dans `/usr/lib/orneos-plume`. |
 
+**Journal et gels.** Lancé depuis le Finder ou le menu Démarrer, Plume écrit ce qu'il afficherait dans un fichier (`launch.py`) : `~/Library/Logs/Plume.log` sur Mac, `%LOCALAPPDATA%\Orneos\State\plume.log` sur Windows, `~/.local/state/orneos/plume.log` sous Linux, vidé au-delà de 1 Mo. Chaque lancement y écrit une ligne `plume <version> started <date>`. Si la fenêtre ne répond plus pendant 10 s, le garde (`plume.watch_window`) y écrit la pile Python de chaque fil, une fois par gel, depuis un fil qui n'a pas besoin du verrou de Python, donc même dans un interblocage. À la fermeture, le moteur QML est détruit avant les objets qu'il lit : plus de milliers de « Cannot read property … of null » qui effaçaient le reste. Pour un gel, demandez ce fichier ; sur Mac, ajoutez-y un échantillon pris pendant le gel (Moniteur d'activité, Plume, « Échantillonner le processus »). Banc : `os/tests/plume/quittest.py`.
+
 macOS : `Plume.app` vient de `plume.spec` (`Info.plist` : `mailto`, `webcal`, `orneos`, `.ics`). La CI le signe
 « ad hoc » et le met dans un DMG.
 

@@ -90,7 +90,6 @@ messages["duo"] = [msg(14, "johnny", "https://www.prepmymeal.fr/produits/plats_c
 engine = QQmlApplicationEngine()
 warnings = []
 engine.warnings.connect(lambda ws: warnings.extend(w.toString() for w in ws))
-bundle.add_images(engine, library)
 for name, obj in meet.context.items():
     engine.rootContext().setContextProperty(name, obj)
 engine.load(QUrl.fromLocalFile(os.path.join(MEET, "qml", "Main.qml")) if not hasattr(meet, "window") else QUrl.fromLocalFile(str(meet.window)))
