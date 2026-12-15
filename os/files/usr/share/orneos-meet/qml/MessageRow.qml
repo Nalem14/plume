@@ -18,7 +18,8 @@ Item {
     readonly property var c: theme.c
     required property var model
     required property int index
-    readonly property var m: model
+    // the row as one JS object (MessageModel.ROW: made once, read at native speed); a list of another kind: as it is
+    readonly property var m: model.row !== undefined ? model.row : model
     readonly property bool mine: m.self
     // a group or a public conversation: the lines of a workspace, not bubbles
     readonly property bool channel: meet.room.type === 2 || meet.room.type === 3
@@ -52,7 +53,7 @@ Item {
         } catch (e) { return null }
     }
     function paint(html) { return String(html || "").replace(/~(acc|quo|chf|chb|mef|meb|lin|thb)~/g, (_, k) => row.ink[k]) }
-    readonly property bool hovering: hover.hovered || actions.hovered || moreMenu.opened || picker.opened
+    readonly property bool hovering: hover.hovered || actions.hovered || (!!moreMenu.item && moreMenu.item.opened) || (!!picker.item && picker.item.opened)
     property bool compact: false
     property bool inThread: false
     readonly property bool isVoice: m.voice && m.files.length > 0
@@ -175,10 +176,12 @@ Item {
                     source: row.hook ? row.hook.avatar : row.m.avatar
                     name: row.hook ? row.hook.name : row.m.name
                 }
-                BotFace {
-                    visible: !row.m.grouped && !!parent.botFace
-                    size: parent.implicitWidth
-                    face: parent.botFace || ({})
+                Loader {
+                    id: botFaceLoader
+                    active: !row.m.grouped && !!parent.botFace; visible: active
+                    readonly property var face: parent.botFace
+                    readonly property real faceSize: parent.implicitWidth
+                    sourceComponent: Component { BotFace { size: botFaceLoader.faceSize; face: botFaceLoader.face || ({}) } }
                 }
                 // a group: the time of a message that follows another, in the margin on hover (Slack)
                 Text {
@@ -254,7 +257,7 @@ Item {
                                 const pictures = (row.album.length > 1 ? row.album : row.m.files).filter(f => (f.preview || f.local) && String(f.mime).startsWith("image/"))
                                 if (pictures.length === 1) row.menuFile = pictures[0]
                             }
-                            moreMenu.popupAt(bubble, true)
+                            row.showMenu(bubble)
                         }
                     }
                     Surface {
@@ -324,124 +327,130 @@ Item {
 
                         // a voice message: play, its real waveform (a click moves there), its length, the speed,
                         // and « Texte »: what it says, by Ornis
-                        ColumnLayout {
-                            id: voiceBox
-                            visible: row.isVoice
+                        // made only for a voice message (61 items: never for every row shown)
+                        Loader {
+                            active: row.isVoice; visible: active
                             Layout.preferredWidth: 270
-                            spacing: 6
-                            readonly property bool mine: voice.playing === row.m.key
-                            readonly property var wave: { voice.waveRev; return row.isVoice ? voice.wave(row.m.key, row.m.files[0]) : ({}) }
-                            readonly property var peaks: wave.peaks || []
-                            readonly property string text: { voice.textRev; return row.isVoice ? voice.transcript(row.m.key) : "" }
-                            readonly property bool reading: { voice.textRev; return row.isVoice && voice.transcribing(row.m.key) }
-                            readonly property string textError: { voice.textRev; return row.isVoice ? voice.transcriptError(row.m.key) : "" }
-                            readonly property color ink: row.onRight ? row.c.actionText : row.c.text
-                            readonly property color soft: row.onRight ? Qt.alpha(row.c.actionText, 0.8) : row.c.muted
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 10
-                                AbstractButton {
-                                    implicitWidth: 36; implicitHeight: 36
-                                    enabled: voice.available
-                                    onClicked: voice.play(row.m.key, row.m.files[0])
-                                    Accessible.name: voiceBox.mine && !voice.isPaused ? app.t.voice_pause : app.t.voice_play
-                                    background: Rectangle { radius: 18; color: row.onRight ? Qt.alpha("white", 0.22) : row.c.tint }
-                                    contentItem: Item {
-                                        BusyIndicator { anchors.centerIn: parent; running: voice.loading === row.m.key; visible: running; implicitWidth: 22; implicitHeight: 22 }
-                                        Icon {
-                                            anchors.centerIn: parent; visible: voice.loading !== row.m.key
-                                            name: voiceBox.mine && !voice.isPaused ? "pause" : "play"; size: 16
-                                            color: row.onRight ? row.c.actionText : row.c.tintText
-                                        }
-                                    }
-                                }
+                            sourceComponent: Component {
                                 ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 4
-                                    // the peaks of the file itself (before they are read: a quiet flat line)
-                                    Item {
-                                        id: waveArea
+                                    id: voiceBox
+                                width: parent ? parent.width : 270
+                                    spacing: 6
+                                    readonly property bool mine: voice.playing === row.m.key
+                                    readonly property var wave: { voice.waveRev; return row.isVoice ? voice.wave(row.m.key, row.m.files[0]) : ({}) }
+                                    readonly property var peaks: wave.peaks || []
+                                    readonly property string text: { voice.textRev; return row.isVoice ? voice.transcript(row.m.key) : "" }
+                                    readonly property bool reading: { voice.textRev; return row.isVoice && voice.transcribing(row.m.key) }
+                                    readonly property string textError: { voice.textRev; return row.isVoice ? voice.transcriptError(row.m.key) : "" }
+                                    readonly property color ink: row.onRight ? row.c.actionText : row.c.text
+                                    readonly property color soft: row.onRight ? Qt.alpha(row.c.actionText, 0.8) : row.c.muted
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        implicitHeight: 24
-                                        Row {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            spacing: 2
-                                            Repeater {
-                                                model: 36
-                                                Rectangle {
-                                                    required property int index
-                                                    readonly property real level: voiceBox.peaks.length ? voiceBox.peaks[index] : 0.12
-                                                    width: Math.max(2, (waveArea.width - 70) / 36); radius: width / 2
-                                                    height: 3 + 20 * level
+                                        spacing: 10
+                                        AbstractButton {
+                                            implicitWidth: 36; implicitHeight: 36
+                                            enabled: voice.available
+                                            onClicked: voice.play(row.m.key, row.m.files[0])
+                                            Accessible.name: voiceBox.mine && !voice.isPaused ? app.t.voice_pause : app.t.voice_play
+                                            background: Rectangle { radius: 18; color: row.onRight ? Qt.alpha("white", 0.22) : row.c.tint }
+                                            contentItem: Item {
+                                                BusyIndicator { anchors.centerIn: parent; running: voice.loading === row.m.key; visible: running; implicitWidth: 22; implicitHeight: 22 }
+                                                Icon {
+                                                    anchors.centerIn: parent; visible: voice.loading !== row.m.key
+                                                    name: voiceBox.mine && !voice.isPaused ? "pause" : "play"; size: 16
+                                                    color: row.onRight ? row.c.actionText : row.c.tintText
+                                                }
+                                            }
+                                        }
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 4
+                                            // the peaks of the file itself (before they are read: a quiet flat line)
+                                            Item {
+                                                id: waveArea
+                                                Layout.fillWidth: true
+                                                implicitHeight: 24
+                                                Row {
                                                     anchors.verticalCenter: parent.verticalCenter
-                                                    Behavior on height { NumberAnimation { duration: 180 } }
-                                                    color: {
-                                                        const done = voiceBox.mine && (index + 0.5) / 36 <= voice.progress
-                                                        return row.onRight ? (done ? "white" : Qt.alpha("white", 0.45)) : (done ? row.c.action : row.c.accentLine)
+                                                    spacing: 2
+                                                    Repeater {
+                                                        model: 36
+                                                        Rectangle {
+                                                            required property int index
+                                                            readonly property real level: voiceBox.peaks.length ? voiceBox.peaks[index] : 0.12
+                                                            width: Math.max(2, (waveArea.width - 70) / 36); radius: width / 2
+                                                            height: 3 + 20 * level
+                                                            anchors.verticalCenter: parent.verticalCenter
+                                                            Behavior on height { NumberAnimation { duration: 180 } }
+                                                            color: {
+                                                                const done = voiceBox.mine && (index + 0.5) / 36 <= voice.progress
+                                                                return row.onRight ? (done ? "white" : Qt.alpha("white", 0.45)) : (done ? row.c.action : row.c.accentLine)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    enabled: voice.available
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: mouse => voice.seek(row.m.key, row.m.files[0], mouse.x / width)
+                                                }
+                                            }
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+                                                Text { textFormat: Text.PlainText
+                                                    text: voiceBox.mine ? app.duration(voice.position) + " / " + app.duration(voice.duration || Math.round((voiceBox.wave.ms || 0) / 1000))
+                                                          : voiceBox.wave.ms ? app.duration(Math.max(1, Math.round(voiceBox.wave.ms / 1000))) : app.t.voice_message
+                                                    font.family: "JetBrains Mono"; font.pixelSize: 11
+                                                    color: voiceBox.soft
+                                                }
+                                                Item { Layout.fillWidth: true }
+                                                // the speed, while it plays: 1× → 1.5× → 2×
+                                                AbstractButton {
+                                                    visible: voiceBox.mine
+                                                    implicitWidth: speedText.implicitWidth + 12; implicitHeight: 18
+                                                    onClicked: voice.cycle_speed()
+                                                    Accessible.name: app.t.voice_speed
+                                                    ToolTip.visible: hovered; ToolTip.text: app.t.voice_speed; ToolTip.delay: 500
+                                                    background: Rectangle { radius: 9; color: row.onRight ? Qt.alpha("white", 0.22) : row.c.tint }
+                                                    contentItem: Text {
+                                                        id: speedText
+                                                        text: Number(voice.speed).toLocaleString(Qt.locale(), "f", voice.speed % 1 ? 1 : 0) + "×"
+                                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                                        font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold
+                                                        color: row.onRight ? row.c.actionText : row.c.tintText
+                                                    }
+                                                }
+                                                AbstractButton {
+                                                    visible: !voiceBox.text && !row.m.pending
+                                                    implicitWidth: textLabel.implicitWidth + 12; implicitHeight: 18
+                                                    enabled: !voiceBox.reading
+                                                    onClicked: voice.transcribe(row.m.key, row.m.files[0])
+                                                    ToolTip.visible: hovered; ToolTip.text: app.t.voice_text_tip; ToolTip.delay: 500
+                                                    background: Rectangle { radius: 9; color: parent.hovered ? (row.onRight ? Qt.alpha("white", 0.22) : row.c.hover) : "transparent" }
+                                                    contentItem: Text {
+                                                        id: textLabel
+                                                        text: voiceBox.reading ? app.t.voice_text_working : app.t.voice_text
+                                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                                        font.pixelSize: 11; font.weight: Font.DemiBold
+                                                        color: voiceBox.soft
                                                     }
                                                 }
                                             }
                                         }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            enabled: voice.available
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: mouse => voice.seek(row.m.key, row.m.files[0], mouse.x / width)
-                                        }
                                     }
-                                    RowLayout {
+                                    TextEdit {
+                                        visible: voiceBox.text !== "" || voiceBox.textError !== ""
                                         Layout.fillWidth: true
-                                        spacing: 8
-                                        Text { textFormat: Text.PlainText
-                                            text: voiceBox.mine ? app.duration(voice.position) + " / " + app.duration(voice.duration || Math.round((voiceBox.wave.ms || 0) / 1000))
-                                                  : voiceBox.wave.ms ? app.duration(Math.max(1, Math.round(voiceBox.wave.ms / 1000))) : app.t.voice_message
-                                            font.family: "JetBrains Mono"; font.pixelSize: 11
-                                            color: voiceBox.soft
-                                        }
-                                        Item { Layout.fillWidth: true }
-                                        // the speed, while it plays: 1× → 1.5× → 2×
-                                        AbstractButton {
-                                            visible: voiceBox.mine
-                                            implicitWidth: speedText.implicitWidth + 12; implicitHeight: 18
-                                            onClicked: voice.cycle_speed()
-                                            Accessible.name: app.t.voice_speed
-                                            ToolTip.visible: hovered; ToolTip.text: app.t.voice_speed; ToolTip.delay: 500
-                                            background: Rectangle { radius: 9; color: row.onRight ? Qt.alpha("white", 0.22) : row.c.tint }
-                                            contentItem: Text {
-                                                id: speedText
-                                                text: Number(voice.speed).toLocaleString(Qt.locale(), "f", voice.speed % 1 ? 1 : 0) + "×"
-                                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                                                font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold
-                                                color: row.onRight ? row.c.actionText : row.c.tintText
-                                            }
-                                        }
-                                        AbstractButton {
-                                            visible: !voiceBox.text && !row.m.pending
-                                            implicitWidth: textLabel.implicitWidth + 12; implicitHeight: 18
-                                            enabled: !voiceBox.reading
-                                            onClicked: voice.transcribe(row.m.key, row.m.files[0])
-                                            ToolTip.visible: hovered; ToolTip.text: app.t.voice_text_tip; ToolTip.delay: 500
-                                            background: Rectangle { radius: 9; color: parent.hovered ? (row.onRight ? Qt.alpha("white", 0.22) : row.c.hover) : "transparent" }
-                                            contentItem: Text {
-                                                id: textLabel
-                                                text: voiceBox.reading ? app.t.voice_text_working : app.t.voice_text
-                                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                                                font.pixelSize: 11; font.weight: Font.DemiBold
-                                                color: voiceBox.soft
-                                            }
-                                        }
+                                        text: voiceBox.text || voiceBox.textError
+                                        textFormat: TextEdit.PlainText
+                                        readOnly: true; selectByMouse: true
+                                        wrapMode: TextEdit.Wrap
+                                        font.pixelSize: 13; font.italic: voiceBox.textError !== ""
+                                        color: voiceBox.textError ? (row.onRight ? voiceBox.soft : row.c.danger) : voiceBox.ink
                                     }
                                 }
-                            }
-                            TextEdit {
-                                visible: voiceBox.text !== "" || voiceBox.textError !== ""
-                                Layout.fillWidth: true
-                                text: voiceBox.text || voiceBox.textError
-                                textFormat: TextEdit.PlainText
-                                readOnly: true; selectByMouse: true
-                                wrapMode: TextEdit.Wrap
-                                font.pixelSize: 13; font.italic: voiceBox.textError !== ""
-                                color: voiceBox.textError ? (row.onRight ? voiceBox.soft : row.c.danger) : voiceBox.ink
                             }
                         }
 
@@ -615,12 +624,15 @@ Item {
                         }
 
                         // a poll
-                        PollCard {
-                            visible: !!row.m.poll
+                        Loader {
+                            active: !!row.m.poll; visible: active
                             Layout.fillWidth: true
-                            pollId: row.m.poll ? row.m.poll.id : ""
-                            question: row.m.poll ? row.m.poll.question : ""
-                            mine: row.onRight
+                            sourceComponent: Component { PollCard {
+                                width: parent ? parent.width : implicitWidth
+                                pollId: row.m.poll ? row.m.poll.id : ""
+                                question: row.m.poll ? row.m.poll.question : ""
+                                mine: row.onRight
+                            } }
                         }
                     }
                 }
@@ -832,12 +844,7 @@ Item {
         }
     }
 
-    readonly property bool isLastMine: {
-        const v = ListView.view
-        if (!v || !mine) return false
-        for (let i = index + 1; i < v.count; i++) if (v.model.get(i).self) return false
-        return true
-    }
+    readonly property bool isLastMine: mine && !!ListView.view && ListView.view.model.lastMine === index
 
     // on hover: quick reactions, answer, more
     Rectangle {
@@ -851,42 +858,52 @@ Item {
                        : row.onRight ? Math.max(8, parent.width - bubble.width - width - 30) : Math.min(parent.width - width - 8, bubble.width + 66)
         width: actionsRow.implicitWidth + 8
         height: 34
+        // its buttons are made when it first shows (52 items for each row otherwise)
+        property bool wanted: false
+        onVisibleChanged: if (visible) wanted = true
         radius: 10
         color: row.c.overlay
         border.width: 1; border.color: row.c.overlayLine
         z: 3
-        Row {
+        Loader {
             id: actionsRow
             anchors.centerIn: parent
-            spacing: 0
-            Repeater {
-                model: app.prefs.quick_reactions || []
-                AbstractButton {
-                    required property string modelData
-                    width: 30; height: 30
-                    onClicked: meet.react(row.m.id, modelData)
-                    contentItem: Text { textFormat: Text.PlainText; text: parent.modelData; font.pixelSize: 16; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                    background: Rectangle { radius: 8; color: parent.hovered ? row.c.hover : "transparent" }
+            active: actions.wanted
+            sourceComponent: Component {
+            Row {
+                spacing: 0
+                Repeater {
+                    model: app.prefs.quick_reactions || []
+                    AbstractButton {
+                        required property string modelData
+                        width: 30; height: 30
+                        onClicked: meet.react(row.m.id, modelData)
+                        contentItem: Text { textFormat: Text.PlainText; text: parent.modelData; font.pixelSize: 16; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        background: Rectangle { radius: 8; color: parent.hovered ? row.c.hover : "transparent" }
+                    }
                 }
+                OButton { kind: "quiet"; iconName: "smile"; height_: 30; tip: app.t.react; onClicked: { picker.active = true; picker.item.popupAt(actions, true) } }
+                OButton { kind: "quiet"; iconName: "reply"; height_: 30; tip: app.t.reply; visible: row.m.replyable; onClicked: row.replyWanted(row.m) }
+                // a group: answer in a thread straight from the bar (Slack), or open the one it starts
+                OButton { kind: "quiet"; iconName: "chat"; height_: 30
+                          tip: row.m.thread > 0 ? app.plural("replies_count", row.m.threadReplies) : app.t.thread_from
+                          visible: !!(row.channel && !row.inThread && (row.m.thread > 0 || (meet.room.threads && row.m.replyable)))
+                          onClicked: row.m.thread > 0 ? meet.openThread(row.m.thread, row.m.threadTitle || row.m.plain.slice(0, 60)) : row.threadWanted(row.m) }
+                OButton { kind: "quiet"; iconName: "more"; height_: 30; tip: app.t.more; onClicked: { row.menuFile = null; row.showMenu(actions) } }
             }
-            OButton { kind: "quiet"; iconName: "smile"; height_: 30; tip: app.t.react; onClicked: picker.popupAt(actions, true) }
-            OButton { kind: "quiet"; iconName: "reply"; height_: 30; tip: app.t.reply; visible: row.m.replyable; onClicked: row.replyWanted(row.m) }
-            // a group: answer in a thread straight from the bar (Slack), or open the one it starts
-            OButton { kind: "quiet"; iconName: "chat"; height_: 30
-                      tip: row.m.thread > 0 ? app.plural("replies_count", row.m.threadReplies) : app.t.thread_from
-                      visible: !!(row.channel && !row.inThread && (row.m.thread > 0 || (meet.room.threads && row.m.replyable)))
-                      onClicked: row.m.thread > 0 ? meet.openThread(row.m.thread, row.m.threadTitle || row.m.plain.slice(0, 60)) : row.threadWanted(row.m) }
-            OButton { kind: "quiet"; iconName: "more"; height_: 30; tip: app.t.more; onClicked: { row.menuFile = null; moreMenu.popupAt(actions, true) } }
+            }
         }
     }
 
-    EmojiPicker { id: picker; reactions: true; onPicked: emoji => meet.react(row.m.id, emoji) }
+    // the picker, the menu and the save dialog are made when first asked, never for each row shown: hundreds of rows
+    // each with its emojis, 15 menu items and a dialog stopped the window for seconds when a conversation opened (15/12)
+    Loader { id: picker; active: false; sourceComponent: Component { EmojiPicker { reactions: true; onPicked: emoji => meet.react(row.m.id, emoji) } } }
+    function showMenu(at) { moreMenu.active = true; moreMenu.item.popupAt(at, true) }
 
     function sendTo(place) { meet.askSendTo({ id: row.m.id, plain: row.m.plain || "", name: row.m.name || "" }, place) }
 
     property var menuFile: null      // the picture the menu's « Copier l'image » copies
-    MeetMenu {
-        id: moreMenu
+    Loader { id: moreMenu; active: false; sourceComponent: Component { MeetMenu {
         OMenuItem { text: app.t.copy_image; iconName: "copy"; visible: !!row.menuFile; onTriggered: meet.copyImage(row.menuFile) }
         OMenuItem { text: app.t.reply; iconName: "reply"; visible: row.m.replyable; onTriggered: row.replyWanted(row.m) }
         OMenuItem { text: app.t.copy_text; iconName: "copy"; visible: row.m.plain !== ""; onTriggered: app.copy(row.m.plain) }
@@ -910,7 +927,8 @@ Item {
         // in an album, the picture under the pointer (each one is its own message)
         OMenuItem { text: app.t.delete_message; iconName: "trash"; danger: true; visible: row.mine || meet.room.moderator
                     onTriggered: meet.remove(row.menuFile && row.menuFile.message ? row.menuFile.message : row.m.id) }
-    }
+    } } }
+
 
     function secondsToTomorrow() {
         const now = new Date()
@@ -921,16 +939,16 @@ Item {
         if (file.preview && String(file.mime).startsWith("image/")) row.imageWanted(file, [])
         else meet.openFile(file)
     }
-    function saveFile(file) { saver.file = file; saver.open() }
-    FileDialog {
-        id: saver
+    function saveFile(file) { saver.active = true; saver.item.file = file; saver.item.open() }
+    Loader { id: saver; active: false; sourceComponent: Component { FileDialog {
         property var file: ({})
         fileMode: FileDialog.SaveFile
         title: app.t.save_as
         currentFolder: Std.StandardPaths.writableLocation(Std.StandardPaths.DownloadLocation)
         selectedFile: Std.StandardPaths.writableLocation(Std.StandardPaths.DownloadLocation) + "/" + encodeURIComponent(file.name || "")
         onAccepted: meet.saveFile(file, String(selectedFile))
-    }
+    } } }
+
     function openLink(link) {
         if (link.startsWith("mention:")) {
             const parts = link.split(":")

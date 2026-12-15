@@ -622,13 +622,18 @@ Rectangle {
         // messages
         ListView {
             id: list
+            objectName: "chatList"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             model: meet.messages
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-            cacheBuffer: 1200
+            // rows ready above and below for a smooth scroll, made once the conversation is shown: at its opening they
+            // doubled the work (the rows on screen first)
+            cacheBuffer: warm ? 1200 : 0
+            property bool warm: false
+            Timer { id: warmUp; interval: 600; onTriggered: list.warm = true }
             property bool stick: true
             topMargin: 8; bottomMargin: 12
             delegate: MessageRow {
@@ -712,6 +717,8 @@ Rectangle {
                 target: meet
                 function onRoomChanged() {
                     if (meet.current === list.shownRoom) return
+                    list.warm = false
+                    warmUp.restart()
                     list.shownRoom = meet.current
                     list.unseen = 0
                     list.moved = false
@@ -775,10 +782,93 @@ Rectangle {
                     Text { id: unseenText; anchors.centerIn: parent; text: list.unseen > 99 ? "99+" : list.unseen; font.pixelSize: 11; font.weight: Font.DemiBold; color: "white" }
                 }
             }
+            // nothing here yet and the messages on their way: their shape, at the size of the real rows (MessageRow:
+            // a group as a channel, avatar 36 and the text beside it; one to one in bubbles, ours on the right), from
+            // the bottom as a conversation fills
+            Item {
+                id: chatSkeleton
+                objectName: "chatSkeleton"
+                anchors.fill: parent
+                anchors.topMargin: list.topMargin; anchors.bottomMargin: list.bottomMargin
+                clip: true
+                visible: list.count === 0 && meet.opening
+                readonly property bool channel: meet.room.type === 2 || meet.room.type === 3
+                readonly property color tone: Qt.alpha(pane.c.text, theme.dark ? 0.10 : 0.07)
+                readonly property real maxText: channel ? Math.min(width - (pane.compact ? 16 : 36) - 48, 920) : Math.min(width * (pane.compact ? 0.86 : 0.72), 680)
+                // what a conversation looks like: lines of text of their real lengths, ours one to one on the right
+                // grouped: the same person again, without photo or name (as MessageRow groups them)
+                readonly property var shapes: [{ lines: [0.62], mine: false }, { lines: [0.9, 0.48], mine: false, grouped: true }, { lines: [0.34], mine: true },
+                                               { lines: [0.74], mine: false }, { lines: [0.82, 0.88, 0.36], mine: true }, { lines: [0.44], mine: true, grouped: true },
+                                               { lines: [0.52], mine: false }, { lines: [0.86, 0.6], mine: false, grouped: true }, { lines: [0.3], mine: false, grouped: true }]
+                SequentialAnimation on opacity {
+                    running: chatSkeleton.visible; loops: Animation.Infinite
+                    NumberAnimation { from: 1; to: 0.55; duration: 900; easing.type: Easing.InOutSine }
+                    NumberAnimation { from: 0.55; to: 1; duration: 900; easing.type: Easing.InOutSine }
+                }
+                Column {
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    spacing: 0
+                    Repeater {
+                        model: chatSkeleton.shapes
+                        delegate: Item {
+                            id: shape
+                            required property var modelData
+                            readonly property bool ours: modelData.mine && !chatSkeleton.channel
+                            readonly property bool grouped: !!modelData.grouped
+                            readonly property real lineH: chatSkeleton.channel ? 20 : 19           // 14.5 / 14 px text
+                            readonly property real topY: grouped ? 1 : (chatSkeleton.channel ? 12 : 6)
+                            readonly property real head: grouped || ours ? 0 : (chatSkeleton.channel ? 21 : 19)
+                            width: parent.width
+                            height: lines.height + topY + head + (grouped ? 2 : (chatSkeleton.channel ? 6 : 2))
+                            // the photo (others', and every author of a group)
+                            Rectangle {
+                                visible: !shape.ours && !shape.grouped
+                                x: pane.compact ? 8 : (chatSkeleton.channel ? 20 : 16)
+                                y: shape.topY
+                                width: chatSkeleton.channel ? 36 : 32; height: width; radius: width / 2
+                                color: chatSkeleton.tone
+                            }
+                            // the author's name (a group, or the others' one to one), at the size of its text
+                            Rectangle {
+                                visible: !shape.ours && !shape.grouped
+                                x: (pane.compact ? 8 : (chatSkeleton.channel ? 20 : 16)) + (chatSkeleton.channel ? 48 : 42)
+                                y: shape.topY + 3
+                                width: chatSkeleton.channel ? 118 : 92; height: chatSkeleton.channel ? 11 : 10; radius: height / 2
+                                color: chatSkeleton.tone
+                            }
+                            // the text: a bubble one to one (ours tinted on the right), lines without a frame in a group
+                            Rectangle {
+                                id: lines
+                                readonly property real textW: chatSkeleton.maxText - (chatSkeleton.channel ? 0 : 24)
+                                readonly property real widest: Math.max.apply(null, shape.modelData.lines) * textW
+                                x: shape.ours ? parent.width - width - (pane.compact ? 8 : 16)
+                                   : (pane.compact ? 8 : (chatSkeleton.channel ? 20 : 16)) + (chatSkeleton.channel ? 48 : 42)
+                                y: shape.topY + shape.head
+                                width: chatSkeleton.channel ? textW : widest + 24
+                                height: shape.modelData.lines.length * shape.lineH + (chatSkeleton.channel ? 0 : 16)
+                                radius: 16
+                                color: chatSkeleton.channel ? "transparent" : (shape.ours ? Qt.alpha(pane.c.action, theme.dark ? 0.32 : 0.16) : Qt.alpha(pane.c.text, theme.dark ? 0.06 : 0.04))
+                                Repeater {
+                                    model: shape.modelData.lines
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        required property int index
+                                        x: chatSkeleton.channel ? 0 : 12
+                                        y: (chatSkeleton.channel ? 0 : 8) + index * shape.lineH + 5
+                                        width: modelData * lines.textW; height: 10; radius: 5
+                                        color: shape.ours ? Qt.alpha(pane.c.action, theme.dark ? 0.45 : 0.24) : chatSkeleton.tone
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             ColumnLayout {
+                objectName: "chatEmpty"
                 anchors.centerIn: parent
                 width: Math.min(360, parent.width - 40)
-                visible: list.count === 0
+                visible: list.count === 0 && !meet.opening
                 spacing: 10
                 Rectangle {
                     Layout.alignment: Qt.AlignHCenter
@@ -968,7 +1058,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 300
             clip: true
-            model: meet.allRooms.filter(r => r.canPost !== false && (!forward.query || String(r.name).toLowerCase().indexOf(forward.query) >= 0))
+            model: !forward.visible ? [] : meet.allRooms.filter(r => r.canPost !== false && (!forward.query || String(r.name).toLowerCase().indexOf(forward.query) >= 0))
             delegate: AbstractButton {
                 id: target
                 required property var modelData

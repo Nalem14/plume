@@ -10,6 +10,7 @@ render() returns {html, plain, files, poll, location, mentioned, emojiOnly}. Lin
 import html
 import json
 import re
+import urllib.parse
 
 URL = re.compile(r"(?<![\w/\"'=])(https?://[^\s<>\"']+[^\s<>\"'.,;:!?)\]])")
 EMOJI = re.compile(r"^(?:[\U0001F000-\U0001FAFF☀-➿⬀-⯿️‍\U0001F3FB-\U0001F3FF\s])+$")
@@ -181,6 +182,29 @@ def _file(p):
     }
 
 
+GUEST_FILE = re.compile(r"/apps/meet/file/([a-z0-9]{4,30})/")
+
+
+def guest_token(message, p):
+    m = GUEST_FILE.search(str(p.get("link") or ""))
+    return str(p.get("conversation") or message.get("token") or (m.group(1) if m else ""))
+
+
+def guest_file_url(server, fid, size=0):
+    """The address of a guest's file ("gf:<conversation>:<signed id>") on Meet's app, or of its preview at that size"""
+    _, token, signed = (fid.split(":", 2) + ["", ""])[:3]
+    query = f"?x={size}&y={size}" if size else ""
+    return f"{server}/index.php/apps/meet/file/{urllib.parse.quote(token)}/{urllib.parse.quote(signed)}{query}"
+
+
+def _guest_file(p, message):
+    """A guest's file: its id says where to ask for it ("gf:<conversation>:<signed id>", images.py and Library.download)"""
+    f = _file(p)
+    f["id"] = f"gf:{guest_token(message, p)}:{f['id']}"
+    f["path"] = ""
+    return f
+
+
 # themed=True: the colours are marks the view fills from its theme and the place of the message (MessageRow.paint):
 # our own message is a Klein bubble one to one, a plain row in a group; light or dark. A mention is a chip, as in
 # Slack: the accent's tint, saffron when it names us (or the whole conversation).
@@ -206,6 +230,8 @@ def render(message, me="", accent="#002FA7", mention="#002FA7", themed=False):
         kind = p.get("type")
         if kind == "file":
             files.append(_file(p))
+        elif kind == "talk-attachment" and GUEST_FILE.search(str(p.get("link") or "")):              # sent by a guest (Meet's GuestFileController): kept by our app, not Talk
+            files.append(_guest_file(p, message))
         elif kind == "talk-poll":
             poll = {"id": str(p.get("id", "")), "question": p.get("name", "")}
         elif kind == "geo-location":
@@ -220,7 +246,7 @@ def render(message, me="", accent="#002FA7", mention="#002FA7", themed=False):
         p = params.get(m.group(1))
         if not isinstance(p, dict):
             return m.group(0)
-        if p.get("type") == "file":
+        if p.get("type") in ("file", "talk-attachment"):
             return p.get("name", "")
         name = p.get("name", "")
         return ("@" + name) if m.group(1).startswith("mention") else name
@@ -243,8 +269,9 @@ def render(message, me="", accent="#002FA7", mention="#002FA7", themed=False):
         p = marks.get(m.group(1), {})
         kind = p.get("type", "")
         name = html.escape(p.get("name", ""))
-        if kind == "file":
-            return f'<a href="file:{html.escape(str(p.get("id", "")))}" style="color:{accent}">{name}</a>'
+        if kind in ("file", "talk-attachment"):
+            fid = _guest_file(p, message)["id"] if kind == "talk-attachment" and GUEST_FILE.search(str(p.get("link") or "")) else str(p.get("id", ""))
+            return f'<a href="file:{html.escape(fid)}" style="color:{accent}">{name}</a>'
         if m.group(1).startswith("mention") or m.group(1) == "actor" or kind in ("user", "guest", "call", "user-group", "circle"):
             target = f'mention:{html.escape(kind)}:{html.escape(str(p.get("id", "")))}'
             if not m.group(1).startswith("mention"):     # {actor} of a line of Talk: the name, as a link

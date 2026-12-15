@@ -16,6 +16,8 @@ import html
 import re
 import time
 import urllib.parse
+
+from meet_core import richtext
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
@@ -180,6 +182,8 @@ class Provider(QQuickAsyncImageProvider):
             if not url.startswith(talk.server + "/"):       # the account's password goes to our cloud only
                 return None
             status, raw = talk._call(url, headers={"Accept": "image/*"})
+        elif kind == "preview" and len(parts) >= 2 and parts[1].startswith("gf:"):     # a guest's file (Meet's app)
+            status, raw = talk._call(richtext.guest_file_url(talk.server, urllib.parse.unquote(parts[1]), 1024), headers={"Accept": "image/*"})
         elif kind == "preview" and len(parts) >= 2:
             query = urllib.parse.urlencode({"fileId": parts[1], "x": 1024, "y": 1024, "a": 1, "forceIcon": 0})
             status, raw = talk._call(f"{talk.server}/index.php/core/preview?{query}", headers={"Accept": "image/*"})

@@ -30,7 +30,7 @@ from PySide6.QtGui import QCursor, QGuiApplication, QWindow
 
 import cloud
 import system
-from qmlvalue import js_property
+from qmlvalue import JsCache, js_property
 from meet_core import api, richtext
 from meet_core.presence import Presence
 from meet_core.store import Store
@@ -65,6 +65,77 @@ def first_link(text, server=""):
     return "" if giphy_id(url) or (server and url.startswith(server + "/call/")) else url
 
 
+# what a conversation's details change at each reading without anything to show (its last ping, its session…)
+VOLATILE = {"lastPing", "sessionId", "lastActivity", "lastMessage", "lastReadMessage", "lastCommonReadMessage",
+            "unreadMessages", "unreadMention", "unreadMentionDirect", "participantFlags"}
+
+
+def _steady(room):
+    return {k: v for k, v in (room or {}).items() if k not in VOLATILE}
+
+
+class KeyedModel(QAbstractListModel):
+    """A list QML shows as a ListView (role modelData), changed row by row: a list of dicts given again whole moves,
+    inserts, removes and updates only what differs (by key). A JS array as a model is drawn again whole at each change:
+    every row of the conversations' list was made again each time one was read, and the list jumped to the top."""
+    ROLE = Qt.ItemDataRole.UserRole + 1
+
+    def __init__(self, key, parent=None):
+        super().__init__(parent)
+        self.rows = []
+        self.keys = []
+        self._key = key
+        self._js = JsCache()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def roleNames(self):
+        return {self.ROLE: b"modelData"}
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if role == self.ROLE and 0 <= index.row() < len(self.rows):
+            return self._js.get(self.rows[index.row()])
+        return None
+
+    def set_rows(self, rows):
+        self._js.keep_only(list(self.rows) + list(rows))
+        new_keys = [self._key(r) for r in rows]
+        if len(set(new_keys)) != len(new_keys):              # never twice the same key: the whole list again
+            self.beginResetModel()
+            self.rows, self.keys = list(rows), new_keys
+            self.endResetModel()
+            return
+        wanted = set(new_keys)
+        for i in range(len(self.keys) - 1, -1, -1):
+            if self.keys[i] not in wanted:
+                self.beginRemoveRows(QModelIndex(), i, i)
+                del self.rows[i], self.keys[i]
+                self.endRemoveRows()
+        for target, (key, row) in enumerate(zip(new_keys, rows)):
+            if target < len(self.keys) and self.keys[target] == key:
+                if self.rows[target] != row:
+                    self.rows[target] = row
+                    at = self.index(target)
+                    self.dataChanged.emit(at, at, [self.ROLE])
+                continue
+            if key in self.keys:
+                j = self.keys.index(key, target)
+                self.beginMoveRows(QModelIndex(), j, j, QModelIndex(), target)
+                self.keys.insert(target, self.keys.pop(j))
+                self.rows.insert(target, self.rows.pop(j))
+                self.endMoveRows()
+                if self.rows[target] != row:
+                    self.rows[target] = row
+                    at = self.index(target)
+                    self.dataChanged.emit(at, at, [self.ROLE])
+            else:
+                self.beginInsertRows(QModelIndex(), target, target)
+                self.keys.insert(target, key)
+                self.rows.insert(target, row)
+                self.endInsertRows()
+
+
 class MessageModel(QAbstractListModel):
     """The messages of the open conversation, oldest first. Rows are dicts (see Library._row)."""
     KEYS = ["key", "id", "actorType", "actorId", "name", "self", "time", "html", "plain", "system", "deleted",
@@ -72,11 +143,31 @@ class MessageModel(QAbstractListModel):
             "read", "mentioned", "emojiOnly", "voice", "gif", "link", "replyable", "ref", "avatar", "silent", "kind",
             "thread", "threadTitle", "threadReplies", "pinned", "album", "inAlbum"]
     ROLES = {Qt.ItemDataRole.UserRole + i: k.encode() for i, k in enumerate(KEYS)}
+    ROW = Qt.ItemDataRole.UserRole + 500      # the whole row as one JS object (MessageRow's m), made once per row
     ALBUM_SECONDS = 120           # pictures sent one after the other (a selection, a paste of several)
+
+    lastMineChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rows = []
+        self._js = JsCache()
+        # our last message (« Lu » under it): one index here rather than each row looking at all those after it
+        self._last_mine = -1
+        for signal in (self.modelReset, self.rowsInserted, self.rowsRemoved, self.rowsMoved, self.dataChanged):
+            signal.connect(self._recount)
+
+    def _recount(self, *_):
+        i = len(self.rows) - 1
+        while i >= 0 and not self.rows[i].get("self"):
+            i -= 1
+        if i != self._last_mine:
+            self._last_mine = i
+            self.lastMineChanged.emit()
+
+    @Property(int, notify=lastMineChanged)
+    def lastMine(self):
+        return self._last_mine
 
     @staticmethod
     def _picture(row):
@@ -116,11 +207,15 @@ class MessageModel(QAbstractListModel):
 
     def _changed(self, indices):
         for i in indices:
+            if 0 <= i < len(self.rows):
+                self._js.forget(self.rows[i])       # changed in place (an album, reactions…): its JS object again
             idx = self.index(i, 0)
             self.dataChanged.emit(idx, idx)
 
     def roleNames(self):
-        return {k: QByteArray(v) for k, v in self.ROLES.items()}
+        names = {k: QByteArray(v) for k, v in self.ROLES.items()}
+        names[self.ROW] = QByteArray(b"row")
+        return names
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
@@ -128,6 +223,8 @@ class MessageModel(QAbstractListModel):
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid() or not (0 <= index.row() < len(self.rows)):
             return None
+        if role == self.ROW:
+            return self._js.get(self.rows[index.row()])
         key = self.ROLES.get(role)
         return self.rows[index.row()].get(key.decode()) if key else None
 
@@ -135,6 +232,7 @@ class MessageModel(QAbstractListModel):
         self.beginResetModel()
         self.rows = list(rows)
         self._regroup()
+        self._js.keep_only(self.rows)
         self.endResetModel()
 
     def append(self, rows):
@@ -209,6 +307,7 @@ class Library(QObject):
     latestShown = Signal()            # back from a message far up: the newest messages are in the list again
     arrivedHere = Signal(int)         # messages of others in the open conversation (the view counts them when up)
     detachedChanged = Signal()
+    openingChanged = Signal()         # a conversation with nothing here yet waits for its messages (its loading shape)
     reactorsRead = Signal(int, "QVariantMap")   # message id, {emoji: [names]} (who reacted, for the tooltip)
     pollChanged = Signal(str)
     searchDone = Signal("QVariantList")
@@ -230,6 +329,14 @@ class Library(QObject):
         self.app = app
         self._t = app.t
         self.model = MessageModel(self)
+        # the conversations' list, changed row by row (KeyedModel), once per turn of the event loop however many
+        # changes came together
+        self._rooms_model = KeyedModel(lambda r: ("h:" + str(r.get("header")) + ":" + str(r.get("sectionId") or "")) if r.get("header") else r.get("token"), self)
+        self._rooms_timer = QTimer(self)
+        self._rooms_timer.setSingleShot(True)
+        self._rooms_timer.setInterval(0)
+        self._rooms_timer.timeout.connect(lambda: self._rooms_model.set_rows(self.rooms))
+        self.changed.connect(self._rooms_timer.start)
         self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="meet")
         self._ran.connect(lambda job: job(), Qt.ConnectionType.QueuedConnection)
         self._talk = None
@@ -264,6 +371,7 @@ class Library(QObject):
         self._caught = 0              # the generation whose catch-up is in (its room read may not undo the read)
         self._prefetching = set()     # conversations read ahead (not open)
         self._detached = False        # the list shows messages far up (a jump): the newest are only in the store
+        self._opening = False         # opened with nothing here: its messages are on their way
         self._missed_told = {}        # token -> id of the last « call_missed » told
         self._reactors = {}           # (token, message id) -> {emoji: [names]}
         self._jump_after = 0          # a link to a message: shown once the conversation is open
@@ -607,6 +715,11 @@ class Library(QObject):
             return self._in_sections(rows)
         return rows
 
+    @Property(QObject, constant=True)
+    def roomsModel(self):
+        """The conversations' list as the sidebar shows it (rooms, row by row)."""
+        return self._rooms_model
+
     # ---- the list in sections, as Meet web: Groupes (and the person's own sections), Conversations, Bots ----------
     @Property(bool, notify=changed)
     def sectioned(self):
@@ -903,7 +1016,10 @@ class Library(QObject):
         preview = ""
         if isinstance(last, dict) and last:
             parts = richtext.render(last, self._talk.user if self._talk else "")
-            text = parts["plain"]
+            # one line without its marks, as Meet web's list (M.preview): « **maquette** » reads « maquette »
+            text = re.sub(r"```[\s\S]*?```", "…", parts["plain"])
+            text = re.sub(r"[*_~`>#]+", "", text) if not parts["files"] else text
+            text = re.sub(r"\s+", " ", text).strip()
             if parts["files"] and not text.strip("{} "):
                 text = "📎 " + parts["files"][0]["name"]
             if last.get("systemMessage"):
@@ -1433,6 +1549,7 @@ class Library(QObject):
         self._away_line = False
         cached = self._store.messages(token) if self._store else []
         self.model.reset(self._rows(cached, pending=self._store.outbox(token) if self._store else []))
+        self._set_opening(not self.model.rows)
         self.firstUnreadChanged.emit()
         self.roomChanged.emit()
         self._find_first_unread(False)
@@ -1457,6 +1574,7 @@ class Library(QObject):
                 self.done.emit("open", False, self._t["room_gone"])
                 self._close_room()
                 return
+            before = (_steady(self._room), self._participants)
             if status == 200 and isinstance(room, dict):
                 if self._caught == gen and self._active:     # already read here: the badge does not come back
                     room.update({"unreadMessages": 0, "unreadMention": False, "unreadMentionDirect": False})
@@ -1465,7 +1583,10 @@ class Library(QObject):
                     self._store.put_room(room)
             if status_p == 200 and isinstance(participants, list):
                 self._participants = participants
-            self.roomChanged.emit()
+            # every binding of the conversation is read again on roomChanged: only when something differs (the list's
+            # copy is mostly the same, its counts aside)
+            if (_steady(self._room), self._participants) != before:
+                self.roomChanged.emit()
             self._load_extras(token)
         self._bg(work, then)
 
@@ -1474,6 +1595,7 @@ class Library(QObject):
         if gen != self._gen or token != self._current:
             return
         self._caught = gen
+        self._set_opening(False)
         if result is not None:
             messages, reset = result
             # answers that came with their thread's first message: already in its count
@@ -1524,6 +1646,17 @@ class Library(QObject):
         """The list shows messages far up (a search, a quote): « Aller aux derniers messages » loads them."""
         return self._detached
 
+    @Property(bool, notify=openingChanged)
+    def opening(self):
+        """The open conversation has nothing here yet and its messages are on their way: its loading shape, never
+        « Pas encore de message » (which says there are none)."""
+        return self._opening
+
+    def _set_opening(self, on):
+        if on != self._opening:
+            self._opening = on
+            self.openingChanged.emit()
+
     def _set_detached(self, on):
         if on != self._detached:
             self._detached = on
@@ -1570,6 +1703,7 @@ class Library(QObject):
 
     def _close_room(self):
         self._gen += 1
+        self._set_opening(False)
         self._jump_after = 0
         self.presence.follow("")
         self._extras = {"pinned": {}, "scheduled": [], "bans": [], "breakout": [], "threads": [], "recordings": []}
@@ -2302,18 +2436,22 @@ class Library(QObject):
             then(QUrl(local).toLocalFile())
             return
         talk = self._talk
-        if talk is None or not file.get("path") or not file.get("id"):
+        guest = str(file.get("id") or "").startswith("gf:")
+        if talk is None or not file.get("id") or not (file.get("path") or guest):
             then("")
             return
-        folder = system.CACHE / "meet-files" / str(file["id"])
+        folder = system.CACHE / "meet-files" / re.sub(r"[^A-Za-z0-9._-]", "_", str(file["id"]))
         target = folder / Path(str(file.get("name") or "file")).name
         if target.exists() and target.stat().st_size == int(file.get("size") or target.stat().st_size):
             then(str(target))
             return
 
         def work():
-            url = f"/remote.php/dav/files/{urllib.parse.quote(talk.user)}/{urllib.parse.quote(str(file['path']).lstrip('/'))}"
-            status, data = cloud.dav(talk.server, talk.user, talk.password, url, "GET")
+            if guest:                                # a guest's file: from Meet's app (GuestFileController)
+                status, data = talk._call(richtext.guest_file_url(talk.server, str(file["id"])), headers={"Accept": "*/*"}, timeout=180)
+            else:
+                url = f"/remote.php/dav/files/{urllib.parse.quote(talk.user)}/{urllib.parse.quote(str(file['path']).lstrip('/'))}"
+                status, data = cloud.dav(talk.server, talk.user, talk.password, url, "GET")
             if status != 200 or data is None:
                 return ""
             folder.mkdir(parents=True, exist_ok=True)
