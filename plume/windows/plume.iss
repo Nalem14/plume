@@ -45,9 +45,12 @@ Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
-[InstallDelete]
-; the files of the previous version: a module removed since must not stay behind
-Type: filesandordirs; Name: "{app}\_internal"
+; The files of the previous version are set aside, never deleted first (PrepareToInstall below): until 1.33.0 an
+; [InstallDelete] emptied _internal before the copy, and one file still held left a Plume that no longer started
+; (17/12, « No module named 'ornis_local' »).
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\_internal.old"
+Type: files; Name: "{app}\Plume.exe.old"
 
 [Files]
 Source: "{#Bundle}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -88,6 +91,9 @@ Filename: "{app}\Plume.exe"; Description: "{cm:LaunchProgram,Plume}"; Flags: now
 Filename: "{app}\Plume.exe"; Flags: nowait; Check: Relaunch
 
 [Code]
+var
+  SetAside, Installed: Boolean;
+
 function Relaunch: Boolean;
 var
   I: Integer;
@@ -96,4 +102,103 @@ begin
   for I := 1 to ParamCount do
     if CompareText(ParamStr(I), '/RELAUNCH') = 0 then
       Result := True;
+end;
+
+function Running: Boolean;
+var
+  Code: Integer;
+begin
+  Result := Exec(ExpandConstant('{cmd}'), '/C tasklist /NH /FI "IMAGENAME eq Plume.exe" | find /I "Plume.exe"', '',
+    SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+{ Plume quits by itself when it starts an update; its helpers (Plume.exe --ornis-helper=…) may stay. Never /T: this
+  installer is a child of Plume. }
+procedure StopPlume;
+var
+  I, Code: Integer;
+begin
+  for I := 1 to 20 do
+  begin
+    if not Running then
+      Exit;
+    Sleep(500);
+  end;
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM Plume.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Sleep(1000);
+end;
+
+function MoveAside(const Path: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  if not (FileExists(Path) or DirExists(Path)) then
+    Exit;
+  for I := 1 to 20 do
+  begin
+    if RenameFile(Path, Path + '.old') then
+      Exit;
+    Sleep(500);              { an antivirus reading a file, a process on its way out }
+  end;
+  Result := False;
+end;
+
+procedure PutBack;
+var
+  App: String;
+begin
+  App := ExpandConstant('{app}');
+  if DirExists(App + '\_internal.old') then
+  begin
+    DelTree(App + '\_internal', True, True, True);
+    RenameFile(App + '\_internal.old', App + '\_internal');
+  end;
+  if FileExists(App + '\Plume.exe.old') then
+  begin
+    DeleteFile(App + '\Plume.exe');
+    RenameFile(App + '\Plume.exe.old', App + '\Plume.exe');
+  end;
+end;
+
+{ The previous version goes aside whole, or nothing is touched. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  App: String;
+begin
+  Result := '';
+  App := ExpandConstant('{app}');
+  if not DirExists(App) then
+    Exit;
+  StopPlume;
+  { Plume.exe.old is removed first once an install is complete: both there, the last one was cut short }
+  if FileExists(App + '\Plume.exe.old') and DirExists(App + '\_internal.old') then
+    PutBack;
+  DeleteFile(App + '\Plume.exe.old');
+  DelTree(App + '\_internal.old', True, True, True);
+  SetAside := True;
+  if not (MoveAside(App + '\_internal') and MoveAside(App + '\Plume.exe')) then
+    Result := 'Plume: ' + SetupMessage(msgErrorReplacingExistingFile) + #13#10 + App;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    Installed := True;
+    DeleteFile(ExpandConstant('{app}\Plume.exe.old'));
+    DelTree(ExpandConstant('{app}\_internal.old'), True, True, True);
+  end;
+end;
+
+{ Not installed, whatever the reason: Plume as it was, opened again if it had been asked to }
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if not SetAside or Installed then
+    Exit;
+  PutBack;
+  if Relaunch then
+    Exec(ExpandConstant('{app}\Plume.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;

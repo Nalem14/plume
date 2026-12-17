@@ -131,6 +131,18 @@ jobs:
           mkdir -p dist   # absolute paths: Inno resolves relative ones from the .iss folder
           "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" -Q "-DVersion=$VERSION" "-DBundle=$(cygpath -aw build/dist/Plume)" \
             "-DStage=$(cygpath -aw build/stage)" "-O$(cygpath -aw dist)" plume/windows/plume.iss
+      - name: Windows update over an installed Plume (a file held, Plume running, an install cut short)
+        if: runner.os == 'Windows'
+        timeout-minutes: 25
+        env:
+          QTWEBENGINE_CHROMIUM_FLAGS: --no-sandbox --disable-gpu
+          QT_QUICK_BACKEND: software
+        run: |
+          url=$(curl -fsS "https://orneos.eu/updates/plume?package=windows&arch=amd64&version=1.0.0&channel=stable" |
+            python -c "import json,sys; print(json.load(sys.stdin)['url'])")
+          curl -fsS -o build/published-setup.exe "$url"
+          powershell -ExecutionPolicy Bypass -File plume/windows/updatetest.ps1 \
+            -Old "$(cygpath -aw build/published-setup.exe)" -New "$(cygpath -aw dist/Plume-$VERSION-x64-setup.exe)"
       - name: macOS disk image (drag Plume to Applications)
         if: runner.os == 'macOS'
         run: |

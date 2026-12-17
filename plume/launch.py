@@ -54,13 +54,36 @@ def log_file():
     faulthandler.enable(out)
 
 
+def incomplete():
+    """Files are missing (an update cut short): say what to do and open the download page, not a Python trace."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False) or any(a.startswith("--") for a in sys.argv[1:]):
+        return
+    import ctypes  # noqa: PLC0415
+    language = {0x0C: "fr", 0x07: "de"}.get(ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF, "en")
+    text, page = {
+        "fr": ("L’installation de Plume est incomplète. Réinstallez Plume par-dessus : vos comptes et vos réglages "
+               "sont conservés.\n\nLa page de téléchargement va s’ouvrir.", "telecharger"),
+        "de": ("Die Installation von Plume ist unvollständig. Installieren Sie Plume einfach erneut: Ihre Konten und "
+               "Einstellungen bleiben erhalten.\n\nDie Download-Seite wird geöffnet.", "herunterladen"),
+        "en": ("Plume’s installation is incomplete. Install Plume again over it: your accounts and settings are "
+               "kept.\n\nThe download page will open.", "download"),
+    }[language]
+    ctypes.windll.user32.MessageBoxW(None, text, "Plume", 0x30)
+    os.startfile(f"https://orneos.eu/{language}/{page}")
+    sys.exit(1)
+
+
 sys.path.insert(0, os.path.join(SHARE, "orneos"))
 # `plume deck boards`, `plume help`…: the Orneos cloud from a terminal (ornis_cloud_cli), not the window. The .deb
 # links /usr/bin/plume here; on Orneos OS /usr/bin/plume runs the same script.
 CLI_WORDS = {"help", "files", "notes", "tasks", "deck", "kanban", "calendar", "contacts", "tables", "cloud"}
 if len(sys.argv) > 1 and (sys.argv[1] in CLI_WORDS or sys.argv[1].split("_", 1)[0] in CLI_WORDS - {"help"}):
     sys.argv.insert(1, "--ornis-helper=cloud-cli")
-from ornis_local import dispatch_helper
+try:
+    from ornis_local import dispatch_helper
+except ModuleNotFoundError:
+    incomplete()
+    raise
 dispatch_helper()
 certificates()
 if getattr(sys, "frozen", False) and not any(a.startswith("--self-test=") for a in sys.argv[1:]):

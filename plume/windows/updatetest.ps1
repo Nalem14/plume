@@ -1,0 +1,69 @@
+# The Windows installer over an installed Plume (CI, every build): whatever happens, Plume still starts.
+# On 17/12 an update emptied _internal, met a file still held and gave up: « No module named 'ornis_local' ».
+# Usage: updatetest.ps1 -Old <published setup.exe> -New <setup.exe just built>
+param([string]$Old, [string]$New)
+$ErrorActionPreference = 'Stop'
+$app = "$env:LOCALAPPDATA\Programs\Plume"
+$module = "$app\_internal\orneos\ornis_local.py"
+$versionFile = "$app\_internal\orneos-plume\plume_core\__init__.py"
+$script:bad = 0
+
+function Check($label, $ok) {
+    if ($ok) { Write-Host "ok   $label" } else { Write-Host "FAIL $label"; $script:bad++ }
+}
+function Setup($exe, $log) {
+    $p = Start-Process -FilePath $exe -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/LOG=$env:TEMP\$log"
+    if (-not $p.WaitForExit(300000)) { $p.Kill(); Write-Host 'FAIL the installer hangs'; $script:bad++; return -1 }
+    return $p.ExitCode
+}
+function Version { if (Test-Path $versionFile) { [regex]::Match((Get-Content -Raw $versionFile), 'VERSION = "([^"]+)"').Groups[1].Value } else { '' } }
+function Starts {
+    $report = "$env:TEMP\selftest.txt"
+    Remove-Item $report -ErrorAction SilentlyContinue
+    $p = Start-Process -PassThru -FilePath "$app\Plume.exe" -ArgumentList "--self-test=$report"
+    if (-not $p.WaitForExit(180000)) { $p.Kill(); return $false }
+    return (Test-Path $report) -and -not (Select-String -Quiet -Path $report -Pattern 'FAIL')
+}
+function Hold($path) { [IO.File]::Open($path, 'Open', 'Read', 'Read') }   # readable, not deletable
+
+Check 'the published version installs' ((Setup $Old 'old.log') -eq 0)
+$before = Version
+Check "it starts ($before)" (Starts)
+
+# the published installer with a file held: what happened to the customer (told, not a failure)
+$held = Hold "$app\_internal\python312.dll"
+$code = Setup $Old 'held-old.log'
+$held.Close()
+Write-Host "---- published installer, a file held: exit $code, ornis_local.py there: $(Test-Path $module)"
+Check 'the new installer repairs it' ((Setup $New 'repair.log') -eq 0)
+$after = Version
+Check "it starts ($after)" (Starts)
+
+# the new one with a file held: refused, and Plume as it was
+Set-Content "$app\_internal\marker.txt" 'before'
+$held = Hold "$app\_internal\python312.dll"
+$code = Setup $New 'held-new.log'
+$held.Close()
+Check "a file held: the installer gives up (exit $code)" ($code -ne 0)
+Check 'nothing was removed' ((Test-Path $module) -and (Test-Path "$app\_internal\marker.txt") -and (Test-Path "$app\Plume.exe"))
+Check 'Plume still starts' (Starts)
+
+# Plume left running
+$p = Start-Process -PassThru -FilePath "$app\Plume.exe"
+Start-Sleep 8
+Write-Host "---- Plume running: $(-not $p.HasExited)"
+Check 'Plume left running: it installs' ((Setup $New 'running.log') -eq 0)
+Check 'the files of the version before are gone' (-not (Test-Path "$app\_internal\marker.txt") -and -not (Test-Path "$app\_internal.old") -and -not (Test-Path "$app\Plume.exe.old"))
+Check 'Plume starts' (Starts)
+
+# cut short (power, shutdown): the version before aside, half of the new one
+Rename-Item "$app\_internal" '_internal.old'
+Rename-Item "$app\Plume.exe" 'Plume.exe.old'
+New-Item -ItemType Directory "$app\_internal" | Out-Null
+Set-Content "$app\_internal\half.txt" 'half'
+Check 'after an install cut short: it installs' ((Setup $New 'cut.log') -eq 0)
+Check 'nothing left of it' (-not (Test-Path "$app\_internal\half.txt") -and -not (Test-Path "$app\_internal.old"))
+Check 'Plume starts again' (Starts)
+
+if ($script:bad) { Get-Content "$env:TEMP\held-new.log", "$env:TEMP\running.log" -Tail 40 -ErrorAction SilentlyContinue }
+exit $script:bad

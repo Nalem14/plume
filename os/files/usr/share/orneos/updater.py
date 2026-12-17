@@ -85,6 +85,15 @@ def signed_text(kind, version, sha256):
     return f"plume|{kind}|{version}|{sha256}".encode()
 
 
+def session_ending():
+    """Windows is shutting down or the user is signing out (SM_SHUTTINGDOWN)."""
+    try:
+        import ctypes  # noqa: PLC0415
+        return bool(ctypes.windll.user32.GetSystemMetrics(0x2000))
+    except (AttributeError, OSError):
+        return False
+
+
 class Updater(QObject):
     """For QML: state "" | "downloading" | "ready" | "installing" | "restarting" | "error", the version waiting, and installNow().
     status: what a check asked for found ("" | "checking" | "uptodate" | "failed"), progress: the download (0..1)."""
@@ -285,7 +294,10 @@ class Updater(QObject):
 
     def install_on_quit(self):
         """Plume quits with an update waiting: it goes in now, without starting Plume again. The windows go
-        first: the copy out of the DMG (macOS) takes a few seconds."""
+        first: the copy out of the DMG (macOS) takes a few seconds. Never while Windows shuts down: the installer
+        would be killed halfway; the update is offered again at the next start."""
+        if system.WINDOWS and session_ending():
+            return
         if self._state == "ready" and self._kind in ("windows", "mac", "appimage"):
             from PySide6.QtGui import QGuiApplication  # noqa: PLC0415
             for window in QGuiApplication.allWindows():

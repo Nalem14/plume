@@ -95,7 +95,10 @@ jour » qui pulse (`Main.qml`, `updatePill`). Au clic, les fenêtres de Plume di
 `updateSplash`, ciel « Nuit », logo dans un anneau qui tourne) dit « Mise à jour de Plume » puis « Plume redémarre… »
 jusqu'à la fermeture ; un échec rouvre les fenêtres et la pastille. Selon le paquet :
 - Windows, macOS et AppImage : Plume se remplace lui-même (pastille, sinon à la fermeture) ; sous Windows, l'installeur
-  montre sa fenêtre de progression (`/SILENT`) quand on l'a demandé, rien à la fermeture (`/VERYSILENT`) ;
+  montre sa fenêtre de progression (`/SILENT`) quand on l'a demandé, rien à la fermeture (`/VERYSILENT`), et jamais
+  pendant l'arrêt de Windows. ⚠️ Il met l'ancienne version de côté (`_internal.old`, `Plume.exe.old`) et la remet si
+  l'installation échoue : n'efface jamais `_internal` avant la copie (jusqu'à la 1.33.0, un fichier encore tenu laissait
+  un Plume qui ne démarrait plus, « No module named 'ornis_local' »). `windows/updatetest.ps1` le vérifie à chaque build ;
 - `.deb` et `.rpm` : le fichier est confié à l'installeur du système.
 
 Une version n'est jamais remplacée par une plus ancienne. Pour revenir en arrière, il faut publier une version plus
