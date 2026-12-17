@@ -142,7 +142,8 @@ jobs:
             python -c "import json,sys; print(json.load(sys.stdin)['url'])")
           curl -fsS -o build/published-setup.exe "$url"
           powershell -ExecutionPolicy Bypass -File plume/windows/updatetest.ps1 \
-            -Old "$(cygpath -aw build/published-setup.exe)" -New "$(cygpath -aw dist/Plume-$VERSION-x64-setup.exe)"
+            -Old "$(cygpath -aw build/published-setup.exe)" -New "$(cygpath -aw dist/Plume-$VERSION-x64-setup.exe)" | tee build/updatetest.txt
+          grep -q "updatetest: all the checks ran, 0 failed" build/updatetest.txt   # a script killed halfway exits 0
       - name: macOS disk image (drag Plume to Applications)
         if: runner.os == 'macOS'
         run: |

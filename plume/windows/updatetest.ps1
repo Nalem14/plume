@@ -24,16 +24,27 @@ function Starts {
     if (-not $p.WaitForExit(180000)) { $p.Kill(); return $false }
     return (Test-Path $report) -and -not (Select-String -Quiet -Path $report -Pattern 'FAIL')
 }
-function Hold($path) { [IO.File]::Open($path, 'Open', 'Read', 'Read') }   # readable, not deletable
+# Readable, not deletable, held by another process: Inno's Restart Manager kills whoever holds a .dll (held from here,
+# it killed this very script, with exit code 0). It does not look at the .pyd files: those stay held.
+function Hold($path) {
+    $p = Start-Process -PassThru -WindowStyle Hidden -FilePath powershell -ArgumentList '-NoProfile', '-Command',
+        "`"`$f = [IO.File]::Open('$path', 'Open', 'Read', 'Read'); Start-Sleep 900`""
+    Start-Sleep 6
+    $free = $true
+    try { [IO.File]::Open($path, 'Open', 'ReadWrite', 'None').Close() } catch { $free = $false }
+    Check "the file is held ($(Split-Path -Leaf $path))" (-not $free -and -not $p.HasExited)
+    return $p
+}
+function Release($p) { if (-not $p.HasExited) { $p.Kill(); $p.WaitForExit() } }
 
 Check 'the published version installs' ((Setup $Old 'old.log') -eq 0)
 $before = Version
 Check "it starts ($before)" (Starts)
 
 # the published installer with a file held: what happened to the customer (told, not a failure)
-$held = Hold "$app\_internal\python312.dll"
+$held = Hold "$app\_internal\_ssl.pyd"
 $code = Setup $Old 'held-old.log'
-$held.Close()
+Release $held
 Write-Host "---- published installer, a file held: exit $code, ornis_local.py there: $(Test-Path $module)"
 Check 'the new installer repairs it' ((Setup $New 'repair.log') -eq 0)
 $after = Version
@@ -41,9 +52,9 @@ Check "it starts ($after)" (Starts)
 
 # the new one with a file held: refused, and Plume as it was
 Set-Content "$app\_internal\marker.txt" 'before'
-$held = Hold "$app\_internal\python312.dll"
+$held = Hold "$app\_internal\_ssl.pyd"
 $code = Setup $New 'held-new.log'
-$held.Close()
+Release $held
 Check "a file held: the installer gives up (exit $code)" ($code -ne 0)
 Check 'nothing was removed' ((Test-Path $module) -and (Test-Path "$app\_internal\marker.txt") -and (Test-Path "$app\Plume.exe"))
 Check 'Plume still starts' (Starts)
@@ -66,4 +77,5 @@ Check 'nothing left of it' (-not (Test-Path "$app\_internal\half.txt") -and -not
 Check 'Plume starts again' (Starts)
 
 if ($script:bad) { Get-Content "$env:TEMP\held-new.log", "$env:TEMP\running.log" -Tail 40 -ErrorAction SilentlyContinue }
+Write-Host "updatetest: all the checks ran, $($script:bad) failed"
 exit $script:bad
