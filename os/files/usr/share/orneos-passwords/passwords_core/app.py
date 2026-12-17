@@ -28,6 +28,7 @@ PREFS = {
     "show_wifi": True,
     "ignored": [],             # entries whose security warnings were dismissed
     "category": "all",
+    "closed_folders": [],      # folders of the side column whose subfolders are folded away
 }
 
 
@@ -257,6 +258,17 @@ class App(QObject):
         one, _, many = self._t.get(key, "").partition("|")
         text = one if (count <= 1 if self._lang == "fr" else count == 1) or not many else many
         return text.replace("%1", str(count))
+
+    @Slot(int, result=str)
+    def day(self, timestamp):
+        """A date alone: « 12 janv. 2027 »."""
+        if not timestamp:
+            return ""
+        tm = time.localtime(int(timestamp))
+        month = self._t["months"].split(",")[tm.tm_mon - 1]
+        if self._lang == "en":
+            return f"{month} {tm.tm_mday}, {tm.tm_year}"
+        return f"{tm.tm_mday}{'.' if self._lang == 'de' else ''} {month} {tm.tm_year}"
 
     @Slot(int, result=str)
     def ago(self, timestamp):

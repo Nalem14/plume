@@ -11,6 +11,9 @@ ODialog {
     title: app.t.settings
     width: Math.min(560, parent ? parent.width - 48 : 560)
     signal importRequested()
+    readonly property var cloud: vault.cloudSettings
+    readonly property bool cloudRead: cloud.mail_security !== undefined
+    onOpened: vault.loadCloudSettings()
 
     component Heading: Text {
         Layout.fillWidth: true
@@ -25,6 +28,13 @@ ODialog {
         lineHeight: 1.25
         font.family: "Schibsted Grotesk"; font.pixelSize: 13
         color: theme.c.muted
+    }
+    component Alert: OSwitch {
+        property string key
+        Layout.fillWidth: true
+        enabled: dialog.cloudRead && vault.online
+        checked: dialog.cloud[key] === true
+        onToggled: vault.setCloudSetting(key, checked)
     }
     component Line: RowLayout {
         property string label
@@ -68,6 +78,27 @@ ODialog {
         checked: app.prefs.show_wifi
         onToggled: app.setPref("show_wifi", checked)
     }
+
+    Heading { text: app.t.settings_alerts }
+    Alert { key: "notification_security"; text: app.t.alert_security_bell }
+    Alert { key: "mail_security"; text: app.t.alert_security_mail }
+    Alert { key: "notification_shares"; text: app.t.alert_shares_bell }
+    Alert { key: "mail_shares"; text: app.t.alert_shares_mail }
+    Alert { key: "password_security_duplicates"; text: app.t.alert_duplicates }
+    Line {
+        label: app.t.alert_age
+        OComboBox {
+            id: ageBox
+            width: 210
+            enabled: dialog.cloudRead && vault.online
+            readonly property int days: dialog.cloud.password_security_age || 0
+            readonly property var usual: [{ text: app.t.alert_age_never, value: 0 }, { text: app.t.alert_age_90, value: 90 }, { text: app.t.alert_age_180, value: 180 }, { text: app.t.alert_age_365, value: 365 }]
+            model: usual
+            onDaysChanged: select([0, 90, 180, 365].reduce((a, b) => Math.abs(b - days) < Math.abs(a - days) ? b : a))
+            onActivated: vault.setCloudSetting("password_security_age", currentValue)
+        }
+    }
+    Hint { text: app.t.alerts_hint }
 
     Heading { text: app.t.settings_data }
     RowLayout {

@@ -11,6 +11,10 @@ Item {
     readonly property var c: theme.c
     readonly property bool wide: width >= 1080
     property string selected: ""            // entry id, or a Wi-Fi uuid in the Wi-Fi category
+    property string category: vault.category
+    // looked at: what changes elsewhere then shows within seconds (Keeper.setWatching)
+    readonly property bool watching: shown && Qt.application.state === Qt.ApplicationActive
+    onWatchingChanged: vault.setWatching(watching)
     property string mode: "view"            // view | edit | new
     property var draft: ({})                // what a new entry starts with (a scanned code, a generated password)
     readonly property bool ready: app.connected && !lock.locked && (vault.state === "ready")
@@ -37,6 +41,8 @@ Item {
         selected = ""
         mode = "new"
     }
+    // what a folder or a tag of the list, a crumb or an entry opens: the search goes away with it
+    function show(category) { sidebar.show(category) }
     function edit() { if (selected) mode = "edit" }
     function closeEditor(id) {
         mode = "view"
@@ -58,7 +64,7 @@ Item {
             if (what === "password" || what === "code" || what === "wifi" || what === "field")
                 toast.show(app.t["copied_" + (what === "field" ? "password" : what)] + " · "
                            + app.t.copied_clears.replace("%1", app.prefs.clipboard_seconds))
-            else
+            else if (what !== "silent")
                 toast.show(app.t.copied)
         }
         function onRaiseRequested() { win.raiseWanted() }
@@ -80,13 +86,19 @@ Item {
     Connections {
         target: vault
         function onCategoryChanged() {
-            if (win.mode === "view")
-                win.selected = vault.category === "wifi" ? "" : (vault.items.length ? vault.items[0].id : "")
+            const same = vault.real(win.category) === vault.category     // a folder made here got its id of the cloud
+            win.category = vault.category
+            if (win.mode === "view" && !same) {
+                const first = vault.items.find(r => r.kind === "entry" || vault.category === "trash")
+                win.selected = vault.category === "wifi" || !first ? "" : first.id
+            }
         }
+        function onRenamed(from, to) { if (win.selected === from) win.selected = to }
+        function onActed(message, undoable) { toast.show(message, undoable ? app.t.undo : "", undoable ? () => vault.undo() : null, undoable ? 7 : 3) }
         // what the window showed done and the cloud refused: said in a dialog (the change was undone)
         function onDone(what, ok, message) {
             if (!ok && message)
-                (what === "history" || what === "recipients" ? toast.show(message) : problem.tell(message))
+                (["history", "recipients", "settings"].indexOf(what) >= 0 ? toast.show(message) : problem.tell(message))
         }
     }
     Connections {
@@ -94,7 +106,9 @@ Item {
         function onChanged() {
             if (lock.locked) {
                 generatorDialog.close(); shareDialog.close(); settings.close(); codeSetup.close()
-                importDialog.close(); ornisDialog.close()
+                importDialog.close(); ornisDialog.close(); moveDialog.closeAll(); tagsDialog.closeAll(); qrDialog.close()
+                // …and the menus: « Copier le mot de passe » left open would still answer over the lock
+                sidebar.closeAll(); list.closeAll(); detail.closeAll(); toast.hide()
             }
         }
     }
@@ -134,6 +148,7 @@ Item {
                 Layout.fillWidth: true
                 onNewRequested: win.newEntry()
                 onGeneratorRequested: generatorDialog.open()
+                onOpened: category => win.show(category)
             }
 
             RowLayout {
@@ -148,6 +163,13 @@ Item {
                     selected: win.selected
                     onPicked: id => win.select(id)
                     onOrnisPlan: ornisDialog.plan()
+                    onOpened: category => win.show(category)
+                    onMoveRequested: ids => moveDialog.openFor(ids)
+                    onTagsRequested: ids => tagsDialog.openFor(ids)
+                    onShareRequested: ids => shareDialog.openFor(ids)
+                    onQrRequested: id => qrDialog.openFor(id)
+                    onEditRequested: id => { win.select(id); if (win.selected === id) win.edit() }
+                    onNewRequested: win.newEntry()
                 }
                 Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 1; color: win.c.hairline }
 
@@ -163,7 +185,10 @@ Item {
                         draft: win.draft
                         onEditRequested: win.edit()
                         onDone: id => win.closeEditor(id)
-                        onShareRequested: id => shareDialog.openFor(id)
+                        onShareRequested: id => shareDialog.openFor([id])
+                        onMoveRequested: id => moveDialog.openFor([id])
+                        onQrRequested: id => qrDialog.openFor(id)
+                        onOpened: category => win.show(category)
                         onCodeRequested: (id, uri) => codeSetup.openWith(uri, id)
                         onOrnisTwofa: (site, label) => ornisDialog.twofa(site, label)
                         onImportRequested: importDialog.start()
@@ -235,6 +260,9 @@ Item {
         onSaveAs: password => win.newEntry({ password: password })
     }
     ShareDialog { id: shareDialog }
+    MoveDialog { id: moveDialog }
+    TagsDialog { id: tagsDialog }
+    QrDialog { id: qrDialog }
     SettingsDialog {
         id: settings
         onImportRequested: importDialog.start()

@@ -14,6 +14,7 @@ import cloud
 BASE = "/index.php/apps/passwords/api/1.0"
 ROOT_FOLDER = "00000000-0000-0000-0000-000000000000"
 DETAILS = "model+tag-ids"
+LIGHT = "revision"                # no "model": the cloud answers ids and revisions only, without decrypting anything
 
 
 class ApiError(Exception):
@@ -45,11 +46,11 @@ class Api:
         data = self.call("GET", "/session/request")
         return bool(isinstance(data, dict) and (data.get("challenge") or data.get("token")))
 
-    def passwords(self):
-        return self.call("POST", "/password/list", {"details": DETAILS}) or []
+    def passwords(self, details=DETAILS):
+        return self.call("POST", "/password/list", {"details": details}) or []
 
-    def trashed(self):
-        return self.call("POST", "/password/find", {"criteria": {"trashed": True}, "details": DETAILS}) or []
+    def trashed(self, details=DETAILS):
+        return self.call("POST", "/password/find", {"criteria": {"trashed": True}, "details": details}) or []
 
     def show(self, entry_id, details="model+tag-ids"):
         return self.call("POST", "/password/show", {"id": entry_id, "details": details})
@@ -63,6 +64,10 @@ class Api:
 
     def tags(self):
         return self.call("POST", "/tag/list", {"details": "model"}) or []
+
+    def trashed_groups(self, what):
+        """The folders or the tags in the trash (what: "folder" | "tag")."""
+        return self.call("POST", f"/{what}/find", {"criteria": {"trashed": True}, "details": "model"}) or []
 
     def shares(self):
         return self.call("POST", "/share/list", {"details": "model"}) or []
@@ -84,7 +89,8 @@ class Api:
             "hidden": False,
             "cseType": "none",
             "cseKey": "",
-            "tags": list(entry.get("tags") or []),
+            # an empty list means "leave them": one empty name is what takes the last tag off
+            "tags": list(entry.get("tags") or []) or [""],
         }
 
     def create(self, entry):
@@ -102,37 +108,59 @@ class Api:
     def restore(self, entry_id):
         return self.call("PATCH", "/password/restore", {"id": entry_id})
 
-    def restore_revision(self, entry_id, revision):
-        return self.call("PATCH", "/password/restore", {"id": entry_id, "revision": revision})
+    # folders and tags, the same calls for both (what: "folder" | "tag")
+    @staticmethod
+    def group_payload(what, group):
+        body = {"label": group.get("label") or "", "favorite": bool(group.get("favorite"))}
+        if what == "folder":
+            body["parent"] = group.get("parent") or ROOT_FOLDER
+        else:
+            body["color"] = group.get("color") or "#002FA7"
+        return body
 
-    def create_folder(self, label, parent=ROOT_FOLDER):
-        return self.call("POST", "/folder/create", {"label": label, "parent": parent})
+    def create_group(self, what, group):
+        return self.call("POST", f"/{what}/create", self.group_payload(what, group))
 
-    def rename_folder(self, folder, label):
-        return self.call("PATCH", "/folder/update", {"id": folder["id"], "label": label,
-                                                     "parent": folder.get("parent") or ROOT_FOLDER,
-                                                     "favorite": bool(folder.get("favorite"))})
+    def update_group(self, what, group, revision):
+        body = self.group_payload(what, group)
+        body["id"] = group["id"]
+        if revision:
+            body["revision"] = revision
+        return self.call("PATCH", f"/{what}/update", body)
 
-    def delete_folder(self, folder_id):
-        return self.call("DELETE", "/folder/delete", {"id": folder_id})
+    def show_group(self, what, group_id):
+        return self.call("POST", f"/{what}/show", {"id": group_id, "details": "model"})
 
-    def create_tag(self, label, color):
-        return self.call("POST", "/tag/create", {"label": label, "color": color})
+    def delete_group(self, what, group_id):
+        """To the trash the first time (a folder takes what it holds along), for good the second."""
+        return self.call("DELETE", f"/{what}/delete", {"id": group_id})
+
+    def restore_group(self, what, group_id):
+        return self.call("PATCH", f"/{what}/restore", {"id": group_id})
 
     # ---- sharing (with other accounts of the cloud) --------------------------------------------------------
     def recipients(self, search):
         data = self.call("POST", "/share/recipients", {"search": search, "limit": 8, "withGroups": False})
         return [r for r in (data or []) if isinstance(r, dict) and r.get("type", "user") == "user"]
 
-    def share(self, entry_id, recipient, editable):
-        return self.call("POST", "/share/create", {"password": entry_id, "recipient": recipient, "type": "user",
-                                                   "editable": bool(editable), "shareable": False})
+    def share(self, entry_id, recipient, editable, shareable=False, expires=0):
+        return self.call("POST", "/share/create", {"password": entry_id, "recipient": recipient, "type": "user", "expires": expires or None,
+                                                   "editable": bool(editable), "shareable": bool(shareable)})
 
-    def update_share(self, share_id, editable):
-        return self.call("PATCH", "/share/update", {"id": share_id, "editable": bool(editable), "shareable": False})
+    def update_share(self, share_id, editable, shareable=False, expires=0):
+        return self.call("PATCH", "/share/update", {"id": share_id, "editable": bool(editable), "shareable": bool(shareable),
+                                                    "expires": expires or None})
 
     def unshare(self, share_id):
         return self.call("DELETE", "/share/delete", {"id": share_id})
+
+    # ---- the account's settings of the Passwords app (alerts, security review) ----------------------------
+    def settings(self, keys):
+        data = self.call("POST", "/settings/get", list(keys))
+        return data if isinstance(data, dict) else {}
+
+    def set_settings(self, values):
+        return self.call("POST", "/settings/set", values)
 
     # ---- services ----------------------------------------------------------------------------------------
     def change_url(self, domain):

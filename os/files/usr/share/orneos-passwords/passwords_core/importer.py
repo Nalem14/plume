@@ -5,6 +5,7 @@ queue as the ones typed by hand: an import works offline too).
 """
 import csv
 import io
+import json
 
 # column → the names other apps give it (lower-case)
 COLUMNS = {
@@ -17,6 +18,8 @@ COLUMNS = {
     "otp": ("totp", "login_totp", "otpauth", "otp", "otpsecret", "otp secret", "one-time password", "2fa"),
     "favorite": ("favorite", "favourite", "fav", "favori"),
     "folder": ("folder", "group", "grouping", "vault", "category", "dossier"),
+    "tags": ("tags", "labels", "étiquettes", "schlagwörter"),
+    "fields": ("fields",),
 }
 FORMATS = (
     ("bitwarden", {"login_uri", "login_password"}),
@@ -42,8 +45,26 @@ def _decode(raw: bytes):
     return raw.decode("latin-1")
 
 
+def _steps(folder, kind):
+    """"Travail/Clients" → its folders, from the top. The root KeePassXC names, and LastPass' backslashes."""
+    steps = [p.strip() for p in folder.replace("\\", "/").split("/") if p.strip()]
+    if kind == "keepassxc" and steps and steps[0].lower() in ("root", "racine", "wurzel", "passwords"):
+        steps = steps[1:]
+    return steps[:8]
+
+
+def _fields(text):
+    """The other fields of an entry, in this app's own export (JSON)."""
+    try:
+        data = json.loads(text) if text.startswith("[") else []
+    except json.JSONDecodeError:
+        return []
+    return [{"label": str(f.get("label") or ""), "type": str(f.get("type") or "text"), "value": str(f.get("value") or "")}
+            for f in data if isinstance(f, dict)]
+
+
 def read(path):
-    """{format, rows: [{label, url, username, password, notes, otp, favorite}], skipped} or {error}."""
+    """{format, rows: [{label, url, username, password, notes, otp, favorite, folder, tags, fields}], skipped} or {error}."""
     try:
         with open(path, "rb") as handle:
             raw = handle.read(32 * 1024 * 1024)
@@ -85,6 +106,7 @@ def read(path):
             skipped += 1
             continue
         rows.append({"label": get("label"), "url": url, "username": get("username"), "password": password,
-                     "notes": get("notes"), "otp": get("otp"), "folder": get("folder"),
+                     "notes": get("notes"), "otp": get("otp"), "folder": _steps(get("folder"), name),
+                     "tags": [t.strip() for t in get("tags").replace(";", ",").split(",") if t.strip()], "fields": _fields(get("fields")),
                      "favorite": get("favorite").lower() in ("1", "true", "yes", "oui", "x")})
     return {"format": name, "rows": rows, "skipped": skipped}

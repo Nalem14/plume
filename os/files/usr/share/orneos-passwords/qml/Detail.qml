@@ -22,22 +22,39 @@ Rectangle {
     signal codeRequested(string id, string uri)
     signal ornisTwofa(string site, string label)
     signal importRequested()
+    signal moveRequested(string id)
+    signal qrRequested(string id)
+    signal opened(string category)
     color: c.bg
 
+    property string seen: ""
+    readonly property bool narrow: width < 420      // the name keeps its room: sharing goes to the menu
+    readonly property bool group: d.kind === "folder" || d.kind === "tag"      // one of the trash
     function reload() {
-        d = entryId ? vault.detail(entryId) : ({})
+        const now = entryId ? vault.detail(entryId) : ({})
+        const key = JSON.stringify(now)
+        if (key === seen)                    // the same: a password being read stays shown, nothing blinks
+            return
+        seen = key
+        d = now
         otp = d.otp ? vault.code(entryId) : ({})
     }
     // a warning with its own filled button (« Changer sur le site », « Configurer un code ») comes first
     readonly property bool fixFirst: (d.issues || []).some(i => i === "twofa" ? d.editable === true : !!d.link && d.editable === true)
+    function closeAll() { moreMenu.close(); purgeQuestion.close(); tagPicker.closeAll(); editor.closeAll() }      // the app locks
     function confirmLeave(then) { return editor.confirmLeave(then) }
 
-    onEntryIdChanged: { historyOpen = false; history = []; reload() }
+    property string lastId: ""
+    onEntryIdChanged: {
+        if (vault.real(lastId) !== entryId) { historyOpen = false; history = [] }      // not the same one, now in the cloud
+        lastId = entryId
+        reload()
+    }
     Connections {
         target: vault
         function onChanged() { detail.reload() }
         function onHistoryReady(id, rows) {
-            if (id === detail.entryId) { detail.history = rows; detail.historyLoading = false }
+            if (id === vault.real(detail.entryId)) { detail.history = rows; detail.historyLoading = false }
         }
         function onDone(what, ok, message) { if (what === "history") detail.historyLoading = false }
     }
@@ -81,11 +98,50 @@ Rectangle {
         onFinished: id => detail.done(id)
     }
 
+    // ---- a folder or a tag of the trash --------------------------------------------------------------------
+    ColumnLayout {
+        anchors.centerIn: parent
+        visible: detail.mode === "view" && detail.group
+        width: Math.min(380, parent.width - 48)
+        spacing: 12
+        SiteIcon { Layout.alignment: Qt.AlignHCenter; size: 56; glyph: detail.group ? detail.d.kind : ""; tile: detail.d.tile || detail.c.famTools }
+        Text {
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            text: detail.d.label || ""
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            font.family: "Schibsted Grotesk"; font.pixelSize: 22; font.weight: Font.Bold
+            color: detail.c.text
+        }
+        Text {
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            text: detail.d.kind === "tag" ? app.t.tag_in_trash : app.t.folder_in_trash
+            wrapMode: Text.WordWrap
+            lineHeight: 1.3
+            font.family: "Schibsted Grotesk"; font.pixelSize: 14
+            color: detail.c.muted
+        }
+        RowLayout {
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: 4
+            spacing: 8
+            OButton { kind: "primary"; text: app.t.restore; iconName: "restore"; onClicked: vault.restore(detail.entryId) }
+            OButton {
+                kind: "quiet"; text: app.t.delete_forever
+                onClicked: purgeQuestion.ask(app.t.delete_forever_title, detail.d.kind === "tag" ? app.t.tag_delete_text : app.t.group_delete_text,
+                                             [{ id: "cancel", text: app.t.cancel }, { id: "yes", text: app.t.delete_forever, kind: "danger" }],
+                                             () => vault.purge(detail.entryId))
+            }
+        }
+    }
+
     // ---- the entry ---------------------------------------------------------------------------------------
     ScrollView {
         id: scroller
         anchors.fill: parent
-        visible: detail.mode === "view" && !!detail.d.id
+        visible: detail.mode === "view" && !!detail.d.id && !detail.group
         contentWidth: availableWidth
         clip: true
 
@@ -101,13 +157,13 @@ Rectangle {
             Hero {
                 Layout.fillWidth: true
                 tint: detail.c.famTools
-                titleSize: 26
+                titleSize: detail.narrow ? 19 : 26
                 kicker: detail.d.sharedBy ? app.t.shared_by.replace("%1", detail.d.sharedBy)
-                      : detail.d.folderName || detail.d.site || app.t.password
+                      : detail.d.folderPath || detail.d.site || app.t.password
                 title: detail.d.label || ""
                 meta: detail.d.edited ? app.t.changed_ago.replace("%1", app.ago(detail.d.edited)) : ""
                 leading: SiteIcon {
-                    size: 52
+                    size: detail.narrow ? 36 : 52
                     source: detail.d.icon || ""
                     initial: detail.d.initial || ""
                     tile: detail.d.tile || detail.c.famCommunicate
@@ -121,7 +177,7 @@ Rectangle {
                     onClicked: detail.editRequested()
                 }
                 OButton {
-                    visible: !detail.d.trashed && !detail.d.sharedIn
+                    visible: detail.d.canShare === true && !detail.narrow
                     kind: "quiet"; implicitWidth: 34
                     iconName: "share"; tip: app.t.share
                     onClicked: detail.shareRequested(detail.entryId)
@@ -137,7 +193,9 @@ Rectangle {
                         y: moreButton.height + 6
                         x: moreButton.width - width
                         OMenuItem { text: detail.d.favorite ? app.t.favorite_remove : app.t.favorite_add; iconName: "star"; onTriggered: vault.toggleFavorite(detail.entryId) }
-                        OMenuItem { visible: detail.d.editable === true; text: app.t.move_to; iconName: "folder"; onTriggered: moveDialog.open() }
+                        OMenuItem { visible: detail.narrow && detail.d.canShare === true; text: app.t.share; iconName: "share"; onTriggered: detail.shareRequested(detail.entryId) }
+                        OMenuItem { text: app.t.move_to; iconName: "move"; onTriggered: detail.moveRequested(detail.entryId) }
+                        OMenuItem { visible: !!detail.d.password; text: app.t.qr_show; iconName: "qr"; onTriggered: detail.qrRequested(detail.entryId) }
                         OMenuItem { visible: !!detail.d.link; text: app.t.change_on_site; iconName: "refresh"; onTriggered: vault.changePassword(detail.entryId) }
                         OMenuItem { text: app.t.open_cloud; iconName: "cloud"; onTriggered: app.openCloud("/apps/passwords/") }
                         OMenuItem { visible: !!((detail.d.issues && detail.d.issues.length) || detail.d.ignored); text: detail.d.ignored ? app.t.warnings_show : app.t.warnings_hide; iconName: "shield"; onTriggered: vault.ignore(detail.entryId, !detail.d.ignored) }
@@ -266,6 +324,74 @@ Rectangle {
                 }
             }
 
+            // where it is kept: a click opens the folder; the tags
+            Card {
+                visible: !detail.d.trashed || !!detail.d.folderPath
+                AbstractButton {
+                    id: folderRow
+                    Layout.fillWidth: true
+                    implicitHeight: 60
+                    hoverEnabled: true
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.name: app.t.folder + " " + (detail.d.folderPath || app.t.folder_none)
+                    ToolTip.text: app.t.folder_show
+                    ToolTip.delay: 600
+                    ToolTip.visible: hovered && !!detail.d.folder && !moveButton.hovered
+                    onClicked: detail.d.folder && !detail.d.trashed ? detail.opened("folder:" + detail.d.folder) : detail.moveRequested(detail.entryId)
+                    background: Rectangle {
+                        color: folderRow.hovered ? detail.c.hover : "transparent"
+                        Rectangle { anchors.bottom: parent.bottom; visible: tagLine.visible; x: 16; width: parent.width - 32; height: 1; color: detail.c.hairline }
+                        Rectangle { anchors.fill: parent; anchors.margins: 2; radius: 6; color: "transparent"; border.width: 2; border.color: detail.c.saffron; visible: folderRow.visualFocus }
+                    }
+                    contentItem: RowLayout {
+                        spacing: 10
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 16
+                            spacing: 3
+                            Text { text: app.t.folder; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: detail.c.muted }
+                            RowLayout {
+                                spacing: 7
+                                Icon { visible: !!detail.d.folder; name: "folder"; size: 16; color: detail.c.muted }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: detail.d.folderPath || app.t.folder_none
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideMiddle
+                                    font.family: "Schibsted Grotesk"; font.pixelSize: 15
+                                    color: detail.d.folder ? detail.c.text : detail.c.muted
+                                }
+                            }
+                        }
+                        OButton {
+                            id: moveButton
+                            Layout.rightMargin: 10
+                            visible: !detail.d.trashed
+                            kind: "quiet"; height_: 32
+                            text: app.t.move
+                            onClicked: detail.moveRequested(detail.entryId)
+                        }
+                    }
+                }
+                ColumnLayout {
+                    id: tagLine
+                    visible: !detail.d.trashed
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16; Layout.rightMargin: 12; Layout.topMargin: 10; Layout.bottomMargin: 12
+                    spacing: 6
+                    Text { text: app.t.tags; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: detail.c.muted }
+                    TagPicker {
+                        id: tagPicker
+                        Layout.fillWidth: true
+                        live: true
+                        value: (detail.d.tags || []).map(t => t.id)
+                        onAdded: id => vault.tagMany([detail.entryId], id, true)
+                        onRemoved: id => vault.tagMany([detail.entryId], id, false)
+                        onOpened: id => detail.opened("tag:" + id)
+                    }
+                }
+            }
+
             // a code to set up (sites that do not appear in the review's list too)
             OButton {
                 visible: !detail.d.otp && detail.d.editable === true && (detail.d.issues || []).indexOf("twofa") < 0
@@ -286,8 +412,9 @@ Rectangle {
                         secret: modelData.type === "secret"
                         mono: modelData.type === "secret"
                         copyAs: modelData.type === "secret" ? "field" : "username"
-                        link: modelData.type === "url"
-                        onOpened: app.openUrl(modelData.value)
+                        link: modelData.type === "url" || modelData.type === "file"
+                        onOpened: modelData.type === "file" ? app.openCloud("/apps/files/?dir=" + encodeURIComponent(modelData.value.replace(/\/[^\/]*$/, "") || "/"))
+                                : app.openUrl(/^https?:\/\//i.test(modelData.value) ? modelData.value : "https://" + modelData.value)
                         last: index === (detail.d.fields || []).length - 1 && !detail.d.notes
                     }
                 }
@@ -318,6 +445,7 @@ Rectangle {
                         Layout.topMargin: 4; Layout.bottomMargin: 6
                         spacing: 10
                         Icon { name: "user"; size: 18; color: detail.c.muted }
+                        Rectangle { visible: modelData.pending; implicitWidth: 7; implicitHeight: 7; radius: 3.5; color: detail.c.saffron }
                         Text {
                             Layout.fillWidth: true
                             text: modelData.name
@@ -326,7 +454,7 @@ Rectangle {
                             color: detail.c.text
                         }
                         Text {
-                            text: modelData.editable ? app.t.share_can_edit : app.t.share_read_only
+                            text: [modelData.editable ? app.t.share_can_edit : app.t.share_read_only, modelData.until ? app.t.share_until.replace("%1", modelData.until) : ""].filter(x => x).join(" · ")
                             font.family: "Schibsted Grotesk"; font.pixelSize: 13
                             color: detail.c.muted
                         }
@@ -362,7 +490,7 @@ Rectangle {
                         FieldRow {
                             required property var modelData
                             required property int index
-                            label: app.ago(modelData.edited)
+                            label: app.ago(modelData.edited) + " · " + modelData.what
                             value: modelData.password
                             secret: true; mono: true
                             copyAs: "password"
@@ -371,7 +499,7 @@ Rectangle {
                                 visible: detail.d.editable === true
                                 kind: "quiet"; height_: 30
                                 text: app.t.history_use
-                                onClicked: vault.usePassword(detail.entryId, modelData.password)
+                                onClicked: { vault.useRevision(detail.entryId, modelData.revision); detail.historyOpen = false }
                             }
                         }
                     }
@@ -391,21 +519,4 @@ Rectangle {
     }
 
     ChoiceDialog { id: purgeQuestion }
-
-    ODialog {
-        id: moveDialog
-        title: app.t.move_to
-        width: Math.min(420, parent ? parent.width - 48 : 420)
-        OComboBox {
-            id: folderBox
-            Layout.fillWidth: true
-            model: [{ text: app.t.folder_none, value: "" }].concat(vault.folders.filter(f => !f.pending).map(f => ({ text: f.label, value: f.id })))
-        }
-        onAboutToShow: folderBox.select(detail.d.folder && vault.folders.some(f => f.id === detail.d.folder) ? detail.d.folder : "")
-        footer: [
-            Item { Layout.fillWidth: true },
-            OButton { text: app.t.cancel; onClicked: moveDialog.close() },
-            OButton { kind: "primary"; text: app.t.move; onClicked: { vault.moveTo(detail.entryId, folderBox.currentValue); moveDialog.close() } }
-        ]
-    }
 }

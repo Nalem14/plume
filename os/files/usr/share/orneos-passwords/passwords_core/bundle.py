@@ -26,8 +26,8 @@ def build(qt):
     qt.aboutToQuit.connect(app.shutdown)
 
     def on_active():
-        if keeper.stale(60):
-            keeper.refresh()
+        if keeper.stale(5):
+            keeper.poll()
 
     context = {"app": app, "theme": theme, "vault": keeper, "lock": lock, "wifi": Wifi(), "ornis": Ornis(app),
                "scanner": Scanner()}

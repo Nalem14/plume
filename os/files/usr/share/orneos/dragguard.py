@@ -25,6 +25,10 @@ class DragGuard:
     def started(self):
         self._since = time.monotonic()
 
+    def running(self):
+        """A drag of the app is under way: what would rebuild the rows (a sync) waits for its end too."""
+        return bool(self._since) and time.monotonic() - self._since < STALE
+
     def ended(self):
         self._since = 0.0
         queue, self._queue = self._queue, []
@@ -36,7 +40,7 @@ class DragGuard:
         if method not in self._allowed:
             return
         args = list(args.toVariant() if hasattr(args, "toVariant") else args or [])
-        if self._since and time.monotonic() - self._since < STALE:
+        if self.running():
             self._queue.append((method, args))
             return
         self._since = 0.0

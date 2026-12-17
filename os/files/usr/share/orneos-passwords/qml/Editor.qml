@@ -22,7 +22,7 @@ Rectangle {
 
     readonly property var current: ({
         label: label.text, url: url.text, username: username.text, password: password.text, notes: notes.text,
-        folder: folderBox.currentValue || "", otp: otp, fields: extra
+        folder: place.value, tags: tagPicker.value, otp: otp, fields: extra
     })
     readonly property bool dirty: active && !discarded && JSON.stringify(current) !== JSON.stringify(start)
     readonly property var reused: vault.reusedBy(password.text, entryId)
@@ -39,8 +39,10 @@ Rectangle {
         notes.text = d.notes || ""
         otp = d.otp || draft.otp || ""
         extra = (d.fields || []).map(f => ({ label: f.label, type: f.type, value: f.value }))
-        folderBox.select(d.folder && vault.folders.some(f => f.id === d.folder) ? d.folder
-                         : (vault.category.indexOf("folder:") === 0 && !entryId ? vault.category.slice(7) : ""))
+        // a new one goes where one is: the open folder, the open tag
+        const here = entryId || vault.query !== "" ? "" : vault.category
+        place.value = d.folder || (here.indexOf("folder:") === 0 ? here.slice(7) : "")
+        tagPicker.value = entryId ? (d.tags || []).map(t => t.id) : here.indexOf("tag:") === 0 ? [here.slice(4)] : []
         capturing = false
         discarded = false
         if (!entryId && otp && !label.text) {
@@ -48,11 +50,17 @@ Rectangle {
             label.text = found.issuer || ""
             username.text = username.text || found.account || ""
         }
+        loaded = entryId
         start = current
-        Qt.callLater(() => (entryId ? password : (label.text ? username : label)).forceActiveFocus())
+        Qt.callLater(focusFirst)
+        again.restart()
     }
+    function focusFirst() { (entryId ? password : (label.text ? username : label)).forceActiveFocus() }
+    // asked from a menu (« Modifier »): as it closes, it gives the keyboard back to the list
+    Timer { id: again; interval: 180; onTriggered: if (editor.active && !editor.dirty) editor.focusFirst() }
+    property string loaded: ""
     onActiveChanged: load()
-    onEntryIdChanged: load()
+    onEntryIdChanged: if (!(active && loaded && vault.real(loaded) === entryId)) load()     // sent meanwhile: the typing stays
 
     function save() {
         if (!password.text && !username.text && !label.text && !url.text)
@@ -74,6 +82,7 @@ Rectangle {
         return false
     }
     ChoiceDialog { id: leave }
+    function closeAll() { leave.close(); suggestMenu.close(); place.closeAll(); tagPicker.closeAll() }
 
     Timer {
         interval: 1000; repeat: true; running: editor.active && editor.otp !== ""
@@ -244,11 +253,12 @@ Rectangle {
                     Line {}
                     FormRow {
                         title: app.t.folder
-                        OComboBox {
-                            id: folderBox
-                            Layout.fillWidth: true
-                            model: [{ text: app.t.folder_none, value: "" }].concat(vault.folders.filter(f => !f.pending).map(f => ({ text: f.label, value: f.id })))
-                        }
+                        FolderPicker { id: place; Layout.fillWidth: true }
+                    }
+                    Line {}
+                    FormRow {
+                        title: app.t.tags
+                        TagPicker { id: tagPicker; Layout.fillWidth: true; Layout.topMargin: 5 }
                     }
                 }
 
@@ -263,10 +273,12 @@ Rectangle {
                         }
                     }
                     Repeater {
-                        model: editor.extra
+                        model: editor.extra.length       // not the fields themselves: typing would make the lines again
                         ColumnLayout {
-                            required property var modelData
+                            id: extraRow
                             required property int index
+                            readonly property var modelData: editor.extra[index] || ({})
+                            function put(change) { const x = editor.extra.slice(); x[index] = Object.assign({}, x[index], change); editor.extra = x }
                             Layout.fillWidth: true
                             spacing: 0
                             Line {}
@@ -278,20 +290,36 @@ Rectangle {
                                     Layout.preferredWidth: 128
                                     text: modelData.label
                                     placeholderText: app.t.field_name
-                                    onTextEdited: { const x = editor.extra.slice(); x[index] = Object.assign({}, x[index], { label: text }); editor.extra = x }
+                                    onTextEdited: extraRow.put({ label: text })
                                 }
                                 OTextField {
                                     Layout.fillWidth: true
                                     text: modelData.value
                                     echoMode: modelData.type === "secret" && !activeFocus ? TextInput.Password : TextInput.Normal
-                                    placeholderText: app.t.field_value
-                                    onTextEdited: { const x = editor.extra.slice(); x[index] = Object.assign({}, x[index], { value: text }); editor.extra = x }
+                                    placeholderText: modelData.type === "file" ? "/Documents/contrat.pdf" : modelData.type === "url" ? "https://" : app.t.field_value
+                                    onTextEdited: extraRow.put({ value: text })
                                 }
                                 OButton {
+                                    id: kindButton
+                                    readonly property var kinds: ({ text: ["note", app.t.field_text], secret: ["lock", app.t.field_hidden], email: ["mail", app.t.field_email], url: ["globe", app.t.field_url], file: ["clip", app.t.field_file] })
                                     kind: "quiet"; implicitWidth: 34
-                                    iconName: modelData.type === "secret" ? "lock" : "unlock"
-                                    tip: modelData.type === "secret" ? app.t.field_secret : app.t.field_plain
-                                    onClicked: { const x = editor.extra.slice(); x[index] = Object.assign({}, x[index], { type: modelData.type === "secret" ? "text" : "secret" }); editor.extra = x }
+                                    iconName: (kinds[extraRow.modelData.type] || kinds.text)[0]
+                                    tip: app.t.field_kind + " : " + (kinds[extraRow.modelData.type] || kinds.text)[1]
+                                    onClicked: kindMenu.open()
+                                    OMenu {
+                                        id: kindMenu
+                                        y: kindButton.height + 4
+                                        x: kindButton.width - width
+                                        implicitWidth: 220
+                                        Repeater {
+                                            model: ["text", "secret", "email", "url", "file"]
+                                            OMenuItem {
+                                                required property string modelData
+                                                text: kindButton.kinds[modelData][1]; iconName: kindButton.kinds[modelData][0]
+                                                onTriggered: extraRow.put({ type: modelData })
+                                            }
+                                        }
+                                    }
                                 }
                                 OButton {
                                     kind: "quiet"; implicitWidth: 34; iconName: "close"; tip: app.t.remove
