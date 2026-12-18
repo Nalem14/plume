@@ -561,63 +561,94 @@ class People(QObject):
         found.sort(key=lambda i: i["start"])
         return found[:3]
 
+    def _usage(self):
+        """{address: [weight, name]} of the people I wrote to (three times the weight) or heard from, each
+        message counting less with its age; read again after a minute."""
+        now = time.time()
+        if now - getattr(self, "_usage_at", 0) < 60:
+            return self._usage_map
+        use = {}
+
+        def recent(ts):
+            return 1.0 / (1.0 + max(0.0, now - (ts or 0)) / 86400 / 60)
+        try:
+            for r in self._store.query("SELECT m.recipients, m.date_ts FROM messages m JOIN mail_folders f ON f.id = m.folder_id "
+                                       "WHERE f.role = 'sent' ORDER BY m.date_ts DESC"):
+                try:
+                    people = json.loads(r["recipients"] or "[]")
+                except ValueError:
+                    continue
+                weight = 3 * recent(r["date_ts"])
+                for person in people if isinstance(people, list) else []:
+                    if isinstance(person, dict) and person.get("email"):
+                        entry = use.setdefault(person["email"].strip().lower(), [0.0, ""])
+                        entry[0] += weight
+                        if person.get("name") and not entry[1]:
+                            entry[1] = person["name"]
+            for r in self._store.query("SELECT m.from_name, m.from_email, m.date_ts FROM messages m JOIN mail_folders f ON f.id = m.folder_id "
+                                       "WHERE f.role NOT IN ('sent', 'drafts', 'spam', 'trash') ORDER BY m.date_ts DESC"):
+                if r["from_email"]:
+                    entry = use.setdefault(r["from_email"].strip().lower(), [0.0, ""])
+                    entry[0] += recent(r["date_ts"])
+                    if r["from_name"] and not entry[1]:
+                        entry[1] = r["from_name"]
+        except Exception:
+            pass
+        self._usage_at, self._usage_map = now, use
+        return use
+
     @Slot(str, result="QVariantList")
     def suggest(self, text):
-        """Addresses for an attendee or recipient field: contacts whose name or address starts with text,
-        then people written to or heard from recently. One line per address, even when several cards
-        (or a card and a message) share it."""
+        """Addresses for an attendee or recipient field: contacts and people written to or heard from whose name
+        or address starts with text, the ones I write to most (and lately) first; automatic addresses
+        (notifications, no-reply) last. One line per address; the other addresses of a person follow their
+        usual one ("other": true, shown without the name again)."""
+        from plume_core.habits import AUTOMATIC
         text = text.strip().lower()
         if len(text) < 1:
             return []
-        out, seen = [], set()
         folded = fold(text)
+        usage = self._usage()
+        found = {}
 
-        def add(name, email):
+        def add(name, email, bonus):
             key = (email or "").strip().lower()
-            if not key or key in seen:
+            if not key or "@" not in key:
                 return
-            seen.add(key)
-            out.append({"name": name or "", "email": email.strip(), "initials": initials(name or email)})
+            entry = found.get(key)
+            if entry is None:
+                weight, seen_name = usage.get(key, (0.0, ""))
+                entry = found[key] = {"name": name or seen_name or "", "email": email.strip(), "score": weight}
+            elif name and not entry["name"]:
+                entry["name"] = name
+            entry["score"] += bonus
+
+        def matches(name, email):
+            words = fold(name).split()
+            return fold(email).startswith(folded) or fold(name).startswith(folded) or any(w.startswith(folded) for w in words)
         for r in self._store.query("SELECT name, emails FROM contacts WHERE emails != '[]' AND "
                                    "(sort_key LIKE ? OR fold(name) LIKE ? OR lower(emails) LIKE ?) ORDER BY sort_key LIMIT 30",
                                    (folded + "%", "% " + folded + "%", "%" + text + "%")):
             for email in json.loads(r["emails"]):
                 if folded in fold(r["name"]) or text in email.lower():
-                    add(r["name"], email)
-        if len(out) < 8:
-            # people I wrote to (Envoyés), the latest first: a recipient's name or address starting with text
-            try:
-                sent = self._store.query(
-                    "SELECT m.recipients FROM messages m JOIN mail_folders f ON f.id = m.folder_id "
-                    "WHERE f.role = 'sent' AND fold(m.recipients) LIKE ? ORDER BY m.date_ts DESC LIMIT 40",
-                    ("%" + folded + "%",))
-            except Exception:
-                sent = []
-            for r in sent:
-                try:
-                    people = json.loads(r["recipients"] or "[]")
-                except ValueError:
-                    continue
-                for person in people if isinstance(people, list) else []:
-                    if not isinstance(person, dict):
-                        continue
-                    name, email = person.get("name") or "", person.get("email") or ""
-                    words = fold(name).split()
-                    if fold(email).startswith(folded) or any(w.startswith(folded) for w in words) \
-                            or fold(name).startswith(folded):
-                        add(name, email)
-        if len(out) < 8:
-            try:
-                rows = self._store.query(
-                    "SELECT from_name, from_email, MAX(date_ts) AS last FROM messages "
-                    "WHERE lower(from_email) LIKE ? OR fold(from_name) LIKE ? OR fold(from_name) LIKE ? "
-                    "GROUP BY lower(from_email) ORDER BY last DESC LIMIT 12",
-                    (text + "%", folded + "%", "% " + folded + "%"))
-            except Exception:
-                rows = []
-            for r in rows:
-                if "noreply" not in r["from_email"].lower() and "no-reply" not in r["from_email"].lower():
-                    add(r["from_name"], r["from_email"])
+                    add(r["name"], email, 2.0)
+        for email, (weight, name) in usage.items():
+            if email not in found and matches(name, email):
+                add(name, email, 0.0)
+        for entry in found.values():
+            if AUTOMATIC.search(entry["email"]):
+                entry["score"] = entry["score"] * 0.02 - 1
+        # a person: the same name (folded); their addresses together, behind their best one
+        groups = {}
+        for entry in found.values():
+            groups.setdefault(fold(entry["name"]) or entry["email"].lower(), []).append(entry)
+        ordered = sorted(groups.values(), key=lambda g: -max(e["score"] for e in g))
+        out = []
+        for group in ordered:
+            group.sort(key=lambda e: -e["score"])
+            for i, entry in enumerate(group):
+                out.append({"name": entry["name"], "email": entry["email"],
+                            "initials": initials(entry["name"] or entry["email"]), "other": i > 0})
         return out[:8]
 
     # ---- edits --------------------------------------------------------------------------------------

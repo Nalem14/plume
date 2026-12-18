@@ -1,6 +1,8 @@
 // Addresses as chips, typed or picked from the contacts. Enter, Tab, comma or semicolon adds (the
 // highlighted suggestion first); ↑ ↓ move in the suggestions; Backspace on an empty field removes the
-// last one. Picking a suggestion with the mouse keeps the focus in the field.
+// last one. Picking a suggestion with the mouse keeps the focus in the field. A list pasted (« a@x.fr, Jean
+// <b@y.fr>; c@z.fr ») becomes as many chips. A double click on a chip puts it back in the field to correct it;
+// a chip dragged onto another recipient field (À, Cc, Cci) moves there.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -12,7 +14,31 @@ FocusScope {
     readonly property var c: theme.c
     property var hits: []
     property int highlighted: 0
+    readonly property var addressPattern: /[^\s<>,;"'()\[\]]+@[^\s<>,;"'()\[\]]+\.[^\s<>,;"'()\[\].]{2,}/g
     implicitHeight: Math.max(38, flow.implicitHeight + 8)
+
+    function remove(address) {
+        addresses = addresses.filter(a => a.toLowerCase() !== String(address).toLowerCase())
+    }
+    // a list pasted or typed with its separators: every address of it at once, the rest stays to be typed
+    function absorb() {
+        const typed = input.text
+        if (!/[,;\n]/.test(typed) && (typed.match(/@/g) || []).length < 2)
+            return false
+        const found = typed.match(addressPattern)
+        if (!found)
+            return false
+        add(found.join(","))
+        return true
+    }
+    // a chip back in the field, to correct it
+    function edit(index) {
+        const address = addresses[index]
+        const l = addresses.slice(); l.splice(index, 1); addresses = l
+        input.text = address
+        input.forceActiveFocus()
+        input.cursorPosition = input.text.length
+    }
 
     function add(text) {
         const parts = String(text).split(/[,;\s]+/).map(x => x.trim().replace(/^<|>$/g, "")).filter(x => x.indexOf("@") > 0)
@@ -46,6 +72,21 @@ FocusScope {
             suggestions.close()
     }
 
+    // a chip of another recipient field dropped here: it moves
+    DropArea {
+        anchors.fill: parent
+        keys: ["orneos-recipient"]
+        onDropped: drop => {
+            const chip = drop.source
+            if (!chip || chip.owner === field)
+                return
+            field.add(chip.address)
+            chip.owner.remove(chip.address)
+            drop.accept()
+        }
+        Rectangle { anchors.fill: parent; radius: 8; color: "transparent"; border.width: parent.containsDrag ? 2 : 0; border.color: field.c.accent }
+    }
+
     Flow {
         id: flow
         anchors.left: parent.left; anchors.right: parent.right
@@ -54,11 +95,44 @@ FocusScope {
         Repeater {
             model: field.addresses
             Rectangle {
+                id: chip
                 required property string modelData
                 required property int index
+                readonly property string address: modelData
+                readonly property var owner: field
                 height: 28; radius: 14
                 width: chipRow.implicitWidth + 14
-                color: field.c.hover
+                color: drag.active ? field.c.tint : field.c.hover
+                border.width: drag.active ? 1 : 0; border.color: field.c.accent
+                Drag.active: drag.active
+                Drag.keys: ["orneos-recipient"]
+                Drag.hotSpot.x: width / 2; Drag.hotSpot.y: height / 2
+                ToolTip.visible: chipHover.hovered && !drag.active
+                ToolTip.delay: 700
+                ToolTip.text: plume.t.recipient_chip_tip
+                HoverHandler { id: chipHover; cursorShape: drag.active ? Qt.ClosedHandCursor : Qt.PointingHandCursor }
+                TapHandler { onDoubleTapped: field.edit(chip.index) }
+                DragHandler {
+                    id: drag
+                    property point home
+                    onActiveChanged: {
+                        if (active) {
+                            home = Qt.point(chip.x, chip.y)
+                            return
+                        }
+                        const target = chip.Drag.target
+                        chip.Drag.drop()
+                        chip.x = home.x; chip.y = home.y
+                        if (!target)
+                            flow.forceLayout()
+                    }
+                }
+                // above everything while it moves (it can cross to another field)
+                states: State {
+                    when: drag.active
+                    ParentChange { target: chip; parent: field.Window.contentItem }
+                    PropertyChanges { chip.z: 1000 }
+                }
                 Row {
                     id: chipRow
                     anchors.centerIn: parent
@@ -86,7 +160,7 @@ FocusScope {
             font.family: "Schibsted Grotesk"; font.pixelSize: 15
             background: null
             selectByMouse: true
-            onTextChanged: field.refresh()
+            onTextChanged: if (!field.absorb()) field.refresh()
             onAccepted: {
                 if (suggestions.opened && field.hits.length)
                     field.pick(field.highlighted)
@@ -138,7 +212,8 @@ FocusScope {
                             required property var modelData
                             required property int index
                             readonly property bool current: index === field.highlighted
-                            width: suggestions.availableWidth; height: 44
+                            readonly property bool other: !!modelData.other
+                            width: suggestions.availableWidth; height: other ? 30 : 44
                             hoverEnabled: true
                             focusPolicy: Qt.NoFocus
                             Accessible.name: modelData.name + " " + modelData.email
@@ -149,15 +224,16 @@ FocusScope {
                                 spacing: 10
                                 Rectangle {
                                     Layout.leftMargin: 8
-                                    implicitWidth: 28; implicitHeight: 28; radius: 14; color: field.c.tint
+                                    opacity: hit.other ? 0 : 1          // another address of the person above
+                                    implicitWidth: 28; implicitHeight: hit.other ? 1 : 28; radius: 14; color: field.c.tint
                                     Text { anchors.centerIn: parent; text: hit.modelData.initials; font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold; color: field.c.tintText }
                                 }
                                 Column {
                                     Layout.fillWidth: true
-                                    Text { width: parent.width; text: hit.modelData.name || hit.modelData.email; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: field.c.text }
+                                    Text { visible: !hit.other; width: parent.width; text: hit.modelData.name || hit.modelData.email; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: field.c.text }
                                     Text {
                                         width: parent.width
-                                        visible: !!hit.modelData.name
+                                        visible: !!hit.modelData.name || hit.other
                                         text: hit.modelData.email
                                         elide: Text.ElideRight
                                         font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: field.c.muted

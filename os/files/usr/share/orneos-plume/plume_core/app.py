@@ -24,6 +24,22 @@ from qmlvalue import js_property
 from plume_core import mime
 from plume_core.strings import language, strings
 
+MAC = __import__("sys").platform == "darwin"
+
+
+def key_names(text, lang=""):
+    """Shortcuts as the keyboard says them: ⌘ ⇧ ⌥ on a Mac (Qt's Ctrl is the Command key there), Strg in German."""
+    text = str(text)
+    if MAC:
+        text = re.sub(r"\b(?:Ctrl|Strg)\+", "⌘", text)
+        text = re.sub(r"\b(?:Ctrl|Strg) ", "⌘ ", text)
+        text = re.sub(r"\b(?:Shift|Maj|Umschalt)\+", "⇧", text)
+        text = re.sub(r"\bAlt\+", "⌥", text)
+        return text
+    if lang == "de":
+        text = re.sub(r"\bCtrl\b", "Strg", text)
+    return text
+
 MODULES = ("mail", "calendar", "contacts")
 # Plume, the suite, adds the apps it shows as modules (suite.py): notes, tasks, ornis.
 # On Orneos OS each of the three is its own app (an edition: Courrier, Agenda, Contacts, `plume --edition=mail`):
@@ -32,7 +48,7 @@ MODULES = ("mail", "calendar", "contacts")
 PREFS = {"mail_advance": True, "mail_confirm": True, "ornis_asked": False, "ornis_panel": False,
          # Courrier: seconds before an opened message counts as read (0: at once), a warning when the text speaks
          # of an attachment and there is none
-         "mail_read_delay": 0, "mail_attach_check": True,
+         "mail_read_delay": 0, "mail_attach_check": True, "mail_smart_from": True, "mail_spell": True,
          # Agenda: the view it opens on, the hour its grid shows first, a new event's length (minutes), reminder
          # and calendar (-1: the last one used, 0: the cloud's « Personnel »), the tasks of Tâches shown on their day
          "cal_view": "week", "cal_day_start": 7, "cal_duration": 60, "cal_reminder": "10", "cal_default": -1,
@@ -79,6 +95,8 @@ class Plume(QObject):
         self._store = store
         self._t = strings()
         self._lang = language()
+        if MAC:
+            self._t = {k: key_names(v) if isinstance(v, str) and ("Ctrl" in v or "Strg" in v) else v for k, v in self._t.items()}
         self._edition = edition
         self._modules = [edition] if edition else list(modules)
         module = edition or store.get("module", "mail")
@@ -211,6 +229,11 @@ class Plume(QObject):
     @Property(str, constant=True)
     def lang(self):
         return self._lang
+
+    @Slot(str, result=str)
+    def k(self, text):
+        """A shortcut as shown: plume.k("Ctrl+B") is ⌘B on a Mac, Strg+B in German."""
+        return key_names(text, self._lang)
 
     @Property(bool, constant=True)
     def noWebEngine(self):

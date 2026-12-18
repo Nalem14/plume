@@ -380,7 +380,7 @@ Rectangle {
                     tint: view.c.famCommunicate
                     iconName: "compose"
                     text: plume.t.new_message
-                    shortcut: "Ctrl N"
+                    shortcut: plume.k("Ctrl N")
                     onClicked: view.compose("new")
                 }
                 OButton {

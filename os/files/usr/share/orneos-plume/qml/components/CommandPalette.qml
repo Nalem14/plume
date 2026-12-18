@@ -192,7 +192,7 @@ Popup {
                         Layout.maximumWidth: 240
                         elide: Text.ElideRight
                         visible: text !== ""
-                        text: row.modelData.keys || row.modelData.sub || ""
+                        text: row.modelData.keys ? plume.k(row.modelData.keys) : (row.modelData.sub || "")
                         font.family: row.modelData.keys ? "JetBrains Mono" : "Schibsted Grotesk"; font.pixelSize: 12
                         color: cmd.c.muted
                     }

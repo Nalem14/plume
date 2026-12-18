@@ -48,6 +48,7 @@ from plume_core.promo import Promo  # noqa: E402
 from plume_core.ornis import Ornis  # noqa: E402
 from plume_core.people import People  # noqa: E402
 from plume_core.richtext import RichText  # noqa: E402
+from plume_core.spell import Spell, Speller  # noqa: E402
 from plume_core.store import Store  # noqa: E402
 from plume_core.suite import Suite, available  # noqa: E402
 from plume_core.sync import Sync  # noqa: E402
@@ -221,6 +222,18 @@ def main():
     people = People(store, sync)
     mail = Mail(store, plume, theme, passive=edition not in ("", "mail"))
     rich = RichText(app)
+    # spelling of the composer: names of my contacts and my own are right even at the start of a sentence
+    speller = Speller(store, plume.lang, app)
+    spell = Spell(speller, app)
+
+    def spell_names():
+        try:
+            names = [r["name"] for r in store.query("SELECT name FROM contacts")]
+        except Exception:
+            names = []
+        speller.set_names(names + [i.get("name", "") for i in mail.identities()])
+    spell_names()
+    sync.contactsChanged.connect(spell_names)
     ornis = Ornis(plume, store)
     suite = Suite(app, plume, [] if edition else None)
     news = News(plume, edition)
@@ -331,7 +344,7 @@ def main():
     qmlvalue.use(engine)
     # `app` too: the shared components (design/qml-kit) read their texts from it, as in the other apps
     for name, obj in (("plume", plume), ("app", plume), ("theme", theme), ("agenda", agenda), ("people", people), ("mail", mail),
-                      ("rich", rich), ("ornis", ornis), ("suite", suite), ("signin", signin), ("updater", updater),
+                      ("rich", rich), ("spell", spell), ("ornis", ornis), ("suite", suite), ("signin", signin), ("updater", updater),
                       ("news", news), ("promo", promo)):
         engine.rootContext().setContextProperty(name, obj)
     suite.set_engine(engine)

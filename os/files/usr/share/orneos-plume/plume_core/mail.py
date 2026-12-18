@@ -37,6 +37,7 @@ import links
 from dragguard import DragGuard
 from qmlvalue import js_property
 from plume_core import autoconfig, cloudmail, ical, imap, mailqueue, mime, oauth, richtext, secrets
+from plume_core.habits import Habits
 from plume_core.app import initials
 from plume_core.store import StaleMailAccount
 
@@ -292,6 +293,7 @@ class Mail(QObject):
         super().__init__()
         self._drag = DragGuard(self, ["moveTo"])
         self._store, self._plume, self._theme = store, plume, theme
+        self._habits = Habits(store)
         # Agenda and Contacts of Orneos OS: mail only to answer invitations (SMTP); Courrier reads the mailboxes
         self._passive = passive
         self._run.connect(lambda fn: fn())
@@ -3543,9 +3545,14 @@ class Mail(QObject):
             elif mode == "forward":
                 fields["attachments"] = self._keep_files(source, self._raw_of(source.get("messageId") or 0))
             fields["replyTo"] = source.get("messageId", 0) if mode != "forward" else 0
-            # answer from the address the message was sent to
+            # answer from the address the message was sent to; not among them (a copy hidden, a list): the one
+            # I usually write to its sender from
             sent_to = {a["email"].lower() for a in source.get("to", []) + source.get("cc", [])}
-            sender = next((i for i in identities if i["email"].lower() in sent_to), sender)
+            named = next((i for i in identities if i["email"].lower() in sent_to), None)
+            if named is None and mode != "forward":
+                usual = self._habits.sender_for([(source.get("from") or {}).get("email", "")], identities)
+                named = next((i for i in identities if usual and i["email"].lower() == usual["email"].lower()), None)
+            sender = named or sender
         fields["from"] = sender["email"]
         # the editor shows the signature under what is written, above the quote; it follows the sender
         fields["signature"] = sender.get("signature") or ""
@@ -3589,6 +3596,23 @@ class Mail(QObject):
     @Slot(str, result="QVariantList")
     def identities(self, _unused=""):
         return self._identities()
+
+    @Slot("QStringList", result="QVariantMap")
+    def senderFor(self, addresses):
+        """The address I usually write from to these recipients ({} when my habits say nothing clear): habits.py."""
+        try:
+            return self._habits.sender_for(list(addresses), self._identities())
+        except Exception:
+            return {}
+
+    @Slot(str, "QStringList", result="QVariantMap")
+    def recipientHints(self, sender, addresses):
+        """Under the recipients: a domain that looks mistyped, someone usually in copy, a recipient outside my
+        company (habits.py)."""
+        try:
+            return self._habits.hints(sender, list(addresses), self._identities())
+        except Exception:
+            return {"typos": [], "companions": [], "external": [], "company": ""}
 
     @staticmethod
     def _plain(fields):

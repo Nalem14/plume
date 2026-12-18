@@ -457,6 +457,18 @@ Popup {
                             checked: plume.prefs.mail_attach_check !== false
                             onToggled: value => plume.setPref("mail_attach_check", value)
                         }
+                        Option {
+                            label: plume.t.pref_smart_from
+                            hint: plume.t.pref_smart_from_hint
+                            checked: plume.prefs.mail_smart_from !== false
+                            onToggled: value => plume.setPref("mail_smart_from", value)
+                        }
+                        Option {
+                            label: plume.t.pref_spell
+                            hint: plume.t.pref_spell_hint
+                            checked: plume.prefs.mail_spell !== false
+                            onToggled: value => plume.setPref("mail_spell", value)
+                        }
                     }
                     Heading { text: plume.t.settings_signatures }
                     Group {

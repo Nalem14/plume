@@ -263,7 +263,7 @@ Rectangle {
                     tint: view.c.famCommunicate
                     iconName: "plus"
                     text: plume.t.new_contact_hint
-                    shortcut: "Ctrl N"
+                    shortcut: plume.k("Ctrl N")
                     onClicked: editor.openNew(null)
                 }
                 SideItem {

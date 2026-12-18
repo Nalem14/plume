@@ -26,6 +26,14 @@ Window {
     property string quoteHtml
     property bool quoteOpen
     property bool loading
+    // « De » chosen from my habits with these recipients (habits.py) until I pick one myself
+    property bool fromTouched
+    property var autoFrom: ({})           // {email, who, reason, previous}: the line that says so, with « Revenir »
+    property var hints: ({ typos: [], companions: [], external: [], company: "" })
+    property var dismissed: []            // hints closed in this message
+    readonly property var typosShown: hints.typos.filter(t => dismissed.indexOf("typo:" + t.address) < 0)
+    readonly property var companionsShown: hints.companions.filter(t => dismissed.indexOf("cc:" + t.email) < 0)
+    readonly property bool externalShown: hints.external.length > 0 && dismissed.indexOf("external") < 0
     property alias writer: writer
     property alias slots: slotsDialog
     readonly property int heavyBytes: 20 * 1024 * 1024
@@ -75,6 +83,11 @@ Window {
         loading = true
         sender.select(f.from || "")
         loading = false
+        // a reply leaves from the address it was sent to, a draft from the one it had
+        fromTouched = !!f.fromChosen || !!f.draftId || !!f.replyTo
+        autoFrom = ({})
+        dismissed = []
+        hints = ({ typos: [], companions: [], external: [], company: "" })
         signatureOff = !!f.draftId && !f.signature
         signature = f.signature !== undefined ? f.signature : (identity(sender.currentValue).signature || "")
         quoteText = f.quoteText || ""
@@ -103,7 +116,7 @@ Window {
         to.commit(); cc.commit(); bcc.commit()
         const written = editor.exported()
         return Object.assign({}, base, {
-            from: sender.currentValue, to: to.addresses, cc: cc.addresses, bcc: bcc.addresses,
+            from: sender.currentValue, fromChosen: fromTouched, to: to.addresses, cc: cc.addresses, bcc: bcc.addresses,
             subject: subject.text, body: written.text, html: written.html,
             signature: signatureOff ? "" : signature, quoteText: quoteText, quoteHtml: quoteHtml,
             attachments: attachments.map(a => a.path)
@@ -122,12 +135,61 @@ Window {
         composer.base = Object.assign({}, composer.base, { sendAt: at })
         send()
     }
+    // the recipients changed: the address I usually write to them from, and what to say under them
+    function recipientsChanged() {
+        if (loading)
+            return
+        const all = to.addresses.concat(cc.addresses)
+        if (!fromTouched && all.length && plume.prefs.mail_smart_from !== false) {
+            const usual = mail.senderFor(all)
+            if (usual.email && usual.email.toLowerCase() !== String(sender.currentValue).toLowerCase()) {
+                autoFrom = { email: usual.email, who: usual.who, reason: usual.reason, previous: sender.currentValue }
+                sender.select(usual.email)
+            }
+        }
+        hints = mail.recipientHints(String(sender.currentValue || ""), all.concat(bcc.addresses))
+    }
+    function dismiss(key) { dismissed = dismissed.concat([key]) }
+    function fix(address, suggestion) {
+        for (const box of [to, cc, bcc])
+            if (box.addresses.indexOf(address) >= 0)
+                box.addresses = box.addresses.map(a => a === address ? suggestion : a)
+    }
+    function revertFrom() {
+        fromTouched = true
+        sender.select(autoFrom.previous)
+        autoFrom = ({})
+        recipientsChanged()
+    }
+
+    // force: true once every question is answered, "from" once the address is (the attachment may still ask)
     function send(force) {
         const f = fields()
         if (f.to.length + f.cc.length + f.bcc.length === 0) {
             error = plume.t.no_recipient
             to.forceActiveFocus()
             return
+        }
+        // never from the wrong address: several messages say these people get mine from another one
+        if (force !== true && force !== "from" && plume.prefs.mail_smart_from !== false) {
+            const usual = mail.senderFor(f.to.concat(f.cc))
+            if (usual.email && usual.strong && usual.email.toLowerCase() !== String(f.from).toLowerCase()) {
+                const who = usual.reason === "domain" ? usual.who : (usual.who || f.to[0])
+                ask.ask(plume.t.from_check_title,
+                        plume.t.from_check_text.replace("%1", who).replace("%2", usual.email).replace("%3", f.from),
+                        [{ id: "keep", text: plume.t.from_check_keep.replace("%1", f.from) },
+                         { id: "switch", text: plume.t.from_check_switch.replace("%1", usual.email), kind: "primary" }],
+                        choice => {
+                            if (choice === "switch") {
+                                composer.fromTouched = true
+                                sender.select(usual.email)
+                                composer.send("from")
+                            } else if (choice === "keep") {
+                                composer.send("from")
+                            }
+                        })
+                return
+            }
         }
         if (force !== true && forgotAttachment(f)) {
             ask.ask(plume.t.attach_forgot_title, plume.t.attach_forgot_text,
@@ -207,6 +269,30 @@ Window {
         color: composer.c.muted
     }
     component Line_: Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: composer.c.hairline }
+    // one line under the recipients: what it says, an action, a cross to close it
+    component Hint: RowLayout {
+        id: hint
+        property string icon
+        property string tone                 // "warning": saffron; else quiet
+        property alias text: hintText.text
+        property string action
+        signal act()
+        signal closed()
+        Layout.fillWidth: true
+        Layout.topMargin: 4; Layout.bottomMargin: 4
+        spacing: 8
+        Icon { name: hint.icon; size: 15; color: hint.tone === "warning" ? composer.c.saffronInk : composer.c.muted }
+        Text {
+            id: hintText
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            font.family: "Schibsted Grotesk"; font.pixelSize: 13
+            color: hint.tone === "warning" ? composer.c.saffronInk : composer.c.muted
+        }
+        OButton { visible: hint.action !== ""; kind: "quiet"; height_: 26; text: hint.action; onClicked: hint.act() }
+        OButton { kind: "quiet"; height_: 26; implicitWidth: 26; iconName: "close"; iconSize: 11; Accessible.name: plume.t.close; onClicked: hint.closed() }
+    }
+    Timer { id: hintTimer; interval: 250; onTriggered: composer.recipientsChanged() }
 
     DropArea {
         anchors.fill: parent
@@ -253,6 +339,7 @@ Window {
                     model: (mail.account.identities || []).map(i => ({ text: (i.name ? i.name + "  <" + i.email + ">" : i.email), value: i.email }))
                     background: Item {}
                     onCurrentValueChanged: if (!composer.loading) composer.signature = composer.identity(currentValue).signature || ""
+                    onActivated: { composer.fromTouched = true; composer.autoFrom = ({}); composer.recipientsChanged() }
                 }
             }
             Line_ {}
@@ -261,7 +348,7 @@ Window {
                 Layout.minimumHeight: 46
                 spacing: 12
                 Label_ { text: plume.t.to_label }
-                RecipientField { id: to; Layout.fillWidth: true; placeholder: plume.t.guests_ph }
+                RecipientField { id: to; Layout.fillWidth: true; placeholder: plume.t.guests_ph; onAddressesChanged: hintTimer.restart() }
                 OButton { visible: !composer.showCc; kind: "quiet"; height_: 28; text: plume.t.cc_label; onClicked: { composer.showCc = true; cc.forceActiveFocus() } }
                 OButton { visible: !composer.showBcc; kind: "quiet"; height_: 28; text: plume.t.bcc_label; onClicked: { composer.showBcc = true; bcc.forceActiveFocus() } }
             }
@@ -287,7 +374,7 @@ Window {
                 Layout.minimumHeight: 46
                 spacing: 12
                 Label_ { text: plume.t.cc_label }
-                RecipientField { id: cc; Layout.fillWidth: true }
+                RecipientField { id: cc; Layout.fillWidth: true; onAddressesChanged: hintTimer.restart() }
             }
             Line_ { visible: composer.showCc }
             RowLayout {
@@ -296,9 +383,59 @@ Window {
                 Layout.minimumHeight: 46
                 spacing: 12
                 Label_ { text: plume.t.bcc_label }
-                RecipientField { id: bcc; Layout.fillWidth: true }
+                RecipientField { id: bcc; Layout.fillWidth: true; onAddressesChanged: hintTimer.restart() }
             }
             Line_ { visible: composer.showBcc }
+            // what my habits say: the address chosen for me, a domain mistyped, someone usually in copy, a
+            // recipient outside my company (habits.py)
+            ColumnLayout {
+                id: hintLines
+                Layout.fillWidth: true
+                Layout.topMargin: visible ? 4 : 0; Layout.bottomMargin: visible ? 4 : 0
+                spacing: 0
+                visible: !!composer.autoFrom.email || composer.typosShown.length > 0 || composer.companionsShown.length > 0
+                         || composer.externalShown
+            Hint {
+                visible: !!composer.autoFrom.email
+                icon: "send"
+                text: (composer.autoFrom.reason === "domain" ? plume.t.from_auto_domain : plume.t.from_auto)
+                      .replace("%1", composer.autoFrom.email || "").replace("%2", composer.autoFrom.who || "")
+                action: plume.t.from_auto_revert.replace("%1", composer.autoFrom.previous || "")
+                onAct: composer.revertFrom()
+                onClosed: composer.autoFrom = ({})
+            }
+            Repeater {
+                model: composer.typosShown
+                Hint {
+                    required property var modelData
+                    tone: "warning"; icon: "warning"
+                    text: plume.t.typo_hint.replace("%1", modelData.address).replace("%2", modelData.suggestion)
+                    action: plume.t.typo_fix
+                    onAct: composer.fix(modelData.address, modelData.suggestion)
+                    onClosed: composer.dismiss("typo:" + modelData.address)
+                }
+            }
+            Repeater {
+                model: composer.companionsShown
+                Hint {
+                    required property var modelData
+                    icon: "people"
+                    text: plume.t.companion_hint.replace("%1", modelData.name || modelData.email)
+                          .replace("%2", modelData.withName || modelData["with"])
+                    action: plume.t.companion_add
+                    onAct: { composer.showCc = true; cc.add(modelData.email) }
+                    onClosed: composer.dismiss("cc:" + modelData.email)
+                }
+            }
+            Hint {
+                visible: composer.externalShown
+                tone: "warning"; icon: "globe"
+                text: (composer.hints.external.length === 1 ? plume.t.external_hint_one : plume.t.external_hint)
+                      .replace("%1", composer.hints.company).replace("%2", composer.hints.external.join(", "))
+                onClosed: composer.dismiss("external")
+            }
+            }
+            Line_ { visible: hintLines.visible }
             RowLayout {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 46
@@ -325,6 +462,7 @@ Window {
             Layout.fillHeight: true
             placeholder: plume.t.write_ph
             pictures: true
+            spellcheck: true
             onFilesPasted: urls => composer.attach(urls)
             below: [
                 // the signature as it will be received: drawn by Chromium (tables, colours, buttons), like

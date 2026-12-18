@@ -511,7 +511,7 @@ Rectangle {
                     enabled: agenda.defaultCalendar > 0
                     tint: view.c.famOrganize
                     text: plume.t.new_event_hint
-                    shortcut: "Ctrl N"
+                    shortcut: plume.k("Ctrl N")
                     onClicked: view.newEvent(null, false)
                 }
 
