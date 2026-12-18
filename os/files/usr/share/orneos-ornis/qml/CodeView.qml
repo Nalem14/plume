@@ -197,9 +197,19 @@ Item {
         function onUnreadMarkAt(at) {
             if (view.touched) return
             view.stick = false
-            Qt.callLater(() => list.positionViewAtIndex(view.rowAt(at), ListView.End))   // the bar at the top
+            view.markAt = at
+            Qt.callLater(view.toMark)              // the bar at the top
+            markAgain.restart()
         }
     }
+    // the rows under the bar learn their height after it is placed and push it up (36 px, 18/12): placed once more
+    // when they have, unless the list was scrolled by hand meanwhile
+    property int markAt: -1
+    function toMark() {
+        if (view.touched || view.stick || view.markAt < 0 || view.markAt >= list.count) return
+        list.positionViewAtIndex(view.rowAt(view.markAt), ListView.End)
+    }
+    Timer { id: markAgain; interval: 180; onTriggered: view.toMark() }
     Connections {
         target: code.items
         function onModelReset() { view.land() }
@@ -719,67 +729,84 @@ Item {
                                    font.capitalization: Font.AllUppercase; font.letterSpacing: 0.6; color: view.c.danger }
                         }
                     } }
+                    // a moment of exchanges between bots: one line (their faces, who, how many, when), opened in
+                    // peerPopup. One pill per bot and per burst piled up and lengthened the thread (18/12)
                     DelegateChoice { roleValue: "peer"; delegate: Item {
                         id: dPeer; required property var item
                         width: list.width
-                        // several exchanges in a row stay close together (they used to fill the screen, 03/12)
-                        height: (dPeer.item.count || 0) > 0 ? peerPill.implicitHeight + 4 + Math.round(list.gap / 2) : 0
+                        readonly property var peers: (dPeer.item.peers && dPeer.item.peers.length) ? dPeer.item.peers
+                                                     : (dPeer.item.peer ? [{ peer: dPeer.item.peer, count: dPeer.item.count || 1 }] : [])
+                        readonly property var profiles: {
+                            const all = bots.list.concat(bots.hidden)
+                            return dPeer.peers.map(p => all.find(b => b.id === p.peer) || { id: p.peer, title: p.peer, face: {} })
+                        }
+                        readonly property string names: {
+                            const n = dPeer.profiles.map(b => b.title || b.id)
+                            if (n.length <= 1) return n.join("")
+                            if (n.length > 3) return n.slice(0, 2).join(", ") + app.t.bots_peer_and
+                                                     + app.t.bots_peer_others.replace("%1", String(n.length - 2))
+                            return n.slice(0, -1).join(", ") + app.t.bots_peer_and + n[n.length - 1]
+                        }
+                        height: (dPeer.item.count || 0) > 0 ? peerLine.height + list.gap : 0
                         visible: (dPeer.item.count || 0) > 0
                         AbstractButton {
-                            id: peerPill
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            implicitHeight: 28
-                            implicitWidth: peerRow.implicitWidth + 20
+                            id: peerLine
+                            x: (list.width - view.column) / 2 + 44
+                            y: list.gap / 2
+                            width: Math.min(implicitWidth, view.column - 44)
+                            height: 34
+                            implicitWidth: peerRow.implicitWidth + 24
                             hoverEnabled: true
-                            onClicked: {
-                                peerPopup.openFor(dPeer.item.peer || "", dPeer.item.content || "")
-                                dPeer.item.unread = false
-                            }
+                            Accessible.name: app.t.bots_peer_title.replace("%1", dPeer.names)
+                            onClicked: peerPopup.openFor(dPeer.item)
                             background: Rectangle {
-                                radius: 14
-                                color: peerPill.hovered ? view.c.hover : view.c.field
-                                border.width: 1; border.color: view.c.line
+                                radius: 10
+                                color: peerLine.hovered ? view.c.hover : view.c.field
+                                border.width: 1
+                                border.color: dPeer.item.unread ? view.c.saffron : view.c.line
+                                Behavior on color { ColorAnimation { duration: 90 } }
                             }
-                            contentItem: Row {
-                                id: peerRow
-                                anchors.centerIn: parent
-                                spacing: 6
-                                BotFace {
-                                    face: {
-                                        const id = dPeer.item.peer || ""
-                                        const all = bots.list.concat(bots.hidden)
-                                        const hit = all.find(b => b.id === id)
-                                        return (hit && hit.face) || {}
+                            contentItem: Item {
+                                RowLayout {
+                                    id: peerRow
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    x: 10; width: peerLine.width - 20
+                                    spacing: 8
+                                    Item {                    // their faces, a little over each other
+                                        implicitWidth: 20 + 12 * (Math.min(3, dPeer.profiles.length) - 1)
+                                        implicitHeight: 20
+                                        Repeater {
+                                            model: dPeer.profiles.slice(0, 3)
+                                            BotFace { required property var modelData; required property int index
+                                                      x: index * 12; z: 3 - index; size: 20; face: modelData.face || {} }
+                                        }
                                     }
-                                    size: 16
-                                }
-                                Text {
-                                    text: {
-                                        const id = dPeer.item.peer || ""
-                                        const all = bots.list.concat(bots.hidden)
-                                        const hit = all.find(b => b.id === id)
-                                        const name = (hit && hit.title) || id
-                                        return (dPeer.item.count || 1) <= 1
-                                            ? app.t.bots_peer_1.replace("%1", name)
-                                            : app.t.bots_peer_n.replace("%1", String(dPeer.item.count || 1))
-                                                               .replace("%2", name)
+                                    Text {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 40
+                                        text: app.t.bots_peer_title.replace("%1", dPeer.names)
+                                        elide: Text.ElideRight
+                                        font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
+                                        color: view.c.text
                                     }
-                                    font.family: "Schibsted Grotesk"; font.pixelSize: 12
-                                    color: view.c.muted
-                                    anchors.verticalCenter: parent.verticalCenter
-                                }
-                                Text {                  // its hour, as the messages around it
-                                    visible: !!dPeer.item.at
-                                    text: dPeer.item.at ? Qt.formatTime(new Date(dPeer.item.at * 1000), "HH:mm") : ""
-                                    font.family: "Schibsted Grotesk"; font.pixelSize: 12
-                                    color: view.c.faint
-                                    anchors.verticalCenter: parent.verticalCenter
-                                }
-                                Rectangle {
-                                    visible: !!dPeer.item.unread
-                                    width: 6; height: 6; radius: 3
-                                    color: view.c.saffron
-                                    anchors.verticalCenter: parent.verticalCenter
+                                    Text {
+                                        text: (dPeer.item.count || 1) <= 1 ? app.t.bots_peer_msgs_1
+                                              : app.t.bots_peer_msgs_n.replace("%1", String(dPeer.item.count))
+                                        font.family: "Schibsted Grotesk"; font.pixelSize: 12
+                                        color: view.c.muted
+                                    }
+                                    Text {                  // its day too when it is not today
+                                        visible: text !== ""
+                                        text: dPeer.item.when || (dPeer.item.at ? Qt.formatTime(new Date(dPeer.item.at * 1000), "HH:mm") : "")
+                                        font.family: "Schibsted Grotesk"; font.pixelSize: 12
+                                        color: view.c.faint
+                                    }
+                                    Rectangle {
+                                        visible: !!dPeer.item.unread
+                                        implicitWidth: 7; implicitHeight: 7; radius: 3.5
+                                        color: view.c.saffron
+                                    }
+                                    Icon { name: "chevronRight"; size: 12; color: view.c.faint }
                                 }
                             }
                         }
@@ -1237,57 +1264,112 @@ Item {
     Popup {
         id: peerPopup
         objectName: "peerPopup"
-        property string peerId: ""
+        property var line: ({})
         property var rows: []
+        property string title: ""
         modal: true
-        padding: 16
-        width: Math.min(420, view.width - 48)
-        height: Math.min(360, view.height - 80)
+        padding: 0
+        width: Math.min(620, view.width - 48)
+        height: Math.min(Math.max(240, peerHead.height + peerList.contentHeight + 76), view.height - 64)
         anchors.centerIn: Overlay.overlay
         background: Rectangle { radius: 14; color: view.c.card; border.color: view.c.line }
-        function openFor(peer, preview) {
-            peerId = peer
-            rows = bots.exchange(code.bot, peer)
-            bots.markSeen(code.bot, peer)
-            open()
-        }
-        readonly property string peerTitle: {
+        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 110 }
+                            NumberAnimation { property: "scale"; from: 0.97; to: 1; duration: 110; easing.type: Easing.OutCubic } }
+        exit: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 80 } }
+        function openFor(line) {
+            peerPopup.line = line
+            const peers = (line.peers && line.peers.length) ? line.peers.map(p => p.peer) : [line.peer || ""]
             const all = bots.list.concat(bots.hidden)
-            const hit = all.find(b => b.id === peerPopup.peerId)
-            return (hit && hit.title) || peerPopup.peerId
+            const names = peers.map(id => { const b = all.find(x => x.id === id); return (b && b.title) || id })
+            peerPopup.title = app.t.bots_peer_title.replace("%1", names.length <= 1 ? names.join("")
+                              : names.slice(0, -1).join(", ") + app.t.bots_peer_and + names[names.length - 1])
+            peerPopup.rows = bots.exchangeSpan(code.bot, peers, line.first || line.at || 0, line.at || 0)
+            for (const id of peers) bots.markSeen(code.bot, id)
+            open()
+            Qt.callLater(() => peerList.positionViewAtEnd())     // on its last message, as a conversation
         }
         ColumnLayout {
             anchors.fill: parent
-            spacing: 10
-            Text {
-                text: app.t.bots_peer_title.replace("%1", peerPopup.peerTitle)
-                font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
-                color: view.c.text
+            spacing: 0
+            RowLayout {
+                id: peerHead
+                Layout.fillWidth: true
+                Layout.margins: 16
+                Layout.bottomMargin: 10
+                spacing: 10
+                Text {
+                    Layout.fillWidth: true
+                    text: peerPopup.title
+                    elide: Text.ElideRight
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.DemiBold
+                    color: view.c.text
+                }
+                Text {
+                    text: peerPopup.line.when || ""
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: view.c.faint
+                }
+                OButton { kind: "quiet"; iconName: "close"; height_: 28; tip: app.t.close; onClicked: peerPopup.close() }
             }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: view.c.hairline }
             ListView {
+                id: peerList
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
                 model: peerPopup.rows
-                spacing: 8
-                delegate: Column {
+                spacing: 14
+                topMargin: 14; bottomMargin: 16
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                // the bot of this thread on the right (as « you » in a messaging app), the others on the left
+                delegate: Item {
+                    id: pm
                     required property var modelData
                     width: ListView.view.width
-                    spacing: 2
-                    Text {
-                        text: (modelData.from === code.bot ? app.t.you : modelData.from) + " · "
-                              + Qt.formatTime(new Date(modelData.at * 1000), "hh:mm")
-                        font.family: "Schibsted Grotesk"; font.pixelSize: 11; color: view.c.muted
+                    height: pmCol.implicitHeight
+                    readonly property real room: width - 32 - 36
+                    BotFace {
+                        x: pm.modelData.mine ? pm.width - 16 - 26 : 16
+                        size: 26; face: pm.modelData.face || {}
                     }
-                    Text {
-                        width: parent.width
-                        text: modelData.text
-                        wrapMode: Text.Wrap
-                        font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: view.c.text
+                    Column {
+                        id: pmCol
+                        spacing: 4
+                        width: Math.min(pm.room, Math.max(pmName.implicitWidth, pmText.implicitWidth + 24))
+                        x: pm.modelData.mine ? pm.width - 16 - 36 - width : 16 + 36
+                        Row {
+                            spacing: 6
+                            anchors.right: pm.modelData.mine ? parent.right : undefined
+                            Text { id: pmName; text: pm.modelData.name || ""
+                                   font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
+                                   color: (pm.modelData.face && pm.modelData.face.color) || view.c.muted }
+                            Text { text: pm.modelData.when || ""
+                                   font.family: "Schibsted Grotesk"; font.pixelSize: 11; color: view.c.faint
+                                   anchors.verticalCenter: parent.verticalCenter }
+                        }
+                        Rectangle {
+                            width: parent.width
+                            height: pmText.implicitHeight + 18
+                            radius: 12
+                            color: pm.modelData.mine ? view.c.tint : view.c.field
+                            border.width: pm.modelData.mine ? 0 : 1; border.color: view.c.line
+                            TextEdit {
+                                id: pmText
+                                x: 12; y: 9
+                                width: Math.min(pm.room - 24, implicitWidth)
+                                readOnly: true; selectByMouse: true
+                                textFormat: TextEdit.MarkdownText
+                                text: pm.modelData.text || ""
+                                wrapMode: TextEdit.Wrap
+                                font.family: "Schibsted Grotesk"; font.pixelSize: 13
+                                color: view.c.text
+                                selectionColor: view.c.tint
+                                onLinkActivated: link => Qt.openUrlExternally(link)
+                            }
+                        }
                     }
                 }
             }
-            OButton { kind: "quiet"; text: app.t.close; Layout.alignment: Qt.AlignRight; onClicked: peerPopup.close() }
         }
     }
 

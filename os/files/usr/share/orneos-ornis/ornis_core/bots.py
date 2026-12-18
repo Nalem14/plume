@@ -630,12 +630,35 @@ class Bots(QObject):
     def exchange(self, a, b):
         return ornis_bots.read_exchange(a, b, limit=200)
 
+    @Slot(str, "QVariantList", float, float, result="QVariantList")
+    def exchangeSpan(self, bot_id, peers, first, last):
+        """The messages of one line of exchanges in a bot's thread (its bots, from its first to its last message), in
+        order, each with its sender's name and face and its day and hour."""
+        import time as _t  # noqa: PLC0415
+        from ornis_core.chat import _when  # noqa: PLC0415
+        lang = getattr(self._app, "lang", "fr")
+        names = {b["id"]: b for b in ornis_bots.list_bots(include_hidden=True)}
+        rows = []
+        for peer in [str(p) for p in peers or []]:
+            rows += [r for r in ornis_bots.read_exchange(bot_id, peer, limit=500)
+                     if float(first) - 1 <= float(r.get("at") or 0) <= float(last) + 1]
+        rows.sort(key=lambda r: float(r.get("at") or 0))
+        out = []
+        for r in rows:
+            sender = str(r.get("from") or "")
+            profile = names.get(sender) or {}
+            out.append({"id": str(r.get("id") or ""), "from": sender, "mine": sender == bot_id,
+                        "name": profile.get("title") or sender, "face": profile.get("face") or {},
+                        "text": str(r.get("text") or ""), "when": _when(float(r.get("at") or 0) or _t.time(), lang)})
+        return out
+
     @Slot(str, str)
     def markSeen(self, bot_id, peer):
         ornis_bots.mark_exchange_seen(bot_id, peer)
         if self._code.bot == bot_id:
             for i, row in enumerate(self._code._items.rows):
-                if row.get("kind") == "peer" and row.get("peer") == peer:
+                if row.get("kind") == "peer" and (row.get("peer") == peer
+                                                  or any(p.get("peer") == peer for p in row.get("peers") or [])):
                     row["unread"] = False
                     self._code._items.touch(i)
         self.changed.emit()

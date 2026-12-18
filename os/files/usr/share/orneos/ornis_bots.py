@@ -1171,12 +1171,13 @@ HISTORY_MAX = 4 * 1024 * 1024      # past this, the oldest half goes (a few year
 
 
 _SILENT = re.compile(r"\[+\s*SILENT\s*\]*|\[*\s*\bSILENT\s*\]+")
+_MCP_DOWN = re.compile(r"\s*MCP server '[^'\n]+' failed to connect:[^\n]*")
 
 
 def strip_silent(text: str) -> str:
     """The answer without the [SILENT] marker, however the model wrote it (09/11: « [[SILENT]SILENT] »,
     « **[SILENT]** », « [SILENT]. » were shown and posted). Empty: nothing to show or post."""
-    out = str(text or "")
+    out = _MCP_DOWN.sub("", str(text or ""))     # Vibe's « MCP server 'x' failed to connect: … », glued after it
     for _ in range(4):
         cleaned = _SILENT.sub("", out)
         if cleaned == out:

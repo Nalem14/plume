@@ -628,7 +628,8 @@ Rectangle {
             clip: true
             model: meet.messages
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            // not ScrollBar.vertical: it moved the list as the list counted its height, in a loop that froze Plume (18/12)
+            ListScrollBar { list: list }
             // rows ready above and below for a smooth scroll, made once the conversation is shown: at its opening they
             // doubled the work (the rows on screen first)
             cacheBuffer: warm ? 1200 : 0

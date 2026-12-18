@@ -19,9 +19,13 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtCore import QAbstractListModel, QByteArray, QDate, QLocale, QModelIndex, QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 
 import ornis_code
+
 import system
 from ornis_core import feedback
 from ornis_core.chat import _when
+
+# Vibe's warning about an MCP server it could not reach, sent as the answer's text (removed from it, said apart)
+MCP_DOWN = re.compile(r"\s*MCP server '([^'\n]+)' failed to connect:[^\n]*")
 
 INDEX = ornis_code.ROOT / "sessions.json"
 HISTORY = ornis_code.ROOT / "history.json"     # the messages sent, per folder (↑ in the box brings them back)
@@ -661,6 +665,8 @@ class CodeChat(QObject):
         self._cache_session = ""             # the conversation that _cache_at is about (another one: unknown)
         self._idle_compacting = False
         self._idle_before = 0
+        self._compact_wait = None               # a summary's line waiting for the thread's new size (row id, before)
+        self._mcp_told = set()                  # MCP servers whose failure was already said (a toast, once)
         self._idle_timer = QTimer(self)
         self._idle_timer.setSingleShot(True)
         self._idle_timer.timeout.connect(self._idle_compact)
@@ -2622,18 +2628,24 @@ class CodeChat(QObject):
             # its line in the thread (« Résumé du fil… », never my message): what it weighed before and after
             before = int(self._idle_before if self._idle_compacting else getattr(self, "_compact_before", 0) or 0)
             after = int(self._usage.get("used") or 0)
-            gain = f"{_k(before)} → {_k(after)}" if before and after else _k(before) if before else ""
+            # Vibe tells the thread's new size only at the next model call: read now, « after » was still the size
+            # before (« 40 k → 40 k », 18/12). Until a real smaller size comes, the line gives the size summed up,
+            # and the next usage_update completes it (_compact_wait)
+            known = bool(before and after and after < before * .8)
+            gain = f"{_k(before)} → {_k(after)}" if known else _k(before) if before else ""
             at = next((i for i in range(len(self._items.rows) - 1, -1, -1) if self._items.rows[i].get("compact")), -1)
             if result.get("error"):
                 if at >= 0:
                     self._items.remove(at)
+                at = -1
             elif at >= 0:
                 self._items.rows[at].update(key=("code_idle_compacted" if self._idle_compacting else "code_compacted")
                                             if gain else "code_compacted_here", content=gain)
                 self._items.touch(at)
             elif self._idle_compacting:
-                self._items.append({"kind": "notice", "key": "code_idle_compacted", "id": f"notice-{time.time()}",
-                                    "content": gain})
+                at = self._items.append({"kind": "notice", "key": "code_idle_compacted", "id": f"notice-{time.time()}",
+                                         "content": gain})
+            self._compact_wait = (str(self._items.rows[at].get("id") or ""), before) if at >= 0 and before and not known else None
             self._idle_compacting = False
             self._cache_at = 0.0                 # a new start: the provider has not seen it yet
         self._write_text()
@@ -3220,6 +3232,14 @@ class CodeChat(QObject):
             self._usage = {"used": int(update.get("used") or 0), "size": int(update.get("size") or 0)}
             if self._bot:
                 _bot_usage(self._bot, self._usage["used"])
+            wait = getattr(self, "_compact_wait", None)
+            if wait and not self._compacting and not self._replaying:
+                self._compact_wait = None           # the first size after a summary: the line gets its « → »
+                used = int(self._usage["used"])
+                at = self._items.find("id", wait[0]) if wait[0] else -1
+                if 0 < used < wait[1] * .8 and at >= 0:
+                    self._items.rows[at]["content"] = f"{_k(wait[1])} → {_k(used)}"
+                    self._items.touch(at)
             if self._compacting or int(self._usage["used"]) < previous * .7:
                 self._invalidate_parts()
                 self._flushed = False                # summarised: the reads and the memory note start again
@@ -3359,23 +3379,47 @@ class CodeChat(QObject):
             if len(ids) == 2 and self._bot in ids:
                 messages += ornis_bots.read_exchange(*ids, limit=500)
         messages.sort(key=lambda row: float(row.get("at") or 0))
+        # One line per moment of exchanges: every message between bots that follows another with nothing of the
+        # thread between them, the same day, whatever the bot, is one row (its faces, how many, when). It was one
+        # pill per bot and per burst, which piled up and lengthened the thread (18/12)
+        timed = [t for t in (self._row_time(r) for r in self._items.rows if r.get("kind") not in ("peer", "day")) if t]
+        lang = getattr(self._app, "lang", "fr")
         groups = []
         for row in messages:
+            ts = float(row.get("at") or 0)
             peer = row["to"] if row["from"] == self._bot else row["from"]
-            if (groups and groups[-1]["peer"] == peer and row["at"] - groups[-1]["at"] < 300
-                    and groups[-1].get("burst", 0) == row.get("burst", 0)):
-                groups[-1].update(count=groups[-1]["count"] + 1, at=row["at"])
+            slot = next((i for i, t in enumerate(timed) if t > ts), len(timed))
+            day = datetime.fromtimestamp(ts).date() if ts else None
+            unread = ts > float(seen.get(peer) or 0)
+            last = groups[-1] if groups else None
+            if last is not None and last["_slot"] == slot and last["_day"] == day:
+                last["count"] += 1
+                last["at"] = ts
+                last["unread"] = last["unread"] or unread
+                hit = next((p for p in last["peers"] if p["peer"] == peer), None)
+                if hit is None:
+                    last["peers"].append({"peer": peer, "count": 1})
+                else:
+                    hit["count"] += 1
             else:
-                groups.append({"kind": "peer", "id": "exchange-" + row["id"], "peer": peer,
-                               "count": 1, "at": row["at"], "burst": row.get("burst", 0), "content": ""})
+                groups.append({"kind": "peer", "id": "exchange-" + str(row["id"]), "peer": peer,
+                               "peers": [{"peer": peer, "count": 1}], "count": 1, "first": ts, "at": ts,
+                               "unread": unread, "content": "", "_slot": slot, "_day": day})
+        keep = set()
         for group in groups:
-            group["unread"] = group["at"] > float(seen.get(group["peer"]) or 0)
+            group.pop("_slot"), group.pop("_day")
+            group["when"] = _when(group["at"], lang)
+            keep.add(group["id"])
             at = next((i for i, r in enumerate(self._items.rows) if r.get("id") == group["id"]), -1)
             if at < 0:                             # in its place among the messages (by time), not all at the end
                 self._place_dated(group)
             elif any(self._items.rows[at].get(k) != v for k, v in group.items()):
                 self._items.rows[at].update(group)
                 self._items.touch(at)
+        for at in range(len(self._items.rows) - 1, -1, -1):   # a line taken into a longer one: gone
+            row = self._items.rows[at]
+            if row.get("kind") == "peer" and row.get("id") not in keep:
+                self._items.remove(at)
 
     def _sync_routine_posts(self):
         """The answers of the bot's routines that ran in sessions of their own (posts.jsonl): in the thread at their
@@ -3411,6 +3455,10 @@ class CodeChat(QObject):
             rest = row["content"][len(CONTINUE_NOTE):]
             row.update(kind="notice", key="bots_silent", content="") if rest.startswith("The person wrote to you directly") \
                 else row.update(kind="notice", key="code_continued_" + ("tool" if rest.startswith("You wrote") else "plan"))
+        if row.get("kind") == "user" and row["content"].strip() == "/compact":
+            # a summary asked (or made while you were away), read again: its line, as when it was made (18/12: shown
+            # as my message on reopening)
+            row.update(kind="notice", key="code_compacted_here", content="", compact=True)
         if row.get("kind") == "user" and row["content"].startswith("[Ornis: host result]"):
             row.update(kind="notice", key="code_host_done", content="")
         for hidden in (RETRACT_NOTE, UNDONE_NOTE, PLAN_NOTE, ASK_NOTE):
@@ -3448,14 +3496,22 @@ class CodeChat(QObject):
                     cut = row["content"].find("]\n\n")
                     if cut >= 0:
                         row["content"] = row["content"][cut + 3:]
+        if row.get("kind") == "agent" and "MCP server '" in row.get("content", ""):
+            # Vibe's own warning (« MCP server 'x' failed to connect: … ») came in the answer's text, glued after it
+            # (« …Rien à ajouter. [SILENT]MCP server 'scott-e-admin' failed… », 18/12): out of the bubble, said once
+            # as a toast (_write_text), never posted to Meet or a group
+            names = MCP_DOWN.findall(row["content"])
+            if names:
+                row["content"] = MCP_DOWN.sub("", row["content"]).rstrip()
+                row["mcp_down"] = sorted(set(row.get("mcp_down") or []) | set(names))
         if is_bot and row.get("kind") == "agent" and "SILENT" in row.get("content", ""):
             import ornis_bots  # noqa: PLC0415
             kept = ornis_bots.strip_silent(row["content"])
             if not kept and not row["content"].rstrip().endswith(("[SILENT", "[SIL", "[")):
                 # nothing for the person (« [SILENT] », however written): hide the bubble
                 row.update(kind="notice", key="bots_silent", content="")
-            elif kept and row["content"].rstrip().endswith("]"):
-                row["content"] = kept                  # the answer, without the marker at its end
+            elif kept and (row["content"].rstrip().endswith("]") or "[SILENT]" in row["content"]):
+                row["content"] = kept                  # the answer, without the marker (at its end, or before a warning)
         if row.get("kind") == "user" and row["content"].startswith("[Project command /"):
             name = row["content"][len("[Project command "):].split(" ", 1)[0]
             if "]\n\n" in row["content"]:
@@ -3472,6 +3528,10 @@ class CodeChat(QObject):
                 row = self._items.rows[at]
                 row["content"] = row.get("content", "") + text
                 self._clean_row_text(row, bool(self._bot))
+                for name in row.get("mcp_down") or []:
+                    if name not in self._mcp_told and not self._replaying:
+                        self._mcp_told.add(name)        # once per server and window, not at every turn
+                        self.problem.emit(self._app.t["code_mcp_down"].replace("%1", name))
                 step = len(row["content"]) // 2000
                 if (not self._replaying and row.get("kind") in ("agent", "thought") and step > row.get("_step", 0)
                         and not row.update(_step=step) and repeating(row["content"])):
@@ -3487,8 +3547,14 @@ class CodeChat(QObject):
         at = self._tools.get(tid, -1)
         if at < 0 and tid.startswith("checkpoint:compaction"):
             # Vibe's summary of the conversation, read again: the same line as when it was made, not a step
-            if self._items.find("id", tid) < 0:
-                self._items.append({"kind": "notice", "key": "code_compacted_here", "id": tid, "content": "", "compact": True})
+            if self._items.find("id", tid) < 0 and not any(r.get("cp") == tid for r in self._items.rows[-8:]):
+                last = self._items.rows[-1] if self._items.rows else None
+                if last is not None and last.get("compact") and last.get("key") == "code_compacted_here" and not last.get("cp"):
+                    last["cp"] = tid                   # the « /compact » just read again: already its line
+                    self._items.touch(len(self._items.rows) - 1)
+                else:
+                    self._items.append({"kind": "notice", "key": "code_compacted_here", "id": tid, "content": "",
+                                        "compact": True})
             return
         if at < 0:
             at = self._items.append({"kind": "tool", "id": tid, "title": "", "tool": "other", "status": "pending",

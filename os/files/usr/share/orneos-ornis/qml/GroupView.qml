@@ -172,7 +172,7 @@ Item {
                 verticalLayoutDirection: ListView.BottomToTop
                 spacing: 2
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ListScrollBar { list: list }      // not ScrollBar.vertical (a loop with the list: Meet froze Plume, 18/12)
                 onMovementStarted: view.stick = false
                 onMovementEnded: view.saveAnchor()
                 onAtYEndChanged: if (atYEnd) { view.stick = true; if (view.placedFor === view.g.id) bots.setGroupAnchor("") }

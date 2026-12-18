@@ -9,9 +9,11 @@ queued signals. A reply keeps going in the cloud when another conversation is op
 """
 import json
 import mimetypes
+import queue
 import re
 import threading
 import time
+import traceback
 import uuid
 from datetime import date, datetime
 from pathlib import Path
@@ -131,7 +133,14 @@ class Chat(QObject):
         # the conversation's list (Conversation.qml): the messages, the last first, changed only where they differ; a
         # JS array made the whole list again at each real change and lost where one was reading (18/12)
         self._msg_rows = Rows(self, reverse=True)
-        self.changed.connect(self._sync_rows)
+        self._posts = queue.SimpleQueue()        # the messages to post, in the order written (_post_loop)
+        threading.Thread(target=self._post_loop, daemon=True, name="ornis-send").start()
+        self._rows_read = False                 # nobody shows the list yet (a test, the panel not opened): not kept
+        self._rows_due = QTimer(self)           # several changes in one pass of the loop: read once, after them
+        self._rows_due.setSingleShot(True)
+        self._rows_due.setInterval(0)
+        self._rows_due.timeout.connect(self._sync_rows)
+        self.changed.connect(self._rows_later)
         self._app = app
         self._t = app.t
         self.projects = None              # the Work mode's projects (ornis_core/projects.py), set by bundle.py
@@ -232,6 +241,15 @@ class Chat(QObject):
 
     def _bg(self, fn):
         threading.Thread(target=fn, daemon=True).start()
+
+    def _post_loop(self):
+        """One message after the other, as written (a daemon: never holds Plume at closing)."""
+        while True:
+            fn = self._posts.get()
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
 
     def _view(self, msg):
         files = []
@@ -724,7 +742,14 @@ class Chat(QObject):
     @Property(QObject, constant=True)
     def rows(self):
         """The messages for the conversation's list, the last one first (rows.Rows): each as `modelData`."""
+        if not self._rows_read:
+            self._rows_read = True
+            self._sync_rows()
         return self._msg_rows
+
+    def _rows_later(self):
+        if self._rows_read and not self._rows_due.isActive():
+            self._rows_due.start()
 
     def _sync_rows(self):
         self._msg_rows.set(self.messages)
@@ -1958,8 +1983,10 @@ class Chat(QObject):
             except Error as error:
                 self._finished.emit(run, "offline" if error.code == 0 else "failed", None)
                 return
-            self._wait(client, run, session_id, task)
-        self._bg(post)
+            self._bg(lambda: self._wait(client, run, session_id, task))
+        # sent in the order written: each in its own thread, a message stopped at once could reach the cloud after the
+        # next one (« Envoyer maintenant », 18/12); waiting for the answer stays apart
+        self._posts.put(post)
 
     def _unroll(self):
         """A few characters at each tick, more when far behind: caught up within half a second, never held back."""

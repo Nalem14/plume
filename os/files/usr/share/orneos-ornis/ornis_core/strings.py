@@ -511,6 +511,7 @@ TEXT = {
         "code_cache_idle": "Résumer pendant mon absence",
         "code_cache_idle_hint": "Juste avant que le cache oublie une longue conversation, la résumer : la suite coûte bien moins de jetons.",
         "code_idle_compacted": "Résumé pendant votre absence (%1 jetons) : le cache du modèle allait expirer, la suite repart plus légère.",
+        "code_mcp_down": "Le serveur MCP « %1 » n’a pas pu se connecter (connexion refusée ou injoignable) : vérifiez-le dans les réglages d’Ornis.",
         "code_looped": "Ornis tournait en rond (la même erreur, encore et encore) : je l'ai arrêté pour ne pas consommer votre limite. Précisez la demande, ou citez le fichier avec @.",
         "code_tab_empty": "Aucune session Code pour l'instant.",
         "code_tab_lead": "Ouvrez un dossier : Ornis y travaille, et ses sessions s'affichent ici, par dossier.",
@@ -1225,6 +1226,7 @@ TEXT = {
         "code_cache_idle": "Summarize while I am away",
         "code_cache_idle_hint": "Just before the cache forgets a long conversation, summarize it: what follows costs far fewer tokens.",
         "code_idle_compacted": "Summarized while you were away (%1 tokens): the model’s cache was about to expire, so the next message starts lighter.",
+        "code_mcp_down": "The MCP server “%1” could not connect (refused or unreachable): check it in Ornis’s settings.",
         "code_looped": "Ornis was going round in circles (the same error again and again): I stopped it to save your limit. Say more, or name the file with @.",
         "code_tab_empty": "No Code session yet.",
         "code_tab_lead": "Open a folder: Ornis works in it, and its sessions show here, by folder.",
@@ -1939,6 +1941,7 @@ TEXT = {
         "code_cache_idle": "Während meiner Abwesenheit zusammenfassen",
         "code_cache_idle_hint": "Kurz bevor der Cache ein langes Gespräch vergisst, es zusammenfassen: Das Weitere kostet viel weniger Tokens.",
         "code_idle_compacted": "Während Ihrer Abwesenheit zusammengefasst (%1 Tokens): Der Cache des Modells lief gleich ab, die nächste Nachricht startet leichter.",
+        "code_mcp_down": "Der MCP-Server „%1“ konnte keine Verbindung herstellen (abgelehnt oder nicht erreichbar): Prüfen Sie ihn in den Einstellungen von Ornis.",
         "code_looped": "Ornis drehte sich im Kreis (immer derselbe Fehler): Ich habe es angehalten, um Ihr Limit zu schonen. Präzisieren Sie die Anfrage oder nennen Sie die Datei mit @.",
         "code_tab_empty": "Noch keine Code-Sitzung.",
         "code_tab_lead": "Öffnen Sie einen Ordner: Ornis arbeitet darin, seine Sitzungen erscheinen hier, nach Ordner.",
@@ -3032,7 +3035,7 @@ for _lang, _t in {
         bots_status_tool="%1 appelle un outil…",
         bots_schedule_advanced="Rythme personnalisé", bots_routine_add="Ajouter une routine", bots_routine_run="Lancer",
         bots_peer_1="Message avec %1", bots_peer_n="%1 messages avec %2",
-        bots_peer_title="Échange avec %1",
+        bots_peer_title="Échange avec %1", bots_peer_and=" et ", bots_peer_others="%1 autres", bots_peer_msgs_1="1 message", bots_peer_msgs_n="%1 messages",
     ),
     "en": dict(
         bots_tab_sessions="Sessions", bots_tab_bots="Bots",
@@ -3091,7 +3094,7 @@ for _lang, _t in {
         bots_status_tool="%1 is calling a tool…",
         bots_schedule_advanced="Custom schedule", bots_routine_add="Add a routine", bots_routine_run="Run",
         bots_peer_1="Message with %1", bots_peer_n="%1 messages with %2",
-        bots_peer_title="Exchange with %1",
+        bots_peer_title="Exchange with %1", bots_peer_and=" and ", bots_peer_others="%1 others", bots_peer_msgs_1="1 message", bots_peer_msgs_n="%1 messages",
     ),
     "de": dict(
         bots_tab_sessions="Sitzungen", bots_tab_bots="Bots",
@@ -3150,7 +3153,7 @@ for _lang, _t in {
         bots_status_tool="%1 ruft ein Werkzeug auf…",
         bots_schedule_advanced="Eigener Zeitplan", bots_routine_add="Routine hinzufügen", bots_routine_run="Starten",
         bots_peer_1="Nachricht mit %1", bots_peer_n="%1 Nachrichten mit %2",
-        bots_peer_title="Austausch mit %1",
+        bots_peer_title="Austausch mit %1", bots_peer_and=" und ", bots_peer_others="%1 weiteren", bots_peer_msgs_1="1 Nachricht", bots_peer_msgs_n="%1 Nachrichten",
     ),
 }.items():
     TEXT[_lang].update(_t)

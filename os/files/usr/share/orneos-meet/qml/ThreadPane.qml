@@ -49,7 +49,7 @@ Rectangle {
             clip: true
             model: meet.threadMessages
             topMargin: 8; bottomMargin: 8
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ListScrollBar { list: list }      // not ScrollBar.vertical (a loop with the list, ChatPane)
             delegate: MessageRow { compact: true; inThread: true; onImageWanted: (file, album) => threadViewer.show(file, album) }
             onCountChanged: Qt.callLater(positionViewAtEnd)
             BusyIndicator { anchors.centerIn: parent; running: list.count === 0 && !!meet.thread.id; visible: running; implicitWidth: 28; implicitHeight: 28 }

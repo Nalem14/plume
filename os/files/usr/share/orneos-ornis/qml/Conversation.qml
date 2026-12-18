@@ -317,7 +317,8 @@ Rectangle {
                 verticalLayoutDirection: ListView.BottomToTop
                 spacing: 18
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; onPressedChanged: if (pressed) view.stick = false }
+                // not ScrollBar.vertical: it moved the list as the list counted its height, in a loop (Meet froze Plume, 18/12)
+                ListScrollBar { list: list; onPressedChanged: if (pressed) view.stick = false }
                 onMovementStarted: view.stick = false
                 onAtYEndChanged: if (atYEnd) view.stick = true
                 // the mouse wheel starts no « movement »: scrolling up to read, the reply being written stops
