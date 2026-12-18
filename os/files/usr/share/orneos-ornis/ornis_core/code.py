@@ -378,6 +378,61 @@ def save_view(bot: str, session: str, rows: list[dict]) -> None:
     threading.Thread(target=work, daemon=True, name="ornis-bot-view").start()
 
 
+class Reversed(QAbstractListModel):
+    """The same rows, the last one first, for a list laid out from its bottom (ListView.BottomToTop) as a messaging
+    app: the newest message is its first row, so the list opens on it (only the last messages are made) and stays
+    on it while rows arrive or grow, with no jump. Laid out from the top, each new row changed the list's estimate of
+    its height and it showed one or two frames up to two screens above its end before coming back (18/12). Every
+    change of `source` is told here, mirrored; nothing is kept."""
+
+    def __init__(self, source: QAbstractListModel, parent=None):
+        super().__init__(parent)
+        self.src = source
+        self._n = source.rowCount()         # the rows before the change being told (its « about to » signal)
+        source.rowsAboutToBeInserted.connect(self._before_insert)
+        source.rowsInserted.connect(self._inserted)
+        source.rowsAboutToBeRemoved.connect(self._before_remove)
+        source.rowsRemoved.connect(self._removed)
+        source.dataChanged.connect(self._changed)
+        source.modelAboutToBeReset.connect(self.beginResetModel)
+        source.modelReset.connect(self._reset)
+
+    def roleNames(self):
+        return self.src.roleNames()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else self.src.rowCount()
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        n = self.src.rowCount()
+        if not index.isValid() or not 0 <= index.row() < n:
+            return None
+        return self.src.data(self.src.index(n - 1 - index.row()), role)
+
+    def _before_insert(self, parent, first, last):
+        n = self.src.rowCount()             # still the count before the insertion
+        self.beginInsertRows(QModelIndex(), n - first, n - first + (last - first))
+
+    def _inserted(self, *_):
+        self.endInsertRows()
+
+    def _before_remove(self, parent, first, last):
+        n = self.src.rowCount()
+        self.beginRemoveRows(QModelIndex(), n - 1 - last, n - 1 - first)
+
+    def _removed(self, *_):
+        self.endRemoveRows()
+
+    def _changed(self, top, bottom, roles=()):
+        n = self.src.rowCount()
+        a, b = n - 1 - bottom.row(), n - 1 - top.row()
+        if 0 <= a <= b < n:
+            self.dataChanged.emit(self.index(a), self.index(b), list(roles or []))
+
+    def _reset(self):
+        self.endResetModel()
+
+
 def load_view(bot: str, session: str) -> list[dict]:
     """The copy of the bot's thread, when it is the one of this very conversation ([] otherwise)."""
     path = _view_file(bot)
@@ -592,6 +647,7 @@ class CodeChat(QObject):
         super().__init__()
         self._app = app
         self._items = Items(self)
+        self._items_up = Reversed(self._items, self)
         self._agent: ornis_code.Agent | None = None
         self._folder = ""
         self._session = ""
@@ -701,6 +757,11 @@ class CodeChat(QObject):
     @Property(QObject, constant=True)
     def items(self):
         return self._items
+
+    @Property(QObject, constant=True)
+    def itemsUp(self):
+        """The rows, the last one first: the conversation's list, laid out from its bottom (Reversed)."""
+        return self._items_up
 
     @Property(bool, constant=True)
     def supported(self):
@@ -2514,7 +2575,9 @@ class CodeChat(QObject):
             self.syncBotExchanges()
             keep = 0 if result.get("error") else (self._unread_mark or self._unread_keep)
             if keep:
-                self._place_unread_mark(keep, emit=bool(self._unread_mark))
+                # told again once the replay is shown: the rows it changed moved the bar placed on the copy (the view
+                # leaves it alone if one scrolled meanwhile, 18/12)
+                self._place_unread_mark(keep, emit=True)
             self._items.settle()
             if self._mark_emit:
                 self._mark_emit = False

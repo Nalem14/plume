@@ -113,7 +113,7 @@ ODialog {
                     Text {
                         visible: person.modelData.type === 0
                         anchors.centerIn: parent
-                        text: (person.modelData.name || "?").charAt(0).toUpperCase()
+                        text: (w => (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : "")).toUpperCase())(String(person.modelData.name || "?").trim().split(/\s+/))
                         font.family: "Schibsted Grotesk"; font.weight: Font.DemiBold; color: dialog.c.tintText
                     }
                     Icon {

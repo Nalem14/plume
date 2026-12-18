@@ -636,15 +636,34 @@ Rectangle {
             Timer { id: warmUp; interval: 600; onTriggered: list.warm = true }
             property bool stick: true
             topMargin: 8; bottomMargin: 12
-            delegate: MessageRow {
-                compact: pane.compact
-                onReplyWanted: message => composer.replyTo(message)
-                onEditWanted: message => composer.edit(message)
-                onQuoteClicked: id => meet.jumpTo(id)
-                onMentionClicked: (kind, id) => { if (kind === "user" && id !== app.profile.user) meet.openWith(id) }
-                onImageWanted: (file, album) => viewer.show(file, album)
-                onForwardWanted: message => forward.start(message)
-                onThreadWanted: message => threadFrom.start(message)
+            // A picture folded into the album above it is a row of height 0. Made as a whole MessageRow, a series of
+            // pictures filled nothing on screen and the list built every row of it at once (a frozen window, 18/12):
+            // a folded one is now an empty slot, the MessageRow made only for what is shown
+            delegate: Item {
+                id: slot
+                required property var model
+                required property int index
+                readonly property bool folded: !!(model.row !== undefined ? model.row : model).inAlbum
+                width: ListView.view ? ListView.view.width : 400
+                height: folded ? 0 : body.height
+                Loader {
+                    id: body
+                    active: !slot.folded
+                    width: parent.width
+                    sourceComponent: MessageRow {
+                        model: slot.model
+                        index: slot.index
+                        listView: slot.ListView.view
+                        compact: pane.compact
+                        onReplyWanted: message => composer.replyTo(message)
+                        onEditWanted: message => composer.edit(message)
+                        onQuoteClicked: id => meet.jumpTo(id)
+                        onMentionClicked: (kind, id) => { if (kind === "user" && id !== app.profile.user) meet.openWith(id) }
+                        onImageWanted: (file, album) => viewer.show(file, album)
+                        onForwardWanted: message => forward.start(message)
+                        onThreadWanted: message => threadFrom.start(message)
+                    }
+                }
             }
             onMovementEnded: stick = atYEnd && !meet.detached
             // scrolled by hand since the conversation opened: what comes later never moves the view

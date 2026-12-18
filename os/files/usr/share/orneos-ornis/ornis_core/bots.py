@@ -12,6 +12,7 @@ from PySide6.QtCore import Property, QObject, QStandardPaths, Qt, QTimer, QUrl, 
 
 import ornis_bots
 import ornis_cron
+from ornis_core.rows import Rows
 import ornis_gateway
 
 # Automatic peer replies without a human message in between (stops burning quota).
@@ -110,6 +111,14 @@ class Bots(QObject):
         self._relay.setSingleShot(True)
         self._relay.setInterval(300)
         self._relay.timeout.connect(self.changed)
+        # the open bot's row, made once per change: every message of its thread asks for its face and name, and a
+        # row reads its profile and looks through its whole thread (1 500 calls, 1.4 s to open a bot, 18/12)
+        self._current_memo: tuple[str, dict] | None = None
+        self.changed.connect(self._forget_current)
+        # the room's list (GroupView.qml): its messages, the last first, changed only where they differ. A JS array
+        # made the whole list again at each new message, and sent the one reading higher up to the top (18/12)
+        self._room_rows = Rows(self, reverse=True)
+        self.changed.connect(lambda: self._room_rows.set(self._group_rows if self._group else []))
         try:
             code.changed.connect(self._on_code)
             code.finished.connect(self._on_finished)
@@ -411,13 +420,21 @@ class Bots(QObject):
     def accessories(self):
         return list(ornis_bots.ACCESSORIES)
 
+    def _forget_current(self):
+        self._current_memo = None
+
     @Property("QVariantMap", notify=changed)
     def current(self):
         bid = getattr(self._code, "bot", None) or ""
         if not bid:
             return {}
+        memo = self._current_memo
+        if memo is not None and memo[0] == bid:
+            return memo[1]
         b = ornis_bots.get(bid)
-        return self._row(b) if b else {}
+        row = self._row(b) if b else {}
+        self._current_memo = (bid, row)
+        return row
 
     @Slot(str)
     def open(self, bot_id):
@@ -1265,6 +1282,11 @@ class Bots(QObject):
     @Property("QVariantList", notify=changed)
     def groupMessages(self):
         return self._group_rows
+
+    @Property(QObject, constant=True)
+    def groupRows(self):
+        """The open room's messages for its list, the last one first (rows.Rows): each as `modelData`."""
+        return self._room_rows
 
     @Property("QVariantList", notify=changed)
     def typing(self):

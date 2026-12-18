@@ -20,6 +20,7 @@ from PySide6.QtCore import Property, QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
 from ornis_core import feedback, tools
+from ornis_core.rows import Rows
 import cloud
 import system
 from ornis_chat import Chat as Client, Error, MAX_ATTACHMENTS, MAX_BYTES, about_block, attachment_kind
@@ -127,6 +128,10 @@ class Chat(QObject):
 
     def __init__(self, app):
         super().__init__()
+        # the conversation's list (Conversation.qml): the messages, the last first, changed only where they differ; a
+        # JS array made the whole list again at each real change and lost where one was reading (18/12)
+        self._msg_rows = Rows(self, reverse=True)
+        self.changed.connect(self._sync_rows)
         self._app = app
         self._t = app.t
         self.projects = None              # the Work mode's projects (ornis_core/projects.py), set by bundle.py
@@ -715,6 +720,14 @@ class Chat(QObject):
     def title(self):
         return next((s["title"] for s in self._sessions + self._task_sessions if s["id"] == self._current), "") or (
             self._t["new_chat"] if not self._current else self._first_question() or self._t["untitled"])
+
+    @Property(QObject, constant=True)
+    def rows(self):
+        """The messages for the conversation's list, the last one first (rows.Rows): each as `modelData`."""
+        return self._msg_rows
+
+    def _sync_rows(self):
+        self._msg_rows.set(self.messages)
 
     @Property("QVariantList", notify=changed)
     def messages(self):

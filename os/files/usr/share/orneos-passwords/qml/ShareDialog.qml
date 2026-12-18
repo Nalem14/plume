@@ -98,7 +98,7 @@ ODialog {
                     Layout.leftMargin: 8
                     implicitWidth: 30; implicitHeight: 30; radius: 15
                     color: theme.c.tint
-                    Text { anchors.centerIn: parent; text: (person.modelData.name || "?").charAt(0).toUpperCase(); font.family: "Schibsted Grotesk"; font.weight: Font.DemiBold; color: theme.c.tintText }
+                    Text { anchors.centerIn: parent; text: (w => (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : "")).toUpperCase())(String(person.modelData.name || "?").trim().split(/\s+/)); font.family: "Schibsted Grotesk"; font.weight: Font.DemiBold; color: theme.c.tintText }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true

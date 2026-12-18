@@ -11,9 +11,7 @@ Rectangle {
     implicitWidth: 76
     color: c.railBg                     // a step darker than the columns of the modules, as the web's rail
     signal appsRequested()
-    signal ornisRequested()             // Ornis beside the module (Ctrl+J)
     signal linkDropped(string targetModule, var items)
-    property bool ornisOpen: false
     readonly property var families: ({ mail: c.famCommunicate, contacts: c.famCommunicate, calendar: c.famOrganize,
                                         tasks: c.famOrganize, notes: c.famDocs, passwords: c.famTools, ornis: c.famCommunicate,
                                         meet: c.famCommunicate, photos: c.famMedia })
@@ -144,35 +142,6 @@ Rectangle {
         RailButton { visible: plume.modules.indexOf(module) >= 0; module: "tasks"; iconName: "checklist"; text: plume.t.tasks; badge: suite.badges.tasks || 0 }
         RailButton { visible: plume.modules.indexOf(module) >= 0; module: "passwords"; iconName: "key"; text: plume.t.passwords_rail; Accessible.name: plume.t.passwords }
         RailButton { visible: plume.modules.indexOf(module) >= 0; module: "ornis"; iconName: "ornis"; text: plume.t.ornis; badge: suite.badges.ornis || 0 }
-    }
-
-    // Ornis beside the module shown (Ctrl+J): the agent with what is open (a message, an event, a contact)
-    AbstractButton {
-        id: ornisButton
-        visible: suite.ornisPanel && plume.module !== "ornis"
-        anchors.bottom: appsButton.top
-        anchors.bottomMargin: 4
-        anchors.horizontalCenter: parent.horizontalCenter
-        width: 48; height: 48
-        hoverEnabled: true
-        focusPolicy: Qt.StrongFocus
-        Accessible.name: plume.t.ornis_beside
-        Accessible.checkable: true
-        Accessible.checked: rail.ornisOpen
-        ToolTip.visible: hovered
-        ToolTip.delay: 600
-        ToolTip.text: plume.t.ornis_beside + "  (Ctrl+J)"
-        onClicked: rail.ornisRequested()
-        background: Rectangle {
-            radius: 9
-            color: rail.ornisOpen ? rail.c.tint : ornisButton.hovered ? rail.c.hover : "transparent"
-            border.width: ornisButton.visualFocus ? 2 : 0
-            border.color: rail.c.saffron
-        }
-        contentItem: Item {
-            Icon { anchors.centerIn: parent; name: "ornis"; size: 22
-                   color: rail.ornisOpen ? rail.c.tintText : ornisButton.hovered ? rail.c.text : rail.c.muted }
-        }
     }
 
     // the other apps of the cloud, in the browser (signed in)

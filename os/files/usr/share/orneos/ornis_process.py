@@ -204,8 +204,35 @@ def stop(job):
 
 
 def stop_all():
-    for job in list(RUNNING):
-        stop(job)
+    """On quit: every running command gets SIGTERM at once, then at most 1 s in all before SIGKILL.
+    The window is closing: nobody reads the output, so no status() wait (3 s per job froze the quit)."""
+    with LOCK:
+        jobs = list(RUNNING.items())
+    for job, proc in jobs:
+        try:
+            (_folder(job) / 'stopped').write_text('1')
+        except (OSError, ValueError):
+            pass
+        if proc.poll() is not None:
+            continue
+        try:
+            if os.name == 'nt':
+                subprocess.Popen(['taskkill', '/PID', str(proc.pid), '/T', '/F'],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                os.killpg(proc.pid, signal.SIGTERM)
+        except (OSError, ProcessLookupError):
+            pass
+    deadline = time.monotonic() + 1
+    for job, proc in jobs:
+        try:
+            proc.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            if os.name != 'nt':
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (OSError, ProcessLookupError):
+                    pass
 
 
 def alive(pid):

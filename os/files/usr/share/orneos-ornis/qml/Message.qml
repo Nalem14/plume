@@ -699,7 +699,7 @@ Item {
                         pictures = msg.streaming || msg.mine || msg.compactCard || text.length > 60000
                                    || !/\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)\b/i.test(text) ? [] : app.localImages(text)
                     }
-                    Component.onCompleted: Qt.callLater(look)
+                    Component.onCompleted: lookTimer.restart()   // the row's own Timer: gone with it (no call in a dead row)
                     active: pictures.length > 0          // made only then
                     visible: active
                     Layout.fillWidth: true

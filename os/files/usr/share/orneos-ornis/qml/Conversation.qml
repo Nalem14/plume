@@ -31,10 +31,19 @@ Rectangle {
     function focusInput() { composer.focusInput() }
     function setComposerText(value) { composer.setText(value || ""); composer.focusInput() }
     function pickWorkspace() { workspaceDialog.open() }
-    // positionViewAtEnd stops short while the last rows learn their height: then the very end, once more after
-    function toEnd() { Qt.callLater(() => { list.positionViewAtEnd(); view.toLastLine(); settle.restart() }) }
-    function toLastLine() { list.contentY = Math.max(list.originY - list.topMargin, list.originY + list.contentHeight + list.bottomMargin - list.height) }
-    Timer { id: settle; interval: 120; onTriggered: if (view.stick) view.toLastLine() }
+    // The list is laid out from its bottom (chat.rows, the last message first): it opens on the last message and stays
+    // there while the reply is written or a message grows, by itself; this only brings it back (a message sent, « ↓ »)
+    // (a named function: Qt.callLater runs it once per frame however often it is asked)
+    function toEnd() { Qt.callLater(view.toEndNow) }
+    // still wanted when it runs: asked during an opening, it undid the « Non lu » bar placed meanwhile (18/12)
+    function toEndNow() { if (view.stick) list.positionViewAtBeginning() }
+    function keepEnd() { if (view.stick && !list.moving && !list.dragging && list.count > 0 && !list.atYEnd) list.positionViewAtBeginning() }
+    // my last question, counted from the end (its « Modifier »): read once here, not by each row at each change
+    readonly property int lastMineAt: {
+        const all = chat.messages
+        for (let i = all.length - 1; i >= 0; i--) if (all[i].role === "human") return all.length - 1 - i
+        return -1
+    }
     function edit(message) { composer.startEdit(message) }
     function attachFromDrive() { composer.attachFromDrive() }
     function openPlus() { composer.openPlus() }
@@ -300,12 +309,13 @@ Rectangle {
 
             ListView {
                 id: list
+                objectName: "conversationList"
                 anchors.fill: parent
                 visible: !view.empty
                 clip: true
-                model: chat.messages
+                model: chat.rows
+                verticalLayoutDirection: ListView.BottomToTop
                 spacing: 18
-                topMargin: 24; bottomMargin: 24
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; onPressedChanged: if (pressed) view.stick = false }
                 onMovementStarted: view.stick = false
@@ -313,6 +323,15 @@ Rectangle {
                 // the mouse wheel starts no « movement »: scrolling up to read, the reply being written stops
                 // pulling the view down (back at the bottom, it follows again); the wheel still scrolls the list
                 WheelHandler { target: null; blocking: false; onWheel: ev => { if (ev.angleDelta.y > 0) view.stick = false } }
+                // a short conversation stays at the top, as before (laid out from the bottom, it sat on the box): the
+                // room left under its last message, none once it is longer than the list
+                property real fill: 0
+                function refill() {
+                    const f = Math.max(0, height - (contentHeight - fill))
+                    if (Math.abs(f - fill) > 0.5) fill = f
+                }
+                onContentHeightChanged: refill()
+                onHeightChanged: { refill(); view.keepEnd() }   // the box grew, a panel opened: still at the end
                 // a vertical ListView places its delegates at x 0: each message is centred inside a full-width row
                 delegate: Item {
                     required property var modelData
@@ -324,22 +343,26 @@ Rectangle {
                         x: (list.width - view.column) / 2
                         width: view.column
                         message: modelData
-                        last: index === chat.messages.length - 1
-                        lastMine: modelData.role === "human" && !chat.messages.slice(index + 1).some(m => m.role === "human")
+                        last: index === 0
+                        lastMine: index === view.lastMineAt
                         onEditRequested: view.edit(modelData)
                         onImageRequested: (images, at) => imageViewer.show(images, at)
                         why: view.why
                         onWhyEdited: state => view.why = state
                     }
                 }
-                footer: Item {
+                // the room above the first message (the list's top, laid out from the bottom)
+                footer: Item { width: list.width; height: 24 }
+                // under the last message: the reply being written, the actions, a problem (the list's bottom)
+                header: Item {
                     width: list.width
-                    height: footerColumn.implicitHeight
+                    height: footerColumn.implicitHeight + list.fill
                     Column {
                     id: footerColumn
                     x: (list.width - view.column) / 2
                     width: view.column
                     topPadding: actionCard.visible ? 8 : 18
+                    bottomPadding: 24
                     spacing: 18
                     // the reply being written
                     Message {

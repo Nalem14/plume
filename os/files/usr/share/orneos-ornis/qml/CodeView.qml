@@ -16,6 +16,25 @@ Item {
     readonly property real room: width - (benchTab !== "" && !benchOver ? benchWidth : 0)      // beside the panel
     readonly property int column: Math.min(app.readingWidth + 80, Math.max(300, room - 56))
     property bool stick: true
+    // the open bot's face and name, read once for all the messages of its thread (each asked bots.current: 18/12),
+    // and changed only when they change: the roster is told every 300 ms while a bot works, and each new copy of the
+    // face redrew every bubble
+    // read once here for all the rows of the list, which follow these: each row read code.bot, code.busy and
+    // code.lastUser, a walk through the whole thread, from Python at every change, a streamed word included —
+    // 200 ms per change on a long thread (18/12). A property here tells its rows only when its value changes.
+    readonly property bool isBot: code.bot !== ""
+    readonly property bool busyNow: code.busy
+    readonly property int lastUserRow: code.lastUser
+    property var botFaceNow: null
+    property string botNameNow: ""
+    function readBotNow() {
+        const b = code.bot !== "" ? bots.current : null
+        const face = b ? (b.face || {}) : null
+        if (JSON.stringify(face) !== JSON.stringify(botFaceNow)) botFaceNow = face
+        botNameNow = b ? (b.title || "") : ""
+    }
+    Component.onCompleted: readBotNow()
+    Connections { target: bots; function onChanged() { view.readBotNow() } }
     signal backRequested()
     signal leaveRequested(string uiMode)        // a mode of the Discussion chosen in the mode menu
     signal folderPickRequested()
@@ -74,26 +93,23 @@ Item {
     function focusInput() { input.forceActiveFocus() }
     // a path in the message: @src/app.py, or @"A LIRE.txt" when it has a space (code.mentioned reads both)
     function mentionText(path) { return /\s/.test(path) ? '"' + path + '"' : path }
-    // positionViewAtEnd stops short while the last rows learn their height: then the very end, once more after
-    // (as the Discussions)
+    // The list is laid out from its bottom (code.itemsUp, the last row first): it opens on the last message and stays
+    // on it while rows arrive or grow, by itself. These only bring it back there (a message sent, « ↓ »), or keep it
+    // there when the list itself changes height (the box grows, the panel opens).
     // (a named function: Qt.callLater runs it once per frame however many rows arrive, 12/12)
     function toEnd() { Qt.callLater(view.toEndNow) }
-    function toEndNow() { list.positionViewAtEnd(); view.toLastLine(); settle.restart() }
-    function toLastLine() { list.contentY = Math.max(list.originY - list.topMargin, list.originY + list.contentHeight + list.bottomMargin - list.height) }
-    Timer { id: settle; interval: 120; onTriggered: if (view.stick) view.toLastLine() }
-    // a conversation shown anew (opened, or its copy replaced): the list stays hidden while it finds its end (or the
-    // « Non lu » bar), then appears there. It showed its top, then went down, then jumped (12/12)
-    property bool landing: false
+    // still wanted when it runs: asked during an opening, it undid the « Non lu » bar placed meanwhile (18/12)
+    function toEndNow() { if (view.stick) list.positionViewAtBeginning() }
+    function keepEnd() { if (view.stick && !list.moving && !list.dragging && list.count > 0 && !list.atYEnd) list.positionViewAtBeginning() }
+    // a conversation shown anew (opened, or its copy replaced): at its last message at once. It used to be hidden
+    // 260 ms while a list laid out from the top went down to its end (12/12, 18/12)
+    property bool touched: false         // scrolled by hand since the conversation opened (the « Non lu » bar stays put)
     function land() {
-        landing = true
-        fadeIn.stop()
-        list.opacity = 0
+        touched = false
         stick = true
-        toEnd()
-        landed.restart()
+        list.positionViewAtBeginning()
     }
-    Timer { id: landed; interval: 140; onTriggered: { if (view.stick) view.toLastLine(); view.landing = false; fadeIn.restart() } }
-    NumberAnimation { id: fadeIn; target: list; property: "opacity"; to: 1; duration: 120; easing.type: Easing.OutCubic }
+    function rowAt(at) { return list.count - 1 - at }    // a row of code.items ↔ a row of the list (and back)
     property int historyBack: 0                 // ↑ in the box: how far back in the messages sent here
     function send() {
         const text = input.text.trim()
@@ -168,7 +184,7 @@ Item {
 
     Connections {
         target: code
-        function onChanged() { if (view.stick) view.toEnd() }
+        function onChanged() { view.readBotNow(); if (view.stick) view.toEnd() }
         function onProblem(message) { win.toast.show(message) }
         function onLaterReturned(text) {        // « Modifier » on a waiting message, or a stopped turn
             input.text = input.text ? text + "\n\n" + input.text : text
@@ -179,14 +195,13 @@ Item {
     Connections {                           // a bot opened with answers you have not read: the « Non lu » bar
         target: code
         function onUnreadMarkAt(at) {
+            if (view.touched) return
             view.stick = false
-            Qt.callLater(() => { list.positionViewAtIndex(at, ListView.Beginning); landed.restart() })
+            Qt.callLater(() => list.positionViewAtIndex(view.rowAt(at), ListView.End))   // the bar at the top
         }
     }
     Connections {
         target: code.items
-        function onRowsInserted() { if (view.stick) view.toEnd() }
-        function onDataChanged() { if (view.stick) view.toEnd() }
         function onModelReset() { view.land() }
     }
 
@@ -582,27 +597,45 @@ Item {
                 anchors.fill: parent
                 visible: count > 0
                 clip: true
-                model: code.items
+                model: code.itemsUp
+                verticalLayoutDirection: ListView.BottomToTop
                 // bots: tools and thoughts are hidden (height 0); a spacing between them all made long empty
                 // stretches (09/11) — there, each shown row carries its own gap
-                readonly property int gap: code.bot !== "" ? 12 : 0
-                spacing: code.bot !== "" ? 0 : 12
-                topMargin: 20; bottomMargin: 20
+                readonly property int gap: view.isBot ? 12 : 0
+                spacing: view.isBot ? 0 : 12
+                // the room above the first message and under the last: rows of the list (laid out from the bottom, its
+                // header is under the last message), its margins were left out at its end
+                header: Item { width: list.width; height: 20 + list.fill }
+                footer: Item { width: list.width; height: 20 }
+                // a short conversation stays at the top, as before (laid out from the bottom, it sat on the box): the
+                // room left under its last message, none once it is longer than the list
+                property real fill: 0
+                function refill() {
+                    const f = Math.max(0, height - (contentHeight - fill))
+                    if (Math.abs(f - fill) > 0.5) fill = f
+                }
+                onContentHeightChanged: refill()
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; onPressedChanged: if (pressed) view.stick = false }
-                onMovementStarted: view.stick = false
+                onMovementStarted: { view.stick = false; view.touched = true }
                 onAtYEndChanged: if (atYEnd) view.stick = true
                 // the wheel starts no « movement »: scrolling up to read stops the following (as the Discussions)
-                WheelHandler { target: null; blocking: false; onWheel: ev => { if (ev.angleDelta.y > 0) view.stick = false } }
+                WheelHandler { target: null; blocking: false; onWheel: ev => { view.touched = true; if (ev.angleDelta.y > 0) view.stick = false } }
+                // laid out from the bottom, it stays at its end as rows arrive or grow; the list getting shorter (the
+                // box taller, the typing bubble) brings it back there too
+                onHeightChanged: { refill(); view.keepEnd() }
                 delegate: DelegateChooser {
                     role: "kind"
                     DelegateChoice { roleValue: "tool"; delegate: Item {
                         id: d1; required property var item; required property int index
+                        readonly property int row: list.count - 1 - index
                         // Bot chat: tools stay invisible — only the typing bubble and the answer
-                        width: list.width; height: code.bot !== "" ? 0 : c1.implicitHeight
-                        visible: code.bot === ""
-                        ToolCard { id: c1; x: (list.width - view.column) / 2 + 44; width: view.column - 44;   // in the answer's column, as the steps of the Discussions
-                                   entry: d1.item; rowIndex: d1.index }
+                        // never made there: a long thread made hundreds of hidden cards as it opened (18/12)
+                        width: list.width; height: c1.item ? c1.item.implicitHeight : 0
+                        visible: !view.isBot
+                        Loader { id: c1; active: !view.isBot
+                                 x: (list.width - view.column) / 2 + 44; width: view.column - 44   // in the answer's column, as the steps of the Discussions
+                                 sourceComponent: ToolCard { entry: d1.item; rowIndex: d1.row } }
                     } }
                     DelegateChoice { roleValue: "error"; delegate: Item {
                         id: d2; required property var item
@@ -611,8 +644,8 @@ Item {
                     } }
                     DelegateChoice { roleValue: "planready"; delegate: Item {
                         id: d6; required property var item
-                        width: list.width; height: code.bot !== "" || d6.item.done ? 0 : c6.implicitHeight
-                        visible: code.bot === "" && !d6.item.done
+                        width: list.width; height: view.isBot || d6.item.done ? 0 : c6.implicitHeight
+                        visible: !view.isBot && !d6.item.done
                         Rectangle {
                             id: c6
                             x: (list.width - view.column) / 2; width: view.column
@@ -627,15 +660,16 @@ Item {
                                 Text { Layout.fillWidth: true; text: app.t.code_plan_ready; wrapMode: Text.Wrap
                                        font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: view.c.text }
                                 OButton { text: app.t.plan_keep; height_: 30; onClicked: input.forceActiveFocus() }
-                                OButton { kind: "primary"; text: app.t.plan_run; height_: 30; enabled: !code.busy; onClicked: code.runPlan() }
+                                OButton { kind: "primary"; text: app.t.plan_run; height_: 30; enabled: !view.busyNow; onClicked: code.runPlan() }
                             }
                         }
                     } }
                     DelegateChoice { roleValue: "changes"; delegate: Item {
                         id: d5; required property var item
-                        width: list.width; height: code.bot !== "" ? 0 : c5.implicitHeight
-                        visible: code.bot === ""
-                        ChangesCard { id: c5; x: (list.width - view.column) / 2; width: view.column; entry: d5.item }
+                        width: list.width; height: c5.item ? c5.item.implicitHeight : 0
+                        visible: !view.isBot
+                        Loader { id: c5; active: !view.isBot; x: (list.width - view.column) / 2; width: view.column
+                                 sourceComponent: ChangesCard { entry: d5.item } }
                     } }
                     DelegateChoice { roleValue: "notice"; delegate: Item {    // the turn went on by itself
                         id: d7; required property var item
@@ -754,31 +788,32 @@ Item {
                     // going by while it thinks), in the answer's column
                     DelegateChoice { roleValue: "thought"; delegate: Item {
                         id: d3; required property var item; required property int index
-                        width: list.width; height: code.bot !== "" || !c3.visible ? 0 : c3.implicitHeight
-                        visible: code.bot === ""
-                        ReasoningBlock { id: c3; x: (list.width - view.column) / 2 + 44; width: view.column - 44
-                                         text: String(d3.item.content || "")
-                                         autoLive: true
-                                         live: code.busy && d3.index === list.count - 1 }
+                        width: list.width; height: c3.item && c3.item.visible ? c3.item.implicitHeight : 0
+                        visible: !view.isBot
+                        Loader { id: c3; active: !view.isBot; x: (list.width - view.column) / 2 + 44; width: view.column - 44
+                                 sourceComponent: ReasoningBlock { text: String(d3.item.content || "")
+                                                                   autoLive: true
+                                                                   live: view.busyNow && d3.index === 0 } }
                     } }
                     DelegateChoice { delegate: Item {
                         id: d4; required property var item; required property int index
+                        readonly property int row: list.count - 1 - index
                         // Bot chat: an answer with no text yet (only tools behind it) is no empty bubble
-                        readonly property bool blank: code.bot !== "" && d4.item.kind === "agent"
+                        readonly property bool blank: view.isBot && d4.item.kind === "agent"
                                                       && String(d4.item.content || "").trim() === ""
                         width: list.width; height: blank ? 0 : c4.implicitHeight + list.gap
                         visible: !blank
                         Message { id: c4; x: (list.width - view.column) / 2; width: view.column; message: d4.item
-                                  lastMine: d4.index === code.lastUser
+                                  lastMine: d4.row === view.lastUserRow
                                   localFiles: true
-                                  chatOnly: code.bot !== ""
-                                  botFace: code.bot !== "" && bots.current ? bots.current.face : null
-                                  botName: code.bot !== "" && bots.current ? (bots.current.title || "") : ""
+                                  chatOnly: view.isBot
+                                  botFace: view.botFaceNow
+                                  botName: view.botNameNow
                                   onFileRequested: path => view.openInBench(path)
-                                  editable: d4.index === code.lastUser && !code.busy
+                                  editable: d4.row === view.lastUserRow && !view.busyNow
                                   onEditRequested: { const t = code.editLast(); if (t) { input.text = t; input.cursorPosition = input.length; input.forceActiveFocus() } }
                                   // Bot: the live status is the bubble above the box; the answer streams once it has text
-                                  streaming: code.busy && d4.index === list.count - 1 && d4.item.kind === "agent"
+                                  streaming: view.busyNow && d4.index === 0 && d4.item.kind === "agent"
                                   // 👍 / 👎 and the « Was it useful? » card of Code and Bots (CodeChat.vote, answerCard, voteDetail)
                                   voter: code
                                   reasons: ["wrong", "not_asked", "didnt_act", "stuck", "broke", "too_long", "other"]

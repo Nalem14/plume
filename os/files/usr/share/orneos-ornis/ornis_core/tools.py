@@ -22,7 +22,11 @@ FAMILIES = {
                        "list_shared_items", "list_shared_items_overview")),
     "notes": ("note", ("list_notes", "read_note", "create_note", "append_to_note", "replace_note_text")),
     "deck": ("checklist", ("list_boards", "list_board_cards", "add_card", "add_card_label", "assign_card_to_user", "delete_card",
-                           "list_card_comments", "add_card_comment", "update_card_comment", "delete_card_comment")),
+                           "list_card_comments", "add_card_comment", "update_card_comment", "delete_card_comment",
+                           # Plume's cloud tools, also the cloud agent's since 18/12 (ornis/agent/overlay/all_tools/orneos_cloud.py)
+                           "deck_boards", "deck_board", "deck_card", "deck_search", "deck_board_save", "deck_column_save",
+                           "deck_label_save", "deck_card_save", "deck_dependency", "deck_link", "deck_comment")),
+    "tables": ("table", ("tables_list", "tables_rows", "tables_save", "tables_row_save")),
     "bookmarks": ("star", ("list_bookmarks", "search_bookmarks", "create_bookmark", "update_bookmark", "delete_bookmark",
                            "list_bookmark_folders", "create_bookmark_folder", "list_bookmark_tags")),
     "web": ("globe", ("web_search", "read_web_page", "research_search", "research_read")),

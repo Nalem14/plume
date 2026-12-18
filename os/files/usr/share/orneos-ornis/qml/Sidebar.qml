@@ -93,6 +93,8 @@ Rectangle {
         return coding.concat(jobs).concat(scheduled)
     }
     readonly property bool chatsUnread: chat.sessions.some(s => s.unread > 0)
+    // bots waiting for the person (an approval, a question), from wherever they were asked: a saffron dot on « Bots »
+    readonly property int botsAsking: bots.list.filter(b => b.asking && !b.paused).length
     // what works in the background now (goals, research, Code): counted beside « Activité »
     readonly property int running: chat.jobs.filter(j => j.status === "running").length + (code.busy ? 1 : 0)
     readonly property bool tasksUnread: chat.scheduled.some(t => t.unread > 0) || chat.jobs.some(j => j.unread > 0)
@@ -220,7 +222,7 @@ Rectangle {
                     model: [
                         { key: "chats", label: app.t.seg_chat, icon: "chat", dot: side.chatsUnread },
                         { key: "code", label: app.t.seg_code, icon: "code", dot: false },
-                        { key: "bots", label: app.t.seg_bots, icon: "bot", dot: false }
+                        { key: "bots", label: app.t.seg_bots, icon: "bot", dot: side.botsAsking > 0, ask: side.botsAsking > 0 }
                     ]
                     AbstractButton {
                         id: seg
@@ -231,7 +233,7 @@ Rectangle {
                         hoverEnabled: true
                         onClicked: side.modeChosen(modelData.key === "code" ? "projects" : modelData.key)
                         Accessible.role: Accessible.PageTab
-                        Accessible.name: modelData.label + (modelData.dot ? ", " + app.t.unread : "")
+                        Accessible.name: modelData.label + (modelData.ask ? ", " + app.t.atelier_asking : modelData.dot ? ", " + app.t.unread : "")
                                          + (locked ? ", " + app.t.seg_locked : "")
                         Accessible.selected: on
                         background: Rectangle {
@@ -261,10 +263,10 @@ Rectangle {
                                     name: "lock"; size: 12; color: side.c.muted
                                 }
                                 Rectangle {
-                                    visible: seg.modelData.dot && !seg.on
+                                    visible: seg.modelData.dot && (!seg.on || !!seg.modelData.ask)
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: 7; height: 7; radius: 3.5
-                                    color: side.c.action
+                                    color: seg.modelData.ask ? side.c.saffron : side.c.action
                                 }
                             }
                         }
@@ -790,8 +792,9 @@ Rectangle {
                     onClicked: side.groupCreateRequested()
                 }
             }
+            Stable { id: groupRows; source: bots.groups }
             Repeater {
-                model: bots.groups
+                model: groupRows.value
                 AbstractButton {
                     id: gRow
                     required property var modelData
@@ -882,7 +885,8 @@ Rectangle {
                 clip: true
                 spacing: 2
                 boundsBehavior: Flickable.StopAtBounds
-                model: bots.list
+                model: botRows.value
+                Stable { id: botRows; source: bots.list }
                 delegate: AbstractButton {
                     id: bRow
                     required property var modelData
@@ -890,10 +894,18 @@ Rectangle {
                     implicitHeight: 52
                     hoverEnabled: true
                     onClicked: side.botChosen(modelData.id)
-                    Accessible.name: modelData.title + (modelData.unread ? ", " + modelData.unread : "")
+                    // waiting for the person (an approval, a question): in sight from the list, also when another bot
+                    // asked it (18/12: « c'était DANS le chat que je devais aller »)
+                    readonly property bool asking: !!modelData.asking && !modelData.paused
+                    Accessible.name: modelData.title + (asking ? ", " + app.t.atelier_asking : "")
+                                     + (modelData.unread ? ", " + modelData.unread : "")
                     background: Rectangle {
                         radius: 8
-                        color: bRow.modelData.current && side.view === "code" ? side.c.card : bRow.hovered ? side.c.hover : "transparent"
+                        color: bRow.modelData.current && side.view === "code" ? side.c.card
+                             : bRow.asking ? (bRow.hovered ? Qt.darker(side.c.saffronTint, 1.04) : side.c.saffronTint)
+                             : bRow.hovered ? side.c.hover : "transparent"
+                        border.width: bRow.asking ? 1 : 0
+                        border.color: side.c.saffron
                     }
                     TapHandler {
                         acceptedButtons: Qt.RightButton
@@ -927,7 +939,7 @@ Rectangle {
                                 }
                                 Item { visible: !!bRow.modelData.badge; Layout.fillWidth: true }
                                 Rectangle {
-                                    visible: bRow.modelData.busy
+                                    visible: bRow.modelData.busy && !bRow.asking
                                     implicitWidth: 7; implicitHeight: 7; radius: 3.5
                                     color: side.c.saffron
                                 }
@@ -941,14 +953,26 @@ Rectangle {
                                 Layout.fillWidth: true
                                 Text {
                                     Layout.fillWidth: true
-                                    text: bRow.modelData.paused ? app.t.bots_paused : (bRow.modelData.preview || bRow.modelData.description)
+                                    text: bRow.modelData.paused ? app.t.bots_paused : bRow.asking ? app.t.atelier_asking
+                                          : (bRow.modelData.preview || bRow.modelData.description)
                                     elide: Text.ElideRight
                                     maximumLineCount: 1; wrapMode: Text.NoWrap
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 12
-                                    font.weight: bRow.modelData.unread ? Font.Medium : Font.Normal
-                                    color: bRow.modelData.unread ? side.c.text : side.c.muted
+                                    font.weight: bRow.asking ? Font.DemiBold : bRow.modelData.unread ? Font.Medium : Font.Normal
+                                    color: bRow.asking ? side.c.saffronInk : bRow.modelData.unread ? side.c.text : side.c.muted
                                 }
-                                UnreadBadge { count: bRow.modelData.unread }
+                                Rectangle {             // « ! » : it waits for you
+                                    visible: bRow.asking
+                                    implicitWidth: 18; implicitHeight: 18; radius: 9
+                                    color: side.c.saffron
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "!"
+                                        font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Bold
+                                        color: side.c.saffronText
+                                    }
+                                }
+                                UnreadBadge { count: bRow.asking ? 0 : bRow.modelData.unread }
                             }
                         }
                         Item { implicitWidth: 2 }
@@ -1033,24 +1057,32 @@ Rectangle {
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
             currentIndex: -1
-            model: code.folders.filter(p => {
-                if (!side.query) return true
-                const q = side.query.toLowerCase()
-                return (p.name + " " + p.sub).toLowerCase().indexOf(q) >= 0
-                    || code.recent.some(s => s.folder === p.path && (s.title || "").toLowerCase().indexOf(q) >= 0)
-            })
+            model: projectRows.value
+            Stable {
+                id: projectRows
+                source: code.folders.filter(p => {
+                    if (!side.query) return true
+                    const q = side.query.toLowerCase()
+                    return (p.name + " " + p.sub).toLowerCase().indexOf(q) >= 0
+                        || code.recent.some(s => s.folder === p.path && (s.title || "").toLowerCase().indexOf(q) >= 0)
+                })
+            }
             delegate: Column {
                 id: folderBlock
                 required property var modelData
                 required property int index
                 // its sessions (on this computer only), pinned first; a search keeps the ones it finds
                 // Cron runs live under the Cron section; a search still finds them here
-                readonly property var sessions: code.recent.filter(s => s.folder === modelData.path
-                        && (!s.cron || side.query)
-                        && (!side.query || (s.title || "").toLowerCase().indexOf(side.query.toLowerCase()) >= 0
-                            || (modelData.name || "").toLowerCase().indexOf(side.query.toLowerCase()) >= 0))
-                    .map(s => ({ id: s.id, label: s.title || app.t.code_new, when: s.when, folder: s.folder, title: s.title,
-                                 pinned: !!s.pinned, unread: s.unread || 0, code: true }))
+                readonly property var sessions: sessionRows.value || []
+                Stable {
+                    id: sessionRows
+                    source: code.recent.filter(s => s.folder === folderBlock.modelData.path
+                            && (!s.cron || side.query)
+                            && (!side.query || (s.title || "").toLowerCase().indexOf(side.query.toLowerCase()) >= 0
+                                || (folderBlock.modelData.name || "").toLowerCase().indexOf(side.query.toLowerCase()) >= 0))
+                        .map(s => ({ id: s.id, label: s.title || app.t.code_new, when: s.when, folder: s.folder, title: s.title,
+                                     pinned: !!s.pinned, unread: s.unread || 0, code: true }))
+                }
                 readonly property bool folded: !side.query && (app.prefs.projects_folded || []).indexOf(modelData.path) >= 0
                 readonly property bool holdsOpen: side.view === "code" && code.folder === modelData.path
                 property bool showAll: false

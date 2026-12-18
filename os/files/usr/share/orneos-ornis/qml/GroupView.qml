@@ -16,7 +16,10 @@ Item {
     signal editRequested(string id)
     signal botRequested(string id)
 
-    function toEnd() { list.positionViewAtEnd() }
+    // the list is laid out from its bottom (bots.groupRows, the last message first): it opens on the last message and
+    // stays there as messages arrive, by itself; this brings it back (a message sent, « ↓ »)
+    function toEnd() { list.positionViewAtBeginning() }
+    function rowAt(at) { return list.count - 1 - at }    // a message of bots.groupMessages ↔ a row of the list
     function send() {
         const text = input.text.trim()
         if (!text) return
@@ -54,21 +57,21 @@ Item {
         if (!view.g.id || view.placedFor === view.g.id || list.count === 0 && bots.groupMessages.length > 0) return
         view.placedFor = view.g.id
         const at = bots.groupFirstUnread >= 0 ? bots.groupFirstUnread : bots.groupAnchor
-        if (at >= 0) { view.stick = false; list.positionViewAtIndex(at, ListView.Beginning) }
+        if (at >= 0) { view.stick = false; list.positionViewAtIndex(view.rowAt(at), ListView.End) }   // at the top
         else { view.stick = true; view.toEnd() }
     }
-    // the top reached: the page before comes in above, and the view stays on the same message
+    // the top reached: the page before comes in above (at the end of the list, laid out from the bottom: the view
+    // stays on the same message by itself)
     property bool loadingOlder: false
     function loadOlder() {
         if (view.loadingOlder || !bots.groupHasMore) return
         view.loadingOlder = true
-        const n = bots.loadOlderGroup()
-        if (n > 0) list.positionViewAtIndex(n, ListView.Beginning)
+        bots.loadOlderGroup()
         view.loadingOlder = false
     }
     function saveAnchor() {
         if (list.atYEnd) { bots.setGroupAnchor(""); return }
-        const i = list.indexAt(10, list.contentY + 10)
+        const i = view.rowAt(list.indexAt(10, list.contentY + 10))
         const rows = bots.groupMessages
         if (i >= 0 && i < rows.length) bots.setGroupAnchor(rows[i].id)
     }
@@ -165,20 +168,29 @@ Item {
                 id: list
                 anchors.fill: parent
                 clip: true
-                model: bots.groupMessages
+                model: bots.groupRows
+                verticalLayoutDirection: ListView.BottomToTop
                 spacing: 2
-                topMargin: 18; bottomMargin: 12
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                 onMovementStarted: view.stick = false
                 onMovementEnded: view.saveAnchor()
                 onAtYEndChanged: if (atYEnd) { view.stick = true; if (view.placedFor === view.g.id) bots.setGroupAnchor("") }
                 onAtYBeginningChanged: if (atYBeginning && view.placedFor === view.g.id && count > 0) Qt.callLater(view.loadOlder)
-                header: Item {                     // older messages are there: a hint at the top (they load when reached)
+                header: Item { width: list.width; height: 12 + list.fill }     // under the last message (the list's bottom)
+                // a short conversation stays at the top, as before (laid out from the bottom, it sat on the box): the
+                // room left under its last message, none once it is longer than the list
+                property real fill: 0
+                function refill() {
+                    const f = Math.max(0, height - (contentHeight - fill))
+                    if (Math.abs(f - fill) > 0.5) fill = f
+                }
+                onContentHeightChanged: refill()
+                onHeightChanged: refill()
+                footer: Item {                     // older messages are there: a hint at the top (they load when reached)
                     width: list.width
-                    height: bots.groupHasMore ? 30 : 0
-                    visible: bots.groupHasMore
-                    Text { anchors.centerIn: parent; text: app.t.groups_older; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: view.c.faint }
+                    height: bots.groupHasMore ? 48 : 18
+                    Text { visible: bots.groupHasMore; anchors.centerIn: parent; text: app.t.groups_older; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: view.c.faint }
                 }
                 WheelHandler { target: null; blocking: false; onWheel: ev => { if (ev.angleDelta.y > 0) view.stick = false } }
                 onCountChanged: if (view.stick) Qt.callLater(view.toEnd)

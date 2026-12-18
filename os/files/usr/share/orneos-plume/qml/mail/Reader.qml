@@ -479,7 +479,7 @@ Rectangle {
                 spacing: 12
                 Avatar {
                     Layout.alignment: Qt.AlignTop
-                    initials: ((reader.m.from || {}).name || (reader.m.from || {}).email || "?").split(/[\s@.]+/).filter(x => x).slice(0, 2).map(x => x[0].toUpperCase()).join("")
+                    initials: (s => { const n = String(s || "?").trim(); const w = (n.includes("@") && !/\s/.test(n) ? n.split("@")[0] : n).split(/[\s._-]+/).filter(x => x); return w.length ? (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : "")).toUpperCase() : "?" })((reader.m.from || {}).name || (reader.m.from || {}).email)
                     tint: reader.m.tint || 0
                     size: 40
                 }

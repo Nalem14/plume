@@ -352,7 +352,7 @@ class Chat:
         rows = _data(body)
         rows = rows.get("messages") if isinstance(rows, dict) else rows
         out = [m for m in (message(r) for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)) if m]
-        out.sort(key=lambda m: (m["timestamp"], m["id"].zfill(12)))
+        out.sort(key=lambda m: (m["id"].zfill(12), m["timestamp"]))   # ids follow the writing order; timestamps tie, or come from a clock ahead
         return out
 
     def new_session(self, title: str = "") -> str:

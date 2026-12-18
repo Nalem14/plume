@@ -219,8 +219,8 @@ ApplicationWindow {
         anchors.fill: parent
         spacing: 0
 
-        Rail { Layout.fillHeight: true; visible: !plume.edition; ornisOpen: win.ornisShown
-               onAppsRequested: apps.open(); onOrnisRequested: win.toggleOrnis()
+        Rail { Layout.fillHeight: true; visible: !plume.edition
+               onAppsRequested: apps.open()
                onLinkDropped: (mod, items) => {
                    const it = items[0] || {}
                    if (mod === "calendar")
@@ -250,14 +250,16 @@ ApplicationWindow {
             Layout.fillHeight: true
             spacing: 0
 
-            // a new version downloaded and checked (updater.py): a strip like a title bar, and at its right the pill
-            // « Mettre à jour » that glows until it is clicked (Plume goes, UpdateSplash says it is going in)
+            // the top strip, like a title bar, right above where Ornis opens: at its right « Ornis à côté » (Ctrl+J),
+            // and before it, a new version downloaded and checked (updater.py), the pill « Mettre à jour » that glows
+            // until it is clicked (Plume goes, UpdateSplash says it is going in)
             Rectangle {
                 id: updateBar
                 Layout.fillWidth: true
                 readonly property bool on: updater.state === "ready"
+                readonly property bool ornis: suite.ornisPanel && plume.module !== "ornis" && plume.connected
                 visible: implicitHeight > 0
-                implicitHeight: on ? 46 : 0
+                implicitHeight: on ? 46 : ornis ? 40 : 0
                 Behavior on implicitHeight { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
                 clip: true
                 color: win.c.chrome
@@ -267,6 +269,7 @@ ApplicationWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 12
                     Text {
+                        visible: updateBar.on
                         textFormat: Text.PlainText
                         text: plume.t.update_ready.replace("%1", updater.version)
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium
@@ -275,6 +278,7 @@ ApplicationWindow {
                     AbstractButton {
                         id: updatePill
                         objectName: "updatePill"
+                        visible: updateBar.on
                         implicitHeight: 32
                         implicitWidth: pillRow.implicitWidth + 26
                         hoverEnabled: true
@@ -317,6 +321,38 @@ ApplicationWindow {
                         ToolTip.visible: hovered
                         ToolTip.delay: 500
                         ToolTip.text: updater.replaces ? plume.t.update_restart_hint : plume.t.update_install
+                    }
+                    // Ornis beside the module shown (Ctrl+J): the agent with what is open (a message, an event, a contact)
+                    AbstractButton {
+                        id: ornisToggle
+                        objectName: "ornisToggle"
+                        visible: updateBar.ornis
+                        implicitHeight: 34
+                        implicitWidth: 34
+                        hoverEnabled: true
+                        focusPolicy: Qt.StrongFocus
+                        Accessible.name: plume.t.ornis_beside
+                        Accessible.checkable: true
+                        Accessible.checked: win.ornisShown
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 600
+                        ToolTip.text: plume.t.ornis_beside + "  (Ctrl+J)"
+                        onClicked: win.toggleOrnis()
+                        background: Rectangle {
+                            radius: height / 2
+                            color: win.ornisShown ? win.c.tint : ornisToggle.hovered ? win.c.hover : "transparent"
+                            Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                            Rectangle {
+                                anchors.fill: parent; anchors.margins: -3
+                                radius: height / 2; color: "transparent"
+                                border.width: 2; border.color: win.c.saffron
+                                visible: ornisToggle.visualFocus
+                            }
+                        }
+                        contentItem: Item {
+                            Icon { anchors.centerIn: parent; name: "ornis"; size: 20
+                                   color: win.ornisShown ? win.c.tintText : ornisToggle.hovered ? win.c.text : win.c.muted }
+                        }
                     }
                 }
             }

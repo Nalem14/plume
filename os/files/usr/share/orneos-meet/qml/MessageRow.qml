@@ -82,7 +82,9 @@ Item {
         function onFailed(request, kind, message) { if (request === row.translateRequest) { row.translateRequest = -1; app.toast(message) } }
     }
 
-    width: ListView.view ? ListView.view.width : 400
+    // the list it is shown in: ListView.view, or the one given by ChatPane's slot (a Loader hides the attached one)
+    property Item listView: ListView.view
+    width: listView ? listView.width : 400
     // a picture folded into the album of the message before it: shown there
     visible: !m.inAlbum
     // a group: air between two authors (a series of one person stays tight), like Slack
@@ -844,7 +846,7 @@ Item {
         }
     }
 
-    readonly property bool isLastMine: mine && !!ListView.view && ListView.view.model.lastMine === index
+    readonly property bool isLastMine: mine && !!listView && listView.model.lastMine === index
 
     // on hover: quick reactions, answer, more
     Rectangle {
