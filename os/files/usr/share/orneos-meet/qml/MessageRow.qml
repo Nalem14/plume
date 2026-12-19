@@ -565,6 +565,9 @@ Item {
                             visible: !row.blocks && !row.carded && text !== "" && row.m.html !== "" && (row.m.gif === "" || gifImage.status === AnimatedImage.Error)
                             Layout.fillWidth: true
                             Layout.preferredWidth: Math.min(implicitWidth, bubbleColumn.Layout.maximumWidth - (bubble.flat ? 0 : 24))
+                            // wrapped from the start at the width the layout will give it: the row has its height
+                            // when the list makes it (EmbedCard says why)
+                            width: Layout.preferredWidth
                             text: row.m.deleted ? "<i>" + app.t.deleted_message + "</i>" : row.blocks ? "" : row.paint(row.m.html)
                             textFormat: TextEdit.RichText
                             readOnly: true
@@ -583,6 +586,7 @@ Item {
                             visible: row.carded && !!row.card.html          // a rich text's « text » is never empty
                             Layout.fillWidth: true
                             Layout.preferredWidth: Math.min(implicitWidth, bubbleColumn.Layout.maximumWidth - (bubble.flat ? 0 : 24))
+                            width: Layout.preferredWidth
                             text: row.carded && row.card.html ? row.paint(row.card.html) : ""
                             textFormat: TextEdit.RichText
                             readOnly: true

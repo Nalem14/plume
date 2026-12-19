@@ -15,6 +15,11 @@ Rectangle {
     // narrow (a small window, a thread beside): a smaller thumbnail, fewer fields to a line
     readonly property bool narrow: width < 400
     readonly property int columns: Math.max(1, Math.min(3, Math.floor((width - 29) / 130)))
+    // the widths of its texts, known when the card is made: wrapped there, a text has its height at once. Left to the
+    // layouts, a long description had the height of unwrapped lines, then hundreds of pixels more once laid out; in
+    // Meet's list that row was made and dropped again without end (Plume frozen, 19/12, a card of commits)
+    readonly property real textWidth: Math.max(40, width - 29 - (thumb.visible ? (narrow ? 48 : 80) + 12 : 0))
+    readonly property real fieldWidth: Math.max(40, (textWidth - 16 * (columns - 1)) / columns)
     implicitWidth: Math.min(maxWidth, 520)
     Layout.fillWidth: true
     Layout.maximumWidth: Math.min(maxWidth, 520)
@@ -69,6 +74,7 @@ Rectangle {
                 Text {
                     id: title
                     visible: text !== ""
+                    width: card.textWidth
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
                     text: card.embed.title
@@ -82,6 +88,7 @@ Rectangle {
 
                 TextEdit {
                     visible: card.embed.html !== ""
+                    width: card.textWidth
                     Layout.fillWidth: true
                     text: card.host.paint(card.embed.html)
                     textFormat: TextEdit.RichText
@@ -113,6 +120,7 @@ Rectangle {
                             spacing: 2
                             Text {
                                 visible: text !== ""
+                                width: parent.modelData.inline ? card.fieldWidth : card.textWidth
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
                                 text: parent.modelData.name
@@ -122,6 +130,7 @@ Rectangle {
                             }
                             TextEdit {
                                 visible: parent.modelData.html !== ""
+                                width: parent.modelData.inline ? card.fieldWidth : card.textWidth
                                 Layout.fillWidth: true
                                 text: card.host.paint(parent.modelData.html)
                                 textFormat: TextEdit.RichText

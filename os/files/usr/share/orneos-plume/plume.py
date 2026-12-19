@@ -27,6 +27,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "orneos"))
 
 import cloud  # noqa: E402
+import freezetrail  # noqa: E402
 import module  # noqa: E402
 import system  # noqa: E402
 import qmlvalue  # noqa: E402
@@ -161,6 +162,7 @@ def watch_window(app):
         return None
 
     def beat():
+        freezetrail.beat()
         faulthandler.cancel_dump_traceback_later()
         try:
             faulthandler.dump_traceback_later(FROZEN_AFTER, repeat=False, file=out, exit=False)
@@ -170,6 +172,8 @@ def watch_window(app):
     timer.timeout.connect(beat)
     timer.start(1000)
     beat()
+    # what the window was doing (Meet's list…): its last steps, written by a thread of its own (freezetrail.py)
+    freezetrail.watch(out, FROZEN_AFTER)
     app.aboutToQuit.connect(faulthandler.cancel_dump_traceback_later)
     app.aboutToQuit.connect(timer.stop)
     return timer

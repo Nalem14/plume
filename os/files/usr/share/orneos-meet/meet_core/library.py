@@ -29,6 +29,7 @@ from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject
 from PySide6.QtGui import QCursor, QGuiApplication, QWindow
 
 import cloud
+import freezetrail
 import system
 from qmlvalue import JsCache, js_property
 from meet_core import api, richtext
@@ -229,6 +230,7 @@ class MessageModel(QAbstractListModel):
         return self.rows[index.row()].get(key.decode()) if key else None
 
     def reset(self, rows):
+        freezetrail.note("meet.model reset", f"{len(self.rows)} → {len(rows)} rows")
         self.beginResetModel()
         self.rows = list(rows)
         self._regroup()
@@ -239,6 +241,7 @@ class MessageModel(QAbstractListModel):
         if not rows:
             return
         start = len(self.rows)
+        freezetrail.note("meet.model append", f"{len(rows)} at {start}")
         self.beginInsertRows(QModelIndex(), start, start + len(rows) - 1)
         self.rows.extend(rows)
         changed = self._regroup()
@@ -248,6 +251,7 @@ class MessageModel(QAbstractListModel):
     def prepend(self, rows):
         if not rows:
             return
+        freezetrail.note("meet.model prepend", f"{len(rows)} before {len(self.rows)}")
         self.beginInsertRows(QModelIndex(), 0, len(rows) - 1)
         self.rows[0:0] = rows
         changed = self._regroup()
@@ -265,6 +269,7 @@ class MessageModel(QAbstractListModel):
         self._changed(sorted(set(self._regroup()) | {i}))
 
     def remove(self, i):
+        freezetrail.note("meet.model remove", f"{i} of {len(self.rows)}")
         self.beginRemoveRows(QModelIndex(), i, i)
         del self.rows[i]
         changed = self._regroup()
@@ -1934,6 +1939,15 @@ class Library(QObject):
             previous = row
         self.model.append(rows)
         self.model.append(pending)
+
+    # ---- the trail of a freeze (freezetrail.py): the list's steps, noted by ChatPane ----------------------------
+    @Slot(str, str)
+    def trace(self, tag, detail):
+        freezetrail.note("meet." + tag, detail)
+
+    @Slot(str)
+    def tally(self, tag):
+        freezetrail.tally("meet." + tag)
 
     @Slot()
     def loadOlder(self):

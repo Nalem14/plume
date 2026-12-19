@@ -634,6 +634,13 @@ Rectangle {
             // doubled the work (the rows on screen first)
             cacheBuffer: warm ? 1200 : 0
             property bool warm: false
+            onWarmChanged: meet.trace("list warm", warm + " " + geometry())
+            // where the list stands, for the trail of a freeze (freezetrail.py)
+            function geometry() {
+                return "h " + Math.round(contentHeight) + " y " + Math.round(contentY) + " origin " + Math.round(originY)
+                    + " view " + Math.round(width) + "×" + Math.round(height) + " rows " + count
+                    + (stick ? " stick" : "") + (atYEnd ? " end" : "") + (moving ? " moving" : "")
+            }
             Timer { id: warmUp; interval: 600; onTriggered: list.warm = true }
             property bool stick: true
             topMargin: 8; bottomMargin: 12
@@ -647,6 +654,10 @@ Rectangle {
                 readonly property bool folded: !!(model.row !== undefined ? model.row : model).inAlbum
                 width: ListView.view ? ListView.view.width : 400
                 height: folded ? 0 : body.height
+                // the trail of a freeze (freezetrail.py): which rows the list makes and drops, how often
+                Component.onCompleted: meet.trace("row made", index + (folded ? " folded" : ""))
+                Component.onDestruction: meet.tally("row gone")
+                onHeightChanged: meet.tally("row height")
                 Loader {
                     id: body
                     active: !slot.folded
@@ -698,6 +709,7 @@ Rectangle {
                 const place = places[meet.current]
                 if (!place) return false
                 const i = meet.messages.indexOf(String(place.id))
+                meet.trace("list restore", "row " + i + " offset " + Math.round(place.offset) + " " + geometry())
                 stick = false
                 if (i < 0) { meet.jumpTo(place.id); return true }     // older than what is kept: loaded around it
                 restoring = true
@@ -719,13 +731,14 @@ Rectangle {
                 interval: 160
                 onTriggered: { if (go && !list.stick) go(); list.restoring = false }
             }
-            onCountChanged: if (stick) toEnd()
+            onCountChanged: { meet.trace("list count", geometry()); if (stick) toEnd() }
             // a row that grows at the end (the line « Nouveaux messages », a preview): still the very end
-            onContentHeightChanged: if (stick && !atYEnd) toEnd()
-            onHeightChanged: if (stick) toEnd()
+            onContentHeightChanged: { meet.trace("list height", geometry()); if (stick && !atYEnd) toEnd() }
+            onHeightChanged: { meet.trace("list resized", geometry()); if (stick) toEnd() }
             // positionViewAtEnd stops short while the last rows learn their height (pictures, previews): then
             // the very end, once more when they have
             function toEnd() {
+                meet.tally("list toEnd")
                 Qt.callLater(() => {
                     positionViewAtEnd()
                     contentY = Math.max(originY - topMargin, originY + contentHeight + bottomMargin - height)
@@ -737,6 +750,7 @@ Rectangle {
                 target: meet
                 function onRoomChanged() {
                     if (meet.current === list.shownRoom) return
+                    meet.trace("list room", list.geometry())
                     list.warm = false
                     warmUp.restart()
                     list.shownRoom = meet.current
@@ -746,12 +760,14 @@ Rectangle {
                 }
                 function onJumped(id) {
                     const i = meet.messages.indexOf(String(id))
+                    meet.trace("list jumped", "row " + i + " " + list.geometry())
                     if (i >= 0) { list.stick = false; list.positionViewAtIndex(i, ListView.Center); list.currentIndex = i }
                 }
                 // just opened with unread messages: from the first of them (the line « Nouveaux messages »),
                 // unless they all fit with the newest
                 function onUnreadAt(id) {
                     list.unreadIndex = meet.messages.indexOf(String(id))
+                    meet.trace("list unread", "row " + list.unreadIndex + " " + list.geometry())
                     if (list.unreadIndex < 0 || list.places[meet.current] || list.moved) return     // back where it was read
                     list.stick = false
                     Qt.callLater(list.toUnread)
@@ -764,6 +780,7 @@ Rectangle {
             property int unreadIndex: -1
             function toUnread() {
                 if (unreadIndex < 0 || unreadIndex >= count) return
+                meet.tally("list toUnread")
                 positionViewAtIndex(unreadIndex, ListView.Beginning)
                 contentY = Math.max(originY - topMargin, contentY - 24)
                 // everything unread fits under it: simply the end (and the list follows what comes)
