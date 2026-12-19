@@ -219,7 +219,9 @@ Rectangle {
                 spacing: 0
                 Text { textFormat: Text.PlainText;
                     Layout.fillWidth: true
-                    text: composer.editing ? app.t.editing : app.t.replying_to.replace("%1", composer.reply ? composer.reply.name : "")
+                    text: composer.editing ? app.t.editing : composer.reply && composer.reply.fromToken
+                          ? app.t.replying_private.replace("%1", composer.reply.name).replace("%2", composer.reply.fromName || "")
+                          : app.t.replying_to.replace("%1", composer.reply ? composer.reply.name : "")
                     font.pixelSize: 12; font.weight: Font.DemiBold
                     color: composer.editing ? composer.c.saffronInk : composer.c.action
                 }

@@ -205,9 +205,12 @@ class Store:
         return int(row[0] or 0)
 
     # ---- outbox ------------------------------------------------------------------------------------------
-    def queue(self, token, text, reply_to=0, silent=False):
+    def queue(self, token, text, reply_to=0, silent=False, reply_token=""):
+        """reply_token: a private reply's conversation of origin (kept with the message: sent after a restart too)."""
         ref = uuid.uuid4().hex
         body = {"message": text, "replyTo": reply_to, "silent": silent}
+        if reply_token:
+            body["replyToToken"] = reply_token
         with self.lock:
             self.db.execute("INSERT INTO outbox (ref, token, body, at) VALUES (?, ?, ?, ?)",
                             (ref, token, json.dumps(body), int(time.time())))

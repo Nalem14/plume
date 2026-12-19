@@ -321,6 +321,7 @@ class Library(QObject):
     autoshareChanged = Signal()       # « Partager mes enregistrements dans la conversation » (Meet web's preference)
     homeChanged = Signal()            # upcoming meetings, reminders, calendars (the home of Meet)
     meetingReady = Signal(str)        # « Nouvelle réunion »: its conversation, to call at once
+    privateReplyReady = Signal("QVariantMap")   # « Répondre en privé »: the message to quote in the one-to-one now open
     settingsChanged = Signal()        # the bots of the open conversation (its settings window)
     hooksChanged = Signal()           # the webhooks of the open conversation (names and pictures of their messages)
     sharedChanged = Signal()          # what was shared in the open conversation (the details' tab)
@@ -420,6 +421,10 @@ class Library(QObject):
         self._outbox_timer.setInterval(20000)
         self._outbox_timer.timeout.connect(self._flush_outbox)
         self._sending = set()             # conversations with a message on its way (one at a time: in order, never twice)
+        # private replies (Talk's `private-reply`): message id → {token, name, raw} of the conversation it comes from;
+        # _private_wait: the one-to-one being opened for one, {user, quote}
+        self._private_parents = {}
+        self._private_wait = None
         # the signaling server: rings at once, who is writing (presence.py)
         self.presence = Presence(self)
         # Like Slack: the phone is notified only once this computer is left. Talk notifies no one who is in the
@@ -1085,6 +1090,9 @@ class Library(QObject):
             "breakoutStatus": int(r.get("breakoutRoomStatus") or 0),
             "parentToken": str(r.get("objectId") or "") if r.get("objectType") == "room" else "",
             "threads": bool(self._talk and self._talk.has("threads")),
+            # « Répondre en privé » (as Talk's MessageButtonsBar: a group or public one, not classified)
+            "privateReply": bool(self._talk and self._talk.has("private-reply")) and int(r.get("type") or 0) in (api.GROUP, api.PUBLIC)
+                            and not r.get("isClassified"),
             "canBan": bool(self._talk and self._talk.has("ban-v1")),
             # the recording of the call (Talk: 0 none, 1 video, 2 audio, 3/4 starting, 5 failed) and the consent it asks
             "callRecording": int(r.get("callRecording") or 0),
@@ -1666,6 +1674,7 @@ class Library(QObject):
         self._set_opening(not self.model.rows)
         self.firstUnreadChanged.emit()
         self.roomChanged.emit()
+        self._private_ready()
         self._find_first_unread(False)
         talk = self._talk
         # the messages first, on the poll's own thread (never behind the pool): what came since the copy, then
@@ -2149,7 +2158,14 @@ class Library(QObject):
             pp = richtext.render(parent, me)
             parent_row = {"id": int(parent["id"]), "name": parent.get("actorDisplayName") or "",
                           "text": (pp["plain"] or (pp["files"][0]["name"] if pp["files"] else ""))[:240],
-                          "deleted": parent.get("messageType") == "comment_deleted"}
+                          "deleted": parent.get("messageType") == "comment_deleted", "fromToken": "", "fromName": ""}
+            pmeta = parent.get("metaData") if isinstance(parent.get("metaData"), dict) else {}
+            from_token = str(pmeta.get("replyToConversationToken") or "")
+            if from_token and from_token != str(m.get("token") or self._current):
+                # a private reply: the quote opens the message in the conversation it comes from
+                parent_row.update({"fromToken": from_token, "id": int(pmeta.get("replyToMessageId") or parent["id"]),
+                                   "fromName": str(pmeta.get("replyToConversationName") or "")
+                                   or next((r.get("displayName") or "" for r in self._rooms if r["token"] == from_token), "")})
         last_common = int(self._room.get("lastCommonReadMessage") or 0) if self._room else 0
         actor_type = m.get("actorType") or ""
         row = {
@@ -2184,6 +2200,8 @@ class Library(QObject):
                 "messageType": "comment", "isReplyable": False, "referenceId": p["ref"], "markdown": True}
         if p.get("replyTo"):
             parent = next((r["_raw"] for r in self.model.rows if r["id"] == p["replyTo"]), None)
+            if parent is None and p["replyTo"] in self._private_parents:
+                parent = self._private_parents[p["replyTo"]]["raw"]
             if parent:
                 fake["parent"] = parent
         row = self._row(fake, previous)
@@ -2217,9 +2235,10 @@ class Library(QObject):
             return
         if self._detached:
             self.toLatest()
-        ref = self._store.queue(token, text, reply_to, silent)
+        reply_token = self._private_token(reply_to, token)
+        ref = self._store.queue(token, text, reply_to, silent, reply_token)
         self._store.set_draft(token, "", 0)
-        p = {"ref": ref, "message": text, "replyTo": reply_to, "silent": silent, "at": int(time.time())}
+        p = {"ref": ref, "message": text, "replyTo": reply_to, "replyToToken": reply_token, "silent": silent, "at": int(time.time())}
         self.model.append([self._pending_row(p, self.model.rows[-1] if self.model.rows else None)])
         self._send_next(token)
 
@@ -2257,7 +2276,44 @@ class Library(QObject):
                 self.model.replace(i, row)
             self.done.emit("send", False, self._t["send_failed"])
             self._send_next(token)
-        self._bg(lambda: talk.send(token, p["message"], p.get("replyTo") or 0, p.get("silent", False), p["ref"]), then)
+        self._bg(lambda: talk.send(token, p["message"], p.get("replyTo") or 0, p.get("silent", False), p["ref"],
+                                   reply_token=p.get("replyToToken") or ""), then)
+
+    def _private_token(self, reply_to, token):
+        """The conversation a reply's message comes from when it is a private reply ('' otherwise)."""
+        if not reply_to or any(r["id"] == reply_to for r in self.model.rows):
+            return ""
+        origin = self._private_parents.get(reply_to)
+        return origin["token"] if origin and origin["token"] != token else ""
+
+    @Slot(int)
+    def replyPrivately(self, message_id):
+        """« Répondre en privé » (Talk's `private-reply`): the one-to-one with the author opens, the message quoted
+        there, linked to this conversation (replyToToken; a file too since Talk 25.0.10)."""
+        raw = next((r["_raw"] for r in self.model.rows if r["id"] == message_id), None)
+        if not raw or raw.get("actorType") != "users" or not self._current:
+            return
+        token = self._current
+        name = self._room.get("displayName") or ""
+        raw = dict(raw, token=token, metaData=dict(raw.get("metaData") or {}, replyToConversationToken=token,
+                                                    replyToConversationName=name))
+        self._private_parents[message_id] = {"token": token, "name": name, "raw": raw}
+        row = next(r for r in self.model.rows if r["id"] == message_id)
+        quote = {"id": message_id, "name": row.get("name") or "", "plain": row.get("plain") or
+                 (row["files"][0].get("name", "") if row.get("files") else ""), "fromToken": token, "fromName": name}
+        user = raw.get("actorId") or ""
+        self._private_wait = {"user": user, "quote": quote}
+        self.openWith(user)
+        self._private_ready()
+
+    def _private_ready(self):
+        """The one-to-one of a private reply is open: its composer gets the quote."""
+        w = self._private_wait
+        if not w:
+            return
+        if self._room.get("type") == api.ONE_TO_ONE and self._room.get("name") == w["user"]:
+            self._private_wait = None
+            self.privateReplyReady.emit(w["quote"])
 
     def _flush_outbox(self):
         if not self._store or self._talk is None:
@@ -2423,6 +2479,7 @@ class Library(QObject):
             return
         folder = talk.config("attachments", "folder", "/Talk") or "/Talk"
         user = urllib.parse.quote(talk.user)
+        reply_token = self._private_token(reply_to, token)
         jobs, rows = [], []
         previous = self.model.rows[-1] if self.model.rows else None
         for i, f in enumerate(files):
@@ -2435,6 +2492,8 @@ class Library(QObject):
                 meta["caption"] = caption
             if last and reply_to:
                 meta["replyTo"] = reply_to
+                if reply_token:
+                    meta["replyToToken"] = reply_token
             jobs.append((f, kind, meta))
             local = QUrl.fromLocalFile(str(f)).toString()
             p = {"ref": meta["referenceId"], "message": caption if last else "", "replyTo": reply_to if last else 0,

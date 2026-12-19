@@ -418,10 +418,13 @@ class Talk:
         """The messages around one (a search result, a link to a message)."""
         return self._req("GET", f"{BASE}/v1/chat/{token}/{message_id}/context", query={"limit": limit})
 
-    def send(self, token, text, reply_to=0, silent=False, reference_id="", thread_title="", thread=0):
+    def send(self, token, text, reply_to=0, silent=False, reference_id="", thread_title="", thread=0, reply_token=""):
+        """reply_token: the conversation the message answered comes from (a private reply, `private-reply`)."""
         body = {"message": text, "actorDisplayName": "", "silent": silent}
         if reply_to:
             body["replyTo"] = reply_to
+            if reply_token and reply_token != token:
+                body["replyToToken"] = reply_token
         elif thread:
             body["threadId"] = int(thread)
         if reference_id:
@@ -489,13 +492,16 @@ class Talk:
             return self._req("POST", f"{BASE}/v1/chat/{token}/{message_id}/reminder", {"timestamp": int(timestamp)})
         return self._req("DELETE", f"{BASE}/v1/chat/{token}/{message_id}/reminder")
 
-    def share_file(self, token, path, reply_to=0, caption="", meta=None):
-        """Share a file of the cloud into the conversation (a share of type 10, like Talk)."""
+    def share_file(self, token, path, reply_to=0, caption="", meta=None, reply_token=""):
+        """Share a file of the cloud into the conversation (a share of type 10, like Talk). reply_token: a private
+        reply to a message of another conversation (Talk 25.0.10)."""
         meta = dict({"messageType": "comment"}, **(meta or {}))
         if caption:
             meta["caption"] = caption
         if reply_to:
             meta["replyTo"] = reply_to
+            if reply_token and reply_token != token:
+                meta["replyToToken"] = reply_token
         body = {"shareType": 10, "shareWith": token, "path": path, "talkMetaData": json.dumps(meta)}
         return self._req("POST", "/ocs/v2.php/apps/files_sharing/api/v1/shares", body)
 

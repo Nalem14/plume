@@ -298,7 +298,9 @@ Item {
                             visible: !!row.m.parent
                             Layout.fillWidth: true
                             implicitHeight: quote.implicitHeight + 10
-                            onClicked: row.quoteClicked(row.m.parent ? row.m.parent.id : 0)
+                            // a private reply: the message in the conversation it comes from
+                            onClicked: row.m.parent && row.m.parent.fromToken ? meet.openAt(row.m.parent.fromToken, row.m.parent.id)
+                                                                              : row.quoteClicked(row.m.parent ? row.m.parent.id : 0)
                             background: Rectangle {
                                 radius: 8
                                 color: row.onRight ? Qt.alpha("white", 0.14) : row.c.hover
@@ -309,7 +311,8 @@ Item {
                                 spacing: 1
                                 Text { textFormat: Text.PlainText;
                                     Layout.fillWidth: true; Layout.leftMargin: 14; Layout.topMargin: 5
-                                    text: row.m.parent ? row.m.parent.name : ""
+                                    text: !row.m.parent ? "" : row.m.parent.fromToken && row.m.parent.fromName
+                                          ? row.m.parent.name + " · " + app.t.private_from.replace("%1", row.m.parent.fromName) : row.m.parent.name
                                     font.pixelSize: 12; font.weight: Font.DemiBold
                                     color: row.onRight ? row.c.actionText : row.c.action
                                     elide: Text.ElideRight
@@ -917,6 +920,8 @@ Item {
     Loader { id: moreMenu; active: false; sourceComponent: Component { MeetMenu {
         OMenuItem { text: app.t.copy_image; iconName: "copy"; visible: !!row.menuFile; onTriggered: meet.copyImage(row.menuFile) }
         OMenuItem { text: app.t.reply; iconName: "reply"; visible: row.m.replyable; onTriggered: row.replyWanted(row.m) }
+        OMenuItem { text: app.t.reply_private; iconName: "reply"; visible: row.m.replyable && !row.mine && row.m.actorType === "users" && !!meet.room.privateReply
+                    onTriggered: meet.replyPrivately(row.m.id) }
         OMenuItem { text: app.t.copy_text; iconName: "copy"; visible: row.m.plain !== ""; onTriggered: app.copy(row.m.plain) }
         OMenuItem { text: app.t.thread_from; iconName: "chat"; visible: !!meet.room.threads && !row.inThread && row.m.thread === 0 && row.m.replyable
                     onTriggered: row.threadWanted(row.m) }

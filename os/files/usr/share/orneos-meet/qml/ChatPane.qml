@@ -66,6 +66,8 @@ Rectangle {
         }
     }
     Connections { target: meet; function onRoomChanged() { pane.callEndedOffer = false } }
+    // « Répondre en privé »: the one-to-one is open, its composer quotes the message (its conversation named)
+    Connections { target: meet; function onPrivateReplyReady(quote) { composer.replyTo(quote) } }
     function askOrnis(kind, extra) {
         ornisKind = kind
         ornisText = ""
