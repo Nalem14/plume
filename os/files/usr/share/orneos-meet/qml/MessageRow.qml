@@ -653,9 +653,13 @@ Item {
                         function onPreviewReady(url) { if (url === row.m.link) linkCard.info = meet.preview(url) }
                     }
                     visible: !row.m.deleted && !row.carded && !!(info.title || info.text)
+                    // its texts wrapped at their width from the start, the picture's place kept while it loads: the
+                    // preview has its height when the row is made (EmbedCard says why)
+                    readonly property bool pictured: !!info.image && linkPicture.status !== Image.Error
+                    readonly property real textWidth: Math.max(40, Math.min(bubbleColumn.Layout.maximumWidth, 420) - leftPadding - rightPadding - 10 - (pictured ? 82 : 0))
                     Layout.alignment: row.onRight ? Qt.AlignRight : Qt.AlignLeft
                     Layout.preferredWidth: Math.min(bubbleColumn.Layout.maximumWidth, 420)
-                    implicitHeight: Math.max(linkText.implicitHeight + 20, info.image ? 84 : 0)
+                    implicitHeight: Math.max(linkText.implicitHeight + 20, pictured ? 84 : 0)
                     hoverEnabled: true
                     onClicked: app.openUrl(row.m.link)
                     Accessible.name: info.title || row.m.link
@@ -671,12 +675,13 @@ Item {
                             id: linkText
                             Layout.fillWidth: true; Layout.leftMargin: 10
                             spacing: 2
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: linkCard.info.site || ""; font.pixelSize: 11; color: row.c.faint; elide: Text.ElideRight }
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: linkCard.info.title || ""; font.pixelSize: 13; font.weight: Font.DemiBold; color: row.c.text; elide: Text.ElideRight; maximumLineCount: 2; wrapMode: Text.Wrap }
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: text !== ""; text: linkCard.info.text || ""; font.pixelSize: 12; color: row.c.muted; elide: Text.ElideRight; maximumLineCount: 2; wrapMode: Text.Wrap }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; width: linkCard.textWidth; text: linkCard.info.site || ""; font.pixelSize: 11; color: row.c.faint; elide: Text.ElideRight }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; width: linkCard.textWidth; text: linkCard.info.title || ""; font.pixelSize: 13; font.weight: Font.DemiBold; color: row.c.text; elide: Text.ElideRight; maximumLineCount: 2; wrapMode: Text.Wrap }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; width: linkCard.textWidth; visible: text !== ""; text: linkCard.info.text || ""; font.pixelSize: 12; color: row.c.muted; elide: Text.ElideRight; maximumLineCount: 2; wrapMode: Text.Wrap }
                         }
                         Image {
-                            visible: !!linkCard.info.image && status === Image.Ready
+                            id: linkPicture
+                            visible: linkCard.pictured
                             Layout.preferredWidth: 72; Layout.preferredHeight: 72
                             source: pictures.url(linkCard.info.image || "", 144, pictures.rev)
                             sourceSize: Qt.size(144, 144)

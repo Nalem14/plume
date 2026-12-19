@@ -1388,11 +1388,119 @@ class Library(QObject):
             if status != 200:
                 return None
             if len(messages) < 200:
+                self._fetch_cards(talk, token, messages)
                 return messages, False
         status, messages = talk.messages(token, 0, future=False, limit=100)
         if status != 200:
             return None
+        self._fetch_cards(talk, token, messages)
         return messages, bool(last)
+
+    def _fetch_cards(self, talk, token, messages):
+        try:
+            self._fetch_extras(talk, token, messages)
+        except Exception:  # noqa: BLE001 (never in the way of the messages, nor of the long poll: the rows ask again)
+            pass
+
+    def _fetch_extras(self, talk, token, messages):
+        """(on a worker) The cards of the webhooks' messages among these, asked of the cloud with the messages and
+        kept here beside them: a row is made with its card, at its height. Asked after (meet.card), a card came once
+        the row was there and made it hundreds of pixels taller: the list jumped, and rows that change height
+        after they are made are how Meet's list froze Plume (19/12)."""
+        if not self._store or talk is None:
+            return
+        self._fetch_previews(talk, messages)
+        ids = [int(m["id"]) for m in messages if isinstance(m, dict) and m.get("actorType") == "bots" and int(m.get("id") or 0) > 0]
+        if not ids:
+            return
+        have = self._store.cards(token, ids)
+        ids = [i for i in ids if i not in have and not self._cards.get(i)]
+        for start in range(0, len(ids), 200):
+            chunk = ids[start:start + 200]
+            try:
+                status, data = talk.message_cards(token, chunk)
+            except Exception:  # noqa: BLE001 (the network: meet.card asks again)
+                return
+            if status != 200 or not isinstance(data, dict):
+                return                                  # offline, or an older cloud (404): meet.card says
+            found = data.get("cards") if isinstance(data.get("cards"), dict) else {}
+            self._store.put_cards(token, {i: found.get(str(i)) if isinstance(found.get(str(i)), dict) else {} for i in chunk})
+
+    def _fetch_previews(self, talk, messages):
+        """(on a worker, with _fetch_cards) The previews of these messages' links, asked of the cloud twenty at a time
+        and kept here: the row is made with its preview, at its height (it came after, the list jumped). The cloud
+        reads the pages: 1.2 s at most, the messages never wait longer; the rest is finished behind."""
+        urls = []
+        for m in messages:
+            if not isinstance(m, dict) or m.get("systemMessage"):
+                continue
+            parts = richtext.render(m, talk.user)
+            url = "" if parts["files"] else first_link(parts["plain"], talk.server)
+            if url.startswith(("http://", "https://")) and url not in urls and url not in self._previews:
+                urls.append(url)
+        urls = [u for u in urls if self._store.preview(u) is None]
+        if not urls:
+            return
+
+        def resolve(chunk, timeout):
+            began = time.monotonic()
+            status, data = talk._req("POST", "/ocs/v2.php/references/resolve",
+                                     body={"references": chunk, "limit": len(chunk)}, timeout=timeout)
+            freezetrail.note("meet.previews", f"{len(chunk)} links, {status} in {time.monotonic() - began:.1f} s (at most {timeout:.1f} s)")
+            if status != 200 or not isinstance(data, dict):
+                return status, {}
+            refs = data.get("references") if isinstance(data.get("references"), dict) else {}
+            found = {u: _preview_view(u, refs.get(u), talk.server) for u in chunk}
+            self._store.put_previews(found)
+            return status, found
+
+        # by 20, the newest first (the end of the list is what is seen), 1.2 s in all: a conversation never opened here
+        # shows its loading shape meanwhile, it must not wait longer (openprobe)
+        chunks = [urls[max(0, end - 20):end] for end in range(len(urls), 0, -20)]
+        deadline = time.monotonic() + 1.2
+        rest = []
+        for n, chunk in enumerate(chunks):
+            left = deadline - time.monotonic()
+            status = 0
+            if left > 0.3:
+                try:
+                    status, _found = resolve(chunk, left)
+                except Exception:  # noqa: BLE001 (never in the way of the messages: the row asks again)
+                    return
+            if status == 0:                 # the cloud still reading the pages, or offline
+                rest = chunks[n:]
+                break
+        if not rest:
+            return
+
+        # finished behind, kept here, and drawn by the rows already there (a row not made yet is made with it)
+        def behind():
+            found = {}
+            for chunk in rest:
+                status, got = resolve(chunk, 20)
+                if status == 0:
+                    break
+                found.update(got)
+            return found
+
+        def then(found):
+            for u, view in found.items() if isinstance(found, dict) else ():
+                if view and not self._previews.get(u):
+                    self._previews[u] = view
+                    self.previewReady.emit(u)
+        self._bg(behind, then)
+
+    def _take_cards(self, token, messages):
+        """The cards kept here for these messages, ready before their rows are made (_fetch_cards)."""
+        if not self._store or self._talk is None:
+            return
+        ids = [int(m["id"]) for m in messages if isinstance(m, dict) and m.get("actorType") == "bots"
+               and int(m.get("id") or 0) > 0 and self._cards.get(int(m["id"])) is None]
+        if not ids:
+            return
+        me = self._talk.user
+        for mid, raw in self._store.cards(token, ids).items():
+            self._cards[mid] = _card_view(raw, mid, me) if raw else {}
 
     def _prefetch(self, rooms):
         """New messages of conversations not open, read ahead into the copy here (a few at a time, the newest
@@ -1553,6 +1661,7 @@ class Library(QObject):
         self.extrasChanged.emit()
         self._away_line = False
         cached = self._store.messages(token) if self._store else []
+        self._take_cards(token, cached)
         self.model.reset(self._rows(cached, pending=self._store.outbox(token) if self._store else []))
         self._set_opening(not self.model.rows)
         self.firstUnreadChanged.emit()
@@ -1676,6 +1785,7 @@ class Library(QObject):
         token = self._current
         self._set_detached(False)
         cached = self._store.messages(token) if self._store else []
+        self._take_cards(token, cached)
         self.model.reset(self._rows(cached, pending=self._store.outbox(token) if self._store else []))
         self._older_done.discard(token)
         self.latestShown.emit()
@@ -1746,6 +1856,7 @@ class Library(QObject):
                     return
                 if status == 200 and messages:
                     last = max([last] + [int(m.get("id") or 0) for m in messages])
+                    self._fetch_cards(talk, token, messages)
                     self._ran.emit(lambda m=messages: self._arrived(token, gen, m))
                 elif status in (304, 200):
                     continue
@@ -1860,6 +1971,7 @@ class Library(QObject):
         """New messages and updates of older ones, into the store and the model."""
         if not messages:
             return
+        self._take_cards(token, messages)
         self._seen[token] = max([self._seen.get(token, 0)] + [int(m.get("id") or 0) for m in messages])
         updates = []
         new = []
@@ -1974,6 +2086,7 @@ class Library(QObject):
                     self._older_done.add(token)
                 return
             shown.sort(key=lambda m: int(m["id"]))
+            self._take_cards(token, shown)
             rows, previous = [], None
             for m in shown:
                 row = self._row(m, previous)
@@ -1984,7 +2097,12 @@ class Library(QObject):
                 self.model.replace(0, self._row(self._raw(self.model.rows[0]), previous))
             self.model.prepend(rows)
             self.olderLoaded.emit(len(rows))
-        self._bg(lambda: talk.messages(token, first, future=False, limit=100), then)
+        def work():
+            result = talk.messages(token, first, future=False, limit=100)
+            if result[0] == 200 and isinstance(result[1], list):
+                self._fetch_cards(talk, token, result[1])
+            return result
+        self._bg(work, then)
 
     def _raw(self, row):
         return row.get("_raw") or {}
@@ -2009,6 +2127,11 @@ class Library(QObject):
         system_message = bool(m.get("systemMessage"))
         # the colours come from the view (MessageRow.paint): our bubble is Klein one to one, a plain row in a group
         parts = richtext.render(m, me, themed=True)
+        link = first_link(parts["plain"], self._talk.server if self._talk else "") if not parts["files"] and not system_message else ""
+        if link and link not in self._previews and self._store:
+            kept = self._store.preview(link)        # asked with its message (_fetch_cards): the row is made with it
+            if kept is not None:
+                self._previews[link] = kept
         ts = int(m.get("timestamp") or 0)
         day = ""
         if previous is None or time.localtime(previous.get("time") or 0)[:3] != time.localtime(ts)[:3]:
@@ -2043,7 +2166,7 @@ class Library(QObject):
             "voice": m.get("messageType") == "voice-message" or (len(parts["files"]) == 1 and parts["plain"].strip() ==
                      parts["files"][0]["name"] and str(parts["files"][0]["mime"]).startswith("audio/")),
             "gif": giphy_id(parts["plain"]) if not parts["files"] else "",
-            "link": first_link(parts["plain"], self._talk.server if self._talk else "") if not parts["files"] and not system_message else "",
+            "link": link,
             "replyable": bool(m.get("isReplyable")),
             "ref": m.get("referenceId") or "", "silent": bool(m.get("silent")),
             "avatar": f"image://meet/user/{urllib.parse.quote(m.get('actorId') or '')}" if actor_type == "users" else "",
@@ -2573,9 +2696,11 @@ class Library(QObject):
                 def work(chunk=chunk, token=token):
                     return talk.message_cards(token, chunk)
 
-                def then(result, chunk=chunk):
+                def then(result, chunk=chunk, token=token):
                     status, data = result if isinstance(result, tuple) else (0, None)
                     found = data.get("cards") if status == 200 and isinstance(data, dict) and isinstance(data.get("cards"), dict) else {}
+                    if status == 200 and self._store:
+                        self._store.put_cards(token, {mid: found.get(str(mid)) if isinstance(found.get(str(mid)), dict) else {} for mid in chunk})
                     for mid in chunk:
                         raw = found.get(str(mid))
                         if status == 0:
@@ -2594,6 +2719,10 @@ class Library(QObject):
             return {}
         if url in self._previews:
             return self._previews[url] or {}
+        kept = self._store.preview(url) if self._store else None
+        if kept is not None:
+            self._previews[url] = kept
+            return kept
         talk = self._talk
         if talk is None:
             return {}
@@ -2604,17 +2733,16 @@ class Library(QObject):
 
         def then(result):
             status, data = result if isinstance(result, tuple) else (0, None)
-            ref = (data.get("references") or {}).get(url) if status == 200 and isinstance(data, dict) else None
-            og = ref.get("openGraphObject") if isinstance(ref, dict) else None
-            if not isinstance(og, dict) or not (og.get("name") or og.get("description")):
-                if status == 0:
-                    self._previews.pop(url, None)        # offline: asked again later
+            if status == 0:
+                self._previews.pop(url, None)            # offline: asked again later
                 return
-            thumb = str(og.get("thumb") or "")
-            self._previews[url] = {"title": str(og.get("name") or ""), "text": str(og.get("description") or "")[:240],
-                                   "image": "image://meet/ref/" + urllib.parse.quote(thumb, safe="") if thumb.startswith(talk.server) else "",
-                                   "site": urllib.parse.urlsplit(url).hostname or ""}
-            self.previewReady.emit(url)
+            ref = (data.get("references") or {}).get(url) if status == 200 and isinstance(data, dict) else None
+            view = _preview_view(url, ref, talk.server)
+            if status == 200 and self._store:
+                self._store.put_previews({url: view})
+            if view:
+                self._previews[url] = view
+                self.previewReady.emit(url)
         self._bg(work, then)
         return {}
 
@@ -3679,11 +3807,17 @@ class Library(QObject):
             messages.sort(key=lambda m: int(m["id"]))
             newest = self._store.last_id(token) if self._store else 0
             shown = max([int(m["id"]) for m in messages] or [0])
+            self._take_cards(token, messages)
             self.model.reset(self._rows(messages))
             self._older_done.discard(token)
             self._set_detached(bool(newest) and shown < newest)
             self.jumped.emit(message_id)
-        self._bg(lambda: talk.context(token, message_id), then)
+        def work():
+            result = talk.context(token, message_id)
+            if isinstance(result, tuple) and result[0] == 200 and isinstance(result[1], list):
+                self._fetch_cards(talk, token, result[1])
+            return result
+        self._bg(work, then)
 
     # ---- recording of a call (Talk's recording server films it, the file goes to the Drive of who started it) ----
     def patch_room(self, token, fields):
@@ -4411,6 +4545,17 @@ def _hook_row(h):
 def _md(text, me):
     """Markdown of a card as the HTML of a message (links, bold, lists, code), with the colours of the view."""
     return richtext.render({"message": text or "", "messageParameters": {}, "markdown": True}, me, themed=True)["html"] if text else ""
+
+
+def _preview_view(url, ref, server):
+    """The preview of a link from the cloud's reference: {title, text, image, site}, {} when it has none."""
+    og = ref.get("openGraphObject") if isinstance(ref, dict) else None
+    if not isinstance(og, dict) or not (og.get("name") or og.get("description")):
+        return {}
+    thumb = str(og.get("thumb") or "")
+    return {"title": str(og.get("name") or ""), "text": str(og.get("description") or "")[:240],
+            "image": "image://meet/ref/" + urllib.parse.quote(thumb, safe="") if server and thumb.startswith(server) else "",
+            "site": urllib.parse.urlsplit(url).hostname or ""}
 
 
 def _card_view(raw, mid, me):

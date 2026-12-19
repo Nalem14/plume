@@ -24,7 +24,11 @@ CREATE TABLE IF NOT EXISTS outbox (ref TEXT PRIMARY KEY, token TEXT NOT NULL, bo
     tries INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS drafts (token TEXT PRIMARY KEY, text TEXT NOT NULL, reply INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS cards (token TEXT NOT NULL, id INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (token, id));
+CREATE TABLE IF NOT EXISTS previews (url TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL);
 """
+PREVIEWS = 3000          # the previews of links kept here, the newest
+NO_PREVIEW_DAYS = 1      # a link without one is asked again after that
 
 
 class Store:
@@ -40,7 +44,7 @@ class Store:
             self.db.executescript(SCHEMA)
             owner = self.meta("user")
             if owner and owner != user:            # another account on this computer: start clean
-                for table in ("rooms", "messages", "outbox", "drafts", "meta"):
+                for table in ("rooms", "messages", "outbox", "drafts", "meta", "cards", "previews"):
                     self.db.execute(f"DELETE FROM {table}")
             self.set_meta("user", user)
             # before the catch-up (Plume 1.30.3), opening a conversation put its last 100 messages after an older
@@ -96,7 +100,7 @@ class Store:
             self._forget(token)
 
     def _forget(self, token):
-        for table in ("rooms", "messages", "outbox", "drafts"):
+        for table in ("rooms", "messages", "outbox", "drafts", "cards"):
             self.db.execute(f"DELETE FROM {table} WHERE token = ?", (token,))
 
     # ---- messages ----------------------------------------------------------------------------------------
@@ -124,6 +128,66 @@ class Store:
                 self.db.execute("DELETE FROM messages WHERE token = ? AND id NOT IN "
                                 "(SELECT id FROM messages WHERE token = ? ORDER BY id DESC LIMIT ?)",
                                 (token, token, KEEP))
+                self.db.execute("DELETE FROM cards WHERE token = ? AND id NOT IN (SELECT id FROM messages WHERE token = ?)",
+                                (token, token))
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+
+    # ---- the cards webhooks posted with their messages (Discord embeds), kept beside them ------------------------
+    def cards(self, token, ids):
+        """The cards kept here for these messages: {id: the cloud's card, {} for none}; one never asked is missing."""
+        ids = [int(i) for i in ids]
+        out = {}
+        with self.lock:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                rows = self.db.execute(f"SELECT id, data FROM cards WHERE token = ? AND id IN ({','.join('?' * len(chunk))})",
+                                       (token, *chunk)).fetchall()
+                out.update((int(r[0]), json.loads(r[1])) for r in rows)
+        return out
+
+    def put_cards(self, token, cards):
+        """{id: the cloud's card, {} for none}; they go with their message (put_messages, forget_room)."""
+        if not cards:
+            return
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                for mid, raw in cards.items():
+                    self.db.execute("INSERT OR REPLACE INTO cards (token, id, data) VALUES (?, ?, ?)",
+                                    (token, int(mid), json.dumps(raw if isinstance(raw, dict) else {})))
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+
+    # ---- the previews of links (the cloud's references), whatever the conversation ------------------------------
+    def preview(self, url):
+        """The preview kept here for this link ({} it has none), None when not asked yet (or « none » too old)."""
+        with self.lock:
+            row = self.db.execute("SELECT data, at FROM previews WHERE url = ?", (url,)).fetchone()
+        if not row:
+            return None
+        data = json.loads(row[0])
+        if not data and time.time() - int(row[1]) > NO_PREVIEW_DAYS * 86400:
+            return None
+        return data
+
+    def put_previews(self, previews):
+        """{url: its preview, {} for none}."""
+        if not previews:
+            return
+        now = int(time.time())
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                for url, data in previews.items():
+                    self.db.execute("INSERT OR REPLACE INTO previews (url, data, at) VALUES (?, ?, ?)",
+                                    (url, json.dumps(data if isinstance(data, dict) else {}), now))
+                self.db.execute("DELETE FROM previews WHERE url NOT IN (SELECT url FROM previews ORDER BY at DESC LIMIT ?)",
+                                (PREVIEWS,))
                 self.db.execute("COMMIT")
             except Exception:
                 self.db.execute("ROLLBACK")
