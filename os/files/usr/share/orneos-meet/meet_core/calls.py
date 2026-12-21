@@ -37,6 +37,7 @@ class Calls(QObject):
         self._name = ""
         self._started = 0
         self._devices = []
+        self._in_use = {}
         self._health = {"send": True, "receive": [], "silent": False}   # the sound of the call flows (engine › checkHealth)
         self._access = ""               # micaccess.check(): "ok", "windows-off", "windows-desktop", "mac-denied", "mac-ask"
         self._mic_silent = ""           # the microphone gives digital silence: its name (engine › watchLevel)
@@ -88,6 +89,11 @@ class Calls(QObject):
     @Property("QVariantList", notify=stateChanged)
     def devices(self):
         return self._devices
+
+    @Property("QVariantMap", notify=stateChanged)
+    def inUse(self):
+        """The devices really in use (mic, camera, speaker), the system's own resolved: what the menus tick."""
+        return self._in_use
 
     @Property(str, notify=accessChanged)
     def access(self):
@@ -344,6 +350,7 @@ class Calls(QObject):
                 self.library.watchRecordings(self._token)
         if data.get("type") == "devices":
             self._devices = data.get("devices") or []
+            self._in_use = data.get("inUse") or {}
             # the device in use, by its id and its name (the page found it again by its name: its id of this launch)
             for kind in ("mic", "camera", "speaker"):
                 if data.get(kind):

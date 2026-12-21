@@ -276,7 +276,7 @@ Rectangle {
                     OComboBox {
                         Layout.fillWidth: true
                         model: kind.list.map(d => ({ text: d.label || app.t.device_unnamed, value: d.id }))
-                        currentIndex: Math.max(0, kind.list.findIndex(d => d.id === (app.prefs[kind.modelData[2]] || "")))
+                        currentIndex: Math.max(0, kind.list.findIndex(d => d.id === (calls.inUse[kind.modelData[2]] || app.prefs[kind.modelData[2]] || "")))
                         onActivated: index => calls.send(kind.modelData[2], kind.list[index].id)
                     }
                 }
@@ -816,7 +816,7 @@ Rectangle {
                         required property var modelData
                         width: kind.width
                         text: modelData.label || app.t.device_unnamed
-                        iconName: (app.prefs[kind.modelData[2]] || "") === modelData.id ? "check" : ""
+                        iconName: (calls.inUse[kind.modelData[2]] || app.prefs[kind.modelData[2]] || "") === modelData.id ? "check" : ""
                         onTriggered: calls.send(kind.modelData[2], modelData.id)
                     }
                 }

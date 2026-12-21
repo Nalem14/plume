@@ -128,6 +128,7 @@ class Call {
         this.retries.clear()
         this.peers.forEach((peer) => this.closePeer(peer))
         this.peers.clear()
+        this.view.clear()
         this.stopPublisher('publisher')
         this.stopPublisher('screenPublisher')
         if (this.screen) this.screen.getTracks().forEach((t) => t.stop())
@@ -314,11 +315,25 @@ class Call {
             const list = await navigator.mediaDevices.enumerateDevices()
             const label = (id) => ((list.find((d) => d.deviceId === id) || {}).label || '')
             const mic = this.trackDevice('audio'), camera = this.trackDevice('video')
+            // the device really in use, for the menus to tick it (20/12: none was ticked): the system's own is "default"
+            // (or "communications", or nothing for the loudspeaker), which the menus leave out: the device it stands for,
+            // by its group; else the one of the same name; else the first
+            const real = (kind, id, name) => {
+                const same = list.filter((d) => d.kind === kind && d.deviceId !== 'default' && d.deviceId !== 'communications')
+                if (id && same.some((d) => d.deviceId === id)) return id
+                const sys = list.find((d) => d.kind === kind && d.deviceId === (id || 'default')) || list.find((d) => d.kind === kind && d.deviceId === 'default')
+                const twin = (sys && sys.groupId && same.find((d) => d.groupId === sys.groupId)) ||
+                    (name && same.find((d) => d.label && (d.label === name || name.endsWith(d.label))))
+                return twin ? twin.deviceId : (same[0] ? same[0].deviceId : '')
+            }
+            const track = (kind) => { const t = this.local && (kind === 'audio' ? this.local.getAudioTracks() : this.local.getVideoTracks())[0]; return t ? t.label : '' }
             this.emit({
                 type: 'devices',
                 devices: list.map((d) => ({ id: d.deviceId, kind: d.kind, label: d.label })),
                 mic, camera, micLabel: label(mic), cameraLabel: label(camera),
                 speaker: this.outputId || '', speakerLabel: this.outputId ? label(this.outputId) : '',
+                inUse: { mic: real('audioinput', mic, track('audio')), camera: real('videoinput', camera, track('video')),
+                         speaker: real('audiooutput', this.outputId || '', '') },
             })
         } catch (e) {}
     }
@@ -378,6 +393,8 @@ class Call {
         ;(this.view.root.parentElement || document).querySelectorAll('video, audio').forEach((el) => {
             if (el.setSinkId) el.setSinkId(id).catch(() => {})
         })
+        this.view.sounds.forEach((el) => { if (el.setSinkId) el.setSinkId(id).catch(() => {}) })
+        this.devices()
     }
 
     // speaking: the level of our microphone, told to the others like Talk does (data channel "status")
@@ -1057,8 +1074,8 @@ class Call {
             mic: track ? { on: this.audioOn, live: track.readyState === 'live', muted: track.muted, silent: !!this.micSilent,
                            label: (track.label || '').slice(0, 60) } : null,
             speaker: (this.outputId || 'default').slice(0, 12),
-            // the tiles of the others: playing, not muted, where to (the sound arrives but is not heard)
-            play: [...document.querySelectorAll('.tile video')].filter((v) => !v.muted || v.srcObject).slice(0, 6).map((v) => ({
+            // the sound of the others: playing, not muted, where to (the sound arrives but is not heard)
+            play: [...this.view.sounds.values()].slice(0, 6).map((v) => ({
                 paused: v.paused, muted: v.muted, volume: v.volume, audio: !!(v.srcObject && v.srcObject.getAudioTracks().length),
                 sink: (v.sinkId || 'default').slice(0, 12) })),
             camera: this.liveVideo(), ice: this.ice.map((s) => [].concat(s.urls).join(' ')).join(', ').slice(0, 300),

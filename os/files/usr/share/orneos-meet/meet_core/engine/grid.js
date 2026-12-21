@@ -9,6 +9,7 @@ class Grid {
         this.root = root
         this.call = call
         this.tiles = new Map()        // key -> element
+        this.sounds = new Map()       // key -> <audio>: the sound of the others, apart from their tiles (see sound())
         this.layout = 'grid'
         this.pinned = ''
         this.lastSpeaker = ''
@@ -79,6 +80,63 @@ class Grid {
             }
         })
         this.arrange(items)
+        this.sound(items)
+    }
+
+    // The sound of the others plays in its own <audio>, out of the stage. 20/12: the sound was played by the <video> of
+    // the tile, and a <video> waits for a first picture before it plays; a camera off never sends one, so the element
+    // stayed paused and nobody heard anyone (the sound arrived, the speaking ring moved). An <audio> plays at once, and
+    // the stage laid out again (innerHTML = '') never takes it out of the page.
+    sound(items) {
+        const want = new Set()
+        items.forEach((item) => {
+            if (item.self || !item.stream) return
+            const tracks = item.stream.getAudioTracks().filter((t) => t.readyState !== 'ended')
+            if (!tracks.length) return
+            want.add(item.key)
+            let el = this.sounds.get(item.key)
+            if (!el) {
+                el = document.createElement('audio')
+                el.className = 'meet-sound'
+                el.autoplay = true
+                el.hidden = true
+                if (this.call.outputId && el.setSinkId) el.setSinkId(this.call.outputId).catch(() => {})
+                document.body.appendChild(el)
+                this.sounds.set(item.key, el)
+            }
+            const had = el.srcObject ? el.srcObject.getAudioTracks() : []
+            if (had.length !== tracks.length || had.some((t, i) => t !== tracks[i])) el.srcObject = new MediaStream(tracks)
+            if (el.paused) this.play(el)
+        })
+        this.sounds.forEach((el, key) => {
+            if (want.has(key)) return
+            el.srcObject = null
+            el.remove()
+            this.sounds.delete(key)
+        })
+    }
+
+    // play() refused (a page without a click yet: the browser's autoplay rule): again at the first click or key
+    play(el) {
+        const p = el.play()
+        if (!p || !p.catch) return
+        p.catch(() => {
+            if (this.unblock) return
+            this.unblock = () => {
+                document.removeEventListener('pointerdown', this.unblock, true)
+                document.removeEventListener('keydown', this.unblock, true)
+                this.unblock = null
+                this.sounds.forEach((a) => { if (a.paused) a.play().catch(() => {}) })
+            }
+            document.addEventListener('pointerdown', this.unblock, true)
+            document.addEventListener('keydown', this.unblock, true)
+        })
+    }
+
+    // the call is over: the sounds go with it
+    clear() {
+        this.sounds.forEach((el) => { el.srcObject = null; el.remove() })
+        this.sounds.clear()
     }
 
     make(item) {
@@ -87,7 +145,7 @@ class Grid {
         tile.innerHTML = '<video autoplay playsinline></video><div class="avatar"></div>' +
             '<div class="label"><span class="mic"></span><span class="name"></span></div>'
         const video = tile.querySelector('video')
-        video.muted = !!item.self          // never hear ourselves
+        video.muted = true                 // the picture only: the sound of the others is in sound(), ours never heard
         if (this.call.outputId && video.setSinkId) video.setSinkId(this.call.outputId).catch(() => {})
         tile.addEventListener('dblclick', () => this.pin(item.key))
         // right click: the menu of this person around the call (pin, mute for a moderator, write), in QML
