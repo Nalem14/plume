@@ -150,6 +150,7 @@ Item {
                             border.width: 1.5; border.color: "white"
                             Text {
                                 id: countText
+                                textFormat: Text.PlainText
                                 anchors.centerIn: parent
                                 text: spot.modelData.count > 999 ? Math.round(spot.modelData.count / 1000) + " k" : spot.modelData.count
                                 font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -175,6 +176,7 @@ Item {
             border.width: 1; border.color: pane.c.overlayLine
             Text {
                 id: emptyText
+                textFormat: Text.PlainText
                 anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 14
                 verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignHCenter
                 text: app.t.map_empty

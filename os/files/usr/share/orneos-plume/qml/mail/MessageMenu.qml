@@ -15,6 +15,7 @@ OMenu {
     property string box: "orneos"
     property string role
     property bool full: true
+    property var hidden: ({})                 // the reader: its buttons that did not fit (Reader.barHidden), here instead
     property int attachments: 0               // the reader: « Tout enregistrer » when there are some
     signal extraRequested(string kind)        // reply, all, forward, forwardAttached; the reader's own: print, source, eml, attachments
     signal snoozeRequested(var leads)         // « Me le rappeler… »: its own small menu of moments
@@ -38,6 +39,7 @@ OMenu {
     }
 
     component Heading: Text {
+        textFormat: Text.PlainText
         leftPadding: 10; topPadding: 10; bottomPadding: 4
         font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.6
         color: root.c.muted
@@ -49,7 +51,9 @@ OMenu {
     OMenuItem { visible: root.canReply; text: plume.t.reply_all; iconName: "replyAll"; onTriggered: root.extraRequested("all") }
     OMenuItem { visible: root.canReply; text: plume.t.forward; iconName: "forward"; onTriggered: root.extraRequested("forward") }
     OMenuItem { visible: root.canReply; text: plume.t.forward_attached; iconName: "forward"; onTriggered: root.extraRequested("forwardAttached") }
-    Line_ { visible: root.canReply }
+    OMenuItem { visible: !!root.hidden.all; text: plume.t.reply_all; iconName: "replyAll"; hint: "Maj+R"; onTriggered: root.extraRequested("all") }
+    OMenuItem { visible: !!root.hidden.forward; text: plume.t.forward; iconName: "forward"; hint: "F"; onTriggered: root.extraRequested("forward") }
+    Line_ { visible: root.canReply || !!root.hidden.forward }
     OMenuItem {
         text: root.seen ? plume.t.mark_unread : plume.t.mark_read; iconName: "mail"
         onTriggered: {
@@ -95,7 +99,7 @@ OMenu {
         onTriggered: root.snoozeRequested(root.many ? root.ids : [root.messageId])
     }
     OMenuItem {
-        visible: root.full
+        visible: root.full || !!root.hidden.spam
         text: root.role === "junk" ? plume.t.not_spam : plume.t.spam_report; iconName: "spam"
         onTriggered: root.actionRequested(root.role === "junk" ? "inbox" : "junk")
     }
@@ -121,7 +125,8 @@ OMenu {
     // the reader's « ⋯ »: the message itself
     Line_ { visible: !root.full }
     OMenuItem { visible: !root.full && root.role !== "drafts"; text: plume.t.forward_attached; iconName: "forward"; onTriggered: root.extraRequested("forwardAttached") }
-    OMenuItem { visible: !root.full; text: plume.t.print_message; iconName: "export"; onTriggered: root.extraRequested("print") }
+    OMenuItem { visible: !root.full; text: plume.t.find_in_message; iconName: "search"; hint: "Ctrl+Maj+F"; onTriggered: root.extraRequested("find") }
+    OMenuItem { visible: !root.full; text: plume.t.print_message; hint: "Ctrl+P"; iconName: "export"; onTriggered: root.extraRequested("print") }
     OMenuItem { visible: !root.full && root.attachments > 1; text: plume.t.attachments_save_all; iconName: "download"; onTriggered: root.extraRequested("attachments") }
     OMenuItem { visible: !root.full; text: plume.t.message_save; iconName: "import"; onTriggered: root.extraRequested("eml") }
     OMenuItem { visible: !root.full; text: plume.t.message_source; iconName: "code"; onTriggered: root.extraRequested("source") }

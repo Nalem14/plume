@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
 import uuid
 
 from PySide6.QtCore import QObject, QSocketNotifier, Property, Signal, Slot
@@ -66,6 +65,10 @@ class _Posix:
         self.on_data, self.on_exit = on_data, on_exit
         self.notifier = QSocketNotifier(self.master, QSocketNotifier.Type.Read)
         self.notifier.activated.connect(self._read)
+        self._waiting = b""                  # typed or pasted, not taken by the program yet
+        self._writer = QSocketNotifier(self.master, QSocketNotifier.Type.Write)
+        self._writer.setEnabled(False)
+        self._writer.activated.connect(self._flush)
 
     def _resize(self, cols, rows):
         import fcntl  # noqa: PLC0415
@@ -89,30 +92,40 @@ class _Posix:
                 self.on_data(text)
             return
         self.notifier.setEnabled(False)          # the shell is gone (EIO, or end of file)
+        self._writer.setEnabled(False)
+        self._waiting = b""
         try:
             os.close(self.master)
         except OSError:
             pass
-        code = self.proc.poll()
+        try:
+            code = self.proc.wait(0.2)           # its end is known a moment after its terminal closes
+        except subprocess.TimeoutExpired:
+            code = None
         self.on_exit(0 if code is None else code)
 
     def write(self, text):
-        data = text.encode("utf-8")
-        while data:
-            try:
-                done = os.write(self.master, data)
-            except BlockingIOError:
-                time.sleep(0.005)
-                continue
-            except OSError:
-                return
-            data = data[done:]
+        self._waiting += text.encode("utf-8", "replace")
+        self._flush()
+
+    def _flush(self, *_):
+        """As much as the program takes now, the rest when it is ready: a long paste into a program that does not
+        read must never hold the window."""
+        try:
+            while self._waiting:
+                self._waiting = self._waiting[os.write(self.master, self._waiting[:MAX_CHUNK]):]
+        except BlockingIOError:
+            pass
+        except OSError:
+            self._waiting = b""
+        self._writer.setEnabled(bool(self._waiting))
 
     def resize(self, cols, rows):
         self._resize(cols, rows)
 
     def kill(self):
         self.notifier.setEnabled(False)
+        self._writer.setEnabled(False)
         try:
             self.proc.terminate()
         except OSError:

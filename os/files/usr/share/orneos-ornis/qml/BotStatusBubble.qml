@@ -80,6 +80,7 @@ Item {
             }
             Text {
                 id: label
+                textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.left: dots.right
                 anchors.leftMargin: 8

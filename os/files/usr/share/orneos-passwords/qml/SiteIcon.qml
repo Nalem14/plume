@@ -29,6 +29,7 @@ Rectangle {
         visible: icon.hasImage
     }
     Text {
+        textFormat: Text.PlainText
         anchors.centerIn: parent
         visible: !icon.hasImage && icon.glyph === ""
         text: icon.initial

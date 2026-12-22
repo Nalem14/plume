@@ -9,11 +9,16 @@ import QtWebEngine
 import "../components"
 
 ODialog {
+    guard: true
     id: dialog
+    property alias editor: sig
+    property alias addresses: who
     property string email
     property string original
     property bool replacing
     property string pasted              // a designed signature just pasted, kept as it is
+    property var written: ({})          // address → what was written for it before going to another one (saved together)
+    property string loaded              // the editor's text as it was filled: what differs was written here
     readonly property bool orneos: ((mail.account.identities || []).find(i => i.email === email) || {}).box === "orneos"
     readonly property string designedHtml: pasted !== "" ? pasted
                                            : !replacing && /<table|<img|style\s*=/i.test(original) ? original : ""
@@ -25,6 +30,7 @@ ODialog {
     function openFor(address) {
         const list = mail.account.identities || []
         email = address || (list.length ? list[0].email : "")
+        written = ({})
         who.select(email)
         load()
         open()
@@ -35,8 +41,21 @@ ODialog {
         original = identity.signature || ""
         replacing = false
         pasted = ""
-        sig.load(original)
+        const kept = written[email]
+        if (kept && kept.pasted) pasted = kept.pasted
+        if (kept) replacing = true
+        sig.load(kept ? kept.html : original)
+        loaded = kept ? "" : sig.exported().html
     }
+    // another address: what was written for this one waits, instead of going with it
+    function keep() {
+        const all = Object.assign({}, written)
+        const html = sig.exported().html
+        if (pasted !== "") all[email] = { pasted: pasted, html: "" }
+        else if (!designed && html !== loaded) all[email] = { pasted: "", html: html }
+        written = all
+    }
+    function state() { return Object.keys(written).length ? JSON.stringify(written) + pasted + typed() : pasted + typed() }
     function preview() {
         return '<!doctype html><meta charset="utf-8"><style>html{color-scheme:light}body{margin:0;padding:12px 14px;'
                + 'background:#FFFFFF;font:15px/1.5 Arial,sans-serif;color:#0F2440;overflow:hidden}img{max-width:100%;height:auto}</style>'
@@ -59,9 +78,10 @@ ODialog {
         visible: (mail.account.identities || []).length > 1
         Layout.fillWidth: true
         model: (mail.account.identities || []).map(i => ({ text: i.email, value: i.email }))
-        onActivated: { dialog.email = currentValue; dialog.load() }
+        onActivated: { const to = currentValue; dialog.keep(); dialog.email = to; dialog.load() }
     }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: dialog.designed ? (dialog.pasted !== "" ? plume.t.signature_pasted : plume.t.signature_designed)
               : dialog.orneos ? plume.t.signature_hint : plume.t.signature_hint_box
@@ -139,12 +159,22 @@ ODialog {
         OButton { text: plume.t.cancel; onClicked: dialog.close() },
         OButton {
             kind: "primary"; text: plume.t.save
-            enabled: !dialog.designed || dialog.pasted !== ""
+            enabled: !dialog.designed || dialog.pasted !== "" || Object.keys(dialog.written).length > 0
             opacity: enabled ? 1 : 0.5
             onClicked: {
-                const html = dialog.pasted !== "" ? dialog.pasted : sig.exported().html
-                mail.saveSignature(dialog.email, html)
-                dialog.saved(dialog.email, html)
+                const shown = dialog.email
+                if (Object.keys(dialog.written).length === 0) {
+                    const html = dialog.pasted !== "" ? dialog.pasted : sig.exported().html
+                    mail.saveSignature(shown, html)
+                    dialog.saved(shown, html)
+                } else {
+                    dialog.keep()
+                    for (const who of Object.keys(dialog.written)) {
+                        const html = dialog.written[who].pasted || dialog.written[who].html
+                        mail.saveSignature(who, html)
+                        dialog.saved(who, html)
+                    }
+                }
                 dialog.close()
             }
         }

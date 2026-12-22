@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "components"
+import "components/safe.js" as Safe
 
 ODialog {
     id: dialog
@@ -44,6 +45,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.ask_lead
         wrapMode: Text.WordWrap
@@ -60,6 +62,7 @@ ODialog {
     }
     OrnisThinking { visible: dialog.working }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         visible: dialog.error !== ""
         text: dialog.error
@@ -72,7 +75,7 @@ ODialog {
         Text {
             Layout.fillWidth: true
             visible: dialog.answer !== ""
-            text: dialog.answer
+            text: Safe.noPictures(dialog.answer)
             textFormat: Text.MarkdownText
             wrapMode: Text.WordWrap
             lineHeight: 1.3
@@ -91,6 +94,7 @@ ODialog {
         visible: dialog.sources.length > 0
         spacing: 6
         Text {
+            textFormat: Text.PlainText
             text: app.t.ask_read
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
             font.capitalization: Font.AllUppercase; font.letterSpacing: 0.6
@@ -114,6 +118,7 @@ ODialog {
     }
     footer: [
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: ornis.quota.percent !== undefined ? app.t.ornis_quota_used.replace("%1", ornis.quota.percent) : ""
             font.family: "Schibsted Grotesk"; font.pixelSize: 12

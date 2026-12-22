@@ -14,6 +14,7 @@ Rectangle {
     color: Qt.rgba(tint.r, tint.g, tint.b, theme.dark ? 0.22 : 0.12)
     Text {
         id: label
+        textFormat: Text.PlainText
         anchors.centerIn: parent
         text: badge.text
         font.family: "Schibsted Grotesk"; font.pixelSize: badge.size; font.weight: Font.DemiBold

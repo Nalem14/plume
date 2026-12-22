@@ -10,6 +10,8 @@ import "../components/dates.js" as D
 import "repeat.js" as R
 
 ODialog {
+    guard: true
+    function state() { return JSON.stringify(fields()) }
     id: editor
     property var info: ({})
     property var guests: []
@@ -31,6 +33,7 @@ ODialog {
     }
     property string meet: ""
     property bool creatingMeet: false
+    property bool savingAfterMeet: false
     property int ornisRequest: -1
     property string ornisError
     // the guests' busy times that day (only times, never what), asked to the cloud after each change
@@ -46,6 +49,29 @@ ODialog {
     readonly property bool endInvalid: allDaySwitch.checked ? D.iso(endDate.value) < D.iso(startDate.value)
                                        : D.withTime(endDate.value, endTime.value) < D.withTime(startDate.value, startTime.value)
     signal saveRequested(var fields, bool askScope)
+
+    // the length stays when the start moves (an hour and a half at 9:00 is an hour and a half at 14:00)
+    property real span: 60                     // minutes; whole days times 1440 for an all-day event
+    property bool sliding: false
+    function measure() {
+        if (sliding) return
+        const m = allDaySwitch.checked ? Math.round((D.startOfDay(endDate.value) - D.startOfDay(startDate.value)) / 86400000) * 1440
+                                       : (D.withTime(endDate.value, endTime.value) - D.withTime(startDate.value, startTime.value)) / 60000
+        if (m >= 0) span = m
+    }
+    function slide() {
+        if (sliding) return
+        sliding = true
+        if (allDaySwitch.checked) {
+            endDate.value = D.addDays(startDate.value, Math.round(span / 1440))
+        } else {
+            const e = new Date(D.withTime(startDate.value, startTime.value).getTime() + span * 60000)
+            endDate.value = e
+            endTime.value = D.hm(e)
+        }
+        sliding = false
+        freeBusyTimer.restart()
+    }
 
     // ---- "Trouver un créneau": the first time from the chosen start when every guest of the cloud and I are free
     property string slotKey
@@ -158,6 +184,8 @@ ODialog {
         ruleKept = false
         preset = "none"
         calendarBox.select(newCalendar())
+        guestField.text = ""
+        creatingMeet = false; savingAfterMeet = false
         location.text = ""
         guests = []
         optional = []
@@ -257,6 +285,8 @@ ODialog {
         ruleKept = !!details.repeat && details.repeat.editable === false
         preset = R.presetOf(rule, s)
         calendarBox.select(details.calendarId)
+        guestField.text = ""
+        creatingMeet = false; savingAfterMeet = false
         location.text = details.location
         guests = details.attendees.map(a => a.email)
         optional = details.attendees.filter(a => a.optional).map(a => a.email)
@@ -335,8 +365,19 @@ ODialog {
     }
 
     function save() {
+        if (!allDaySwitch.checked) { startTime.commit(); endTime.commit() }     // the hour being typed counts
         if (endInvalid) {
             endDate.forceActiveFocus()
+            return
+        }
+        // a guest typed and not yet added (no Enter): invited too, never dropped in silence
+        if (guestField.text.trim() && !guestField.add(guestField.text)) {
+            guestField.forceActiveFocus()
+            return
+        }
+        // the Meet link is on its way: saved as soon as it is there, not without it
+        if (creatingMeet) {
+            savingAfterMeet = true
             return
         }
         const f = fields()
@@ -375,9 +416,16 @@ ODialog {
     Connections {
         target: agenda
         function onMeetCreated(url) {
+            if (!editor.creatingMeet)          // asked by the quick creation, or for an event closed since
+                return
             editor.creatingMeet = false
             if (url)
                 editor.meet = url
+            else
+                plume.toast(plume.t.meet_failed)
+            const go = editor.savingAfterMeet && !!url
+            editor.savingAfterMeet = false
+            if (go && editor.opened) editor.save()
         }
     }
 
@@ -413,6 +461,7 @@ ODialog {
                 Layout.topMargin: 6; Layout.bottomMargin: 6
                 spacing: 4
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: "« " + describeField.text.trim() + " »"
                     elide: Text.ElideRight
@@ -456,7 +505,14 @@ ODialog {
         onAccepted: editor.save()
     }
 
+    Shortcut {
+        sequences: ["Ctrl+Return", "Ctrl+Enter"]
+        enabled: editor.opened && !editor.asking
+        onActivated: editor.save()
+    }
+
     component WhenLabel: Text {
+        textFormat: Text.PlainText
         Layout.preferredWidth: 64
         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
         font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
@@ -477,23 +533,19 @@ ODialog {
         Layout.fillWidth: true
         spacing: 8
         WhenLabel { text: plume.t.starts }
-        DateField { id: startDate; Layout.fillWidth: true; onValueChanged: { if (endDate.value < value) endDate.value = value; freeBusyTimer.restart() } }
+        DateField { id: startDate; Layout.fillWidth: true; onValueChanged: editor.slide() }
         TimeField {
             id: startTime
             visible: !allDaySwitch.checked
-            onValueChanged: {
-                // keep the end after the start when the start moves
-                const s = D.withTime(startDate.value, value), e = D.withTime(endDate.value, endTime.value)
-                if (e <= s) endTime.value = D.hm(new Date(s.getTime() + 3600000))
-            }
+            onValueChanged: editor.slide()
         }
     }
     RowLayout {
         Layout.fillWidth: true
         spacing: 8
         WhenLabel { text: plume.t.ends }
-        DateField { id: endDate; Layout.fillWidth: true }
-        TimeField { id: endTime; visible: !allDaySwitch.checked }
+        DateField { id: endDate; Layout.fillWidth: true; onValueChanged: { editor.measure(); freeBusyTimer.restart() } }
+        TimeField { id: endTime; visible: !allDaySwitch.checked; onValueChanged: { editor.measure(); freeBusyTimer.restart() } }
     }
     RowLayout {
         Layout.fillWidth: true
@@ -502,6 +554,7 @@ ODialog {
             id: allDaySwitch
             text: plume.t.all_day
             // the reminders follow: "10 minutes before" becomes "the day before at 9:00", and back
+            onCheckedChanged: editor.measure()
             onToggled: editor.alarms = editor.alarms.map(m => String(R.convert(m, checked)))
                                                   .filter((m, i, all) => all.indexOf(m) === i)
         }
@@ -517,6 +570,7 @@ ODialog {
     }
     Text {
         id: endWarning
+        textFormat: Text.PlainText
         visible: editor.endInvalid
         Layout.fillWidth: true
         text: plume.t.end_before_start
@@ -576,6 +630,7 @@ ODialog {
                         border.width: dayToggle.on ? 0 : 1; border.color: theme.c.line
                     }
                     contentItem: Text {
+                        textFormat: Text.PlainText
                         text: Qt.locale(plume.locale).dayName(R.jsDay(dayToggle.modelData), Locale.NarrowFormat).toUpperCase()
                         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -616,9 +671,17 @@ ODialog {
             }
         }
         DateField {
+            id: untilField
             visible: !!editor.rule.until && !(editor.rule.count > 0)
             Layout.fillWidth: true
-            value: editor.rule.until ? new Date(editor.rule.until + "T00:00") : new Date()
+            // set by hand, not bound: a date picked in it would cut the binding, and the next event show it
+            Connections {
+                target: editor
+                function onRuleChanged() {
+                    if (editor.rule.until && D.iso(untilField.value) !== editor.rule.until)
+                        untilField.value = new Date(editor.rule.until + "T00:00")
+                }
+            }
             onValueChanged: if (visible && D.iso(value) !== editor.rule.until) editor.setRule({ until: D.iso(value) })
         }
         Stepper {
@@ -628,6 +691,7 @@ ODialog {
             onEdited: v => editor.setRule({ count: v })
         }
         Text {
+            textFormat: Text.PlainText
             visible: editor.rule.count > 0
             text: plume.t.rep_times_unit
             font.family: "Schibsted Grotesk"; font.pixelSize: 14
@@ -636,6 +700,7 @@ ODialog {
         Item { Layout.fillWidth: true }
     }
     Text {
+        textFormat: Text.PlainText
         visible: editor.preset !== "none"
         Layout.fillWidth: true
         text: R.describe(editor.preset === "keep" ? { freq: "x", editable: false } : editor.rule, editor.startValue, Qt.locale(plume.locale), plume.t)
@@ -674,6 +739,7 @@ ODialog {
             onClicked: { editor.creatingMeet = true; agenda.createMeet(title.text) }
         }
         Text {
+            textFormat: Text.PlainText
             visible: !!editor.meet
             Layout.fillWidth: true
             text: editor.meet
@@ -681,7 +747,7 @@ ODialog {
             font.family: "JetBrains Mono"; font.pixelSize: 12
             color: theme.c.accent
         }
-        OButton { visible: !!editor.meet; kind: "quiet"; iconName: "close"; iconSize: 16; height_: 28; implicitWidth: 28; Accessible.name: plume.t.delete; onClicked: editor.meet = "" }
+        OButton { visible: !!editor.meet; kind: "quiet"; iconName: "close"; iconSize: 16; height_: 28; implicitWidth: 28; tip: plume.t.delete; onClicked: editor.meet = "" }
         Item { Layout.fillWidth: !editor.meet }
     }
     RowLayout {
@@ -745,15 +811,28 @@ ODialog {
                 Layout.fillWidth: true
                 placeholderText: plume.t.guests_ph
                 property var hits: text.length > 0 ? people.suggest(text) : []
-                function add(email) {
-                    email = email.trim().toLowerCase()
-                    if (email.indexOf("@") > 0 && editor.guests.indexOf(email) === -1)
-                        editor.guests = editor.guests.concat([email])
-                    text = ""
+                property string wrong              // typed, but no address: kept, and said
+                property int picked: 0             // the suggestion Enter takes (↑ ↓)
+                onTextChanged: { wrong = ""; picked = 0 }
+                // one address or a pasted list (« Inès <ines@…>; marc@… »); false when something in it is none
+                function add(typed) {
+                    const pattern = /[^\s<>,;:"'()]+@[^\s<>,;:"'()]+\.[^\s<>,;:"'().]{2,}/g
+                    const found = (String(typed).toLowerCase().match(pattern) || [])
+                    const list = editor.guests.slice()
+                    for (const email of found) if (list.indexOf(email) < 0) list.push(email)
+                    if (list.length !== editor.guests.length) editor.guests = list
+                    // what is left once the addresses and the names before them are gone
+                    const rest = String(typed).split(/[,;\n]+/).map(x => x.trim()).filter(x => x && !(x.toLowerCase().match(pattern) || []).length).join(", ")
+                    text = rest
+                    wrong = rest
+                    return !rest
                 }
-                onAccepted: add(hits.length ? hits[0].email : text)
+                function complete(text) { return /^[^\s<>,;]+@[^\s<>,;]+\.[^\s<>,;]{2,}$/.test(text.trim()) }
+                onAccepted: if (text.trim()) add(hits.length && (!complete(text) || picked > 0) ? hits[Math.min(picked, hits.length - 1)].email : text)
+                Keys.onDownPressed: if (hits.length) picked = (picked + 1) % hits.length
+                Keys.onUpPressed: if (hits.length) picked = (picked + hits.length - 1) % hits.length
                 Keys.onPressed: event => {
-                    if (event.key === Qt.Key_Comma || event.key === Qt.Key_Semicolon) { add(text); event.accepted = true }
+                    if (event.key === Qt.Key_Comma || event.key === Qt.Key_Semicolon) { if (text.trim()) add(text); event.accepted = true }
                 }
                 Popup {
                     y: guestField.height + 4
@@ -767,21 +846,22 @@ ODialog {
                             AbstractButton {
                                 id: hit
                                 required property var modelData
+                                required property int index
                                 width: guestField.width - 8; height: 40
                                 hoverEnabled: true
                                 onClicked: guestField.add(modelData.email)
-                                background: Rectangle { radius: 6; color: hit.hovered ? theme.c.hover : "transparent" }
+                                background: Rectangle { radius: 6; color: hit.hovered || hit.index === guestField.picked ? theme.c.hover : "transparent" }
                                 contentItem: Row {
                                     spacing: 10; leftPadding: 8
                                     Rectangle {
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 26; height: 26; radius: 13; color: theme.c.tint
-                                        Text { anchors.centerIn: parent; text: hit.modelData.initials; font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold; color: theme.c.tintText }
+                                        Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: hit.modelData.initials; font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold; color: theme.c.tintText }
                                     }
                                     Column {
                                         anchors.verticalCenter: parent.verticalCenter
-                                        Text { text: hit.modelData.name; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: theme.c.text }
-                                        Text { text: hit.modelData.email; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted }
+                                        Text { textFormat: Text.PlainText; text: hit.modelData.name; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: theme.c.text }
+                                        Text { textFormat: Text.PlainText; text: hit.modelData.email; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted }
                                     }
                                 }
                             }
@@ -790,6 +870,16 @@ ODialog {
                 }
             }
         }
+    }
+    Text {
+        visible: guestField.wrong !== ""
+        Layout.fillWidth: true
+        Layout.leftMargin: 28
+        text: plume.t.guest_wrong.replace("%1", guestField.wrong)
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium
+        color: theme.c.danger
     }
     // availability: one bar per guest of the cloud, the event's slot outlined
     ColumnLayout {
@@ -800,12 +890,14 @@ ODialog {
         RowLayout {
             Layout.fillWidth: true
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: plume.t.availability
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.6
                 color: theme.c.muted
             }
             Text {
+                textFormat: Text.PlainText
                 text: Math.floor(editor.viewFrom / 60) + " h – " + Math.ceil(editor.viewTo / 60) + " h"
                 font.family: "JetBrains Mono"; font.pixelSize: 11
                 color: theme.c.faint
@@ -859,6 +951,7 @@ ODialog {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: !fbRow.modelData.known
                     Layout.fillWidth: true
                     text: plume.t.availability_unknown
@@ -912,6 +1005,7 @@ ODialog {
                         anchors.centerIn: parent
                         spacing: 4
                         Text {
+                            textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
                             leftPadding: 4
                             text: R.alarmLabel(alarmPill.modelData, allDaySwitch.checked, plume.t)
@@ -948,6 +1042,7 @@ ODialog {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 visible: editor.otherAlarms > 0
                 height: 34
                 verticalAlignment: Text.AlignVCenter
@@ -981,6 +1076,7 @@ ODialog {
                         spacing: 8
                         Icon { Layout.leftMargin: 10; name: linkChip.modelData.icon; size: 16; color: theme.c.accent }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: linkChip.modelData.title
                             elide: Text.ElideRight
@@ -1002,6 +1098,6 @@ ODialog {
     footer: [
         Item { Layout.fillWidth: true },
         OButton { text: plume.t.cancel; onClicked: editor.close() },
-        OButton { kind: "primary"; text: plume.t.save; enabled: !editor.endInvalid; onClicked: editor.save() }
+        OButton { kind: "primary"; text: plume.t.save; tip: "(Ctrl+Enter)"; enabled: !editor.endInvalid && !editor.savingAfterMeet; onClicked: editor.save() }
     ]
 }

@@ -14,7 +14,10 @@ import json
 import re
 import sqlite3
 import sys
+import time
+import unicodedata
 import urllib.parse
+from datetime import datetime
 
 import system
 
@@ -241,12 +244,26 @@ def describe(url):
     return out
 
 
+def fold(text):
+    """Lower case, without accents: « équipe » is found with « equipe », « Échéance » with « eche »."""
+    text = str(text or "")
+    if text.isascii():
+        return text.lower()
+    return "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c)).lower()
+
+
+def _has(column, words):
+    """The SQL condition « every word is in there », in any order, and its arguments."""
+    return " AND ".join([f"instr(fold({column}), ?) > 0"] * len(words)) or "1", tuple(words)
+
+
 def _rows(path, sql, args):
     if not path.exists():
         return []
     try:
         db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
         db.row_factory = sqlite3.Row
+        db.create_function("fold", 1, fold, deterministic=True)
         try:
             return db.execute(sql, args).fetchall()
         finally:
@@ -258,25 +275,27 @@ def _rows(path, sql, args):
 def search(query, server="", kinds=KINDS, limit=8):
     """Things to link, for « Lier à… »: notes, tasks, conversations of Meet and recent mails whose title has the words typed (the
     most recent first when nothing is typed). [{url, kind, title, sub}]."""
-    words = [w for w in str(query or "").lower().split() if w]
-    like = "%" + "%".join(words) + "%" if words else "%"
+    words = fold(query).split()
     out = []
     if "note" in kinds:
+        has, args = _has("title || ' ' || content", words)
         for r in _rows(DATA / "notes.db", "SELECT key, rid, title, category FROM notes WHERE deleted = 0 AND "
-                                          "lower(title || ' ' || content) LIKE ? ORDER BY modified DESC LIMIT ?", (like, limit)):
+                                          f"{has} ORDER BY modified DESC LIMIT ?", (*args, limit)):
             out.append({"url": note_url(server, r["rid"], r["key"]), "kind": "note", "title": r["title"], "sub": r["category"]})
     if "task" in kinds:
         found = []
-        for r in _rows(DATA / "tasks.db", "SELECT uid, href, data FROM tasks WHERE deleted = 0 AND lower(data) LIKE ? "
-                                          "ORDER BY rowid DESC LIMIT ?", (like, limit * 3)):
+        # the title is inside the JSON (its accents may be escaped): read, then looked at
+        for r in _rows(DATA / "tasks.db", "SELECT uid, href, data FROM tasks WHERE deleted = 0 ORDER BY rowid DESC", ()):
             try:
                 data = json.loads(r["data"] or "{}")
             except json.JSONDecodeError:
                 continue
             title = str(data.get("title") or "")
-            if title and (not words or all(w in title.lower() for w in words)) and not data.get("done"):
+            if title and not data.get("done") and all(w in fold(title) for w in words):
                 found.append({"url": task_url(server, r["href"], r["uid"]), "kind": "task", "title": title, "sub": ""})
-        out += found[:limit]
+                if len(found) >= limit:
+                    break
+        out += found
     if "meet" in kinds and server:
         found = []
         for r in _rows(DATA / "meet.db", "SELECT token, data FROM rooms ORDER BY activity DESC LIMIT 200", ()):
@@ -285,14 +304,14 @@ def search(query, server="", kinds=KINDS, limit=8):
             except json.JSONDecodeError:
                 continue
             title = str(data.get("displayName") or "")
-            if title and int(data.get("type") or 0) != 4 and (not words or all(w in title.lower() for w in words)):
+            if title and int(data.get("type") or 0) != 4 and all(w in fold(title) for w in words):
                 found.append({"url": meet_url(server, r["token"]), "kind": "meet", "title": title, "sub": ""})
         out += found[:limit]
     if "mail" in kinds:
         seen = set()
+        has, args = _has("subject || ' ' || from_name || ' ' || from_email", words)
         for r in _rows(CACHE / "plume.db", "SELECT message_id, subject, from_name, from_email FROM messages WHERE "
-                                           "message_id <> '' AND lower(subject || ' ' || from_name) LIKE ? "
-                                           "ORDER BY date_ts DESC LIMIT ?", (like, limit * 2)):
+                                           f"message_id <> '' AND {has} ORDER BY date_ts DESC LIMIT ?", (*args, limit * 2)):
             if r["message_id"] in seen:
                 continue
             seen.add(r["message_id"])
@@ -303,29 +322,50 @@ def search(query, server="", kinds=KINDS, limit=8):
     return out
 
 
-def search_all(query, server="", limit=4):
+def _first_email(value):
+    """The first address of a card: the column is a JSON list."""
+    try:
+        listed = json.loads(value or "[]")
+    except json.JSONDecodeError:
+        listed = str(value or "").split(",")
+    for e in listed if isinstance(listed, list) else []:
+        e = str(e.get("value") or "") if isinstance(e, dict) else str(e)
+        if "@" in e:
+            return e.strip()
+    return ""
+
+
+def search_all(query, server="", limit=4, nearest=None):
     """Unified fast search across all local app caches for Ctrl+K: mails, notes, tasks, events, contacts,
-    Meet rooms, and password entry titles (never secrets). [{kind, ref, url, title, sub}]."""
-    words = [w for w in str(query or "").lower().split() if w]
+    Meet rooms, and password entry titles (never secrets). [{kind, ref, url, title, sub}].
+    nearest(ics): the occurrence of an event to show, the next one ({start, rid, allDay})."""
+    words = fold(query).split()
     if not words:
         return []
-    like = "%" + "%".join(words) + "%"
     out = []
     # Events (upcoming first, then recent)
-    now_ts = int(__import__("time").time())
+    has, args = _has("e.title", words)
+    now = time.time()
+    found = []
     for r in _rows(CACHE / "plume.db",
-                   "SELECT id, title, start_ts FROM events WHERE lower(title) LIKE ? "
-                   "ORDER BY CASE WHEN start_ts >= ? THEN 0 ELSE 1 END, ABS(start_ts - ?) ASC LIMIT ?",
-                   (like, now_ts - 3600, now_ts, limit)):
-        from datetime import datetime
-        dt = datetime.fromtimestamp(r["start_ts"]).strftime("%d/%m %H:%M") if r["start_ts"] else ""
-        start_iso = datetime.fromtimestamp(r["start_ts"]).strftime("%Y-%m-%dT%H:%M") if r["start_ts"] else ""
-        out.append({"kind": "event", "ref": f"{r['id']}|{start_iso}", "url": "", "title": r["title"] or "", "sub": dt})
+                   "SELECT e.id, e.title, e.start_ts, e.recurring, e.ics FROM events e JOIN collections c ON c.id = e.collection_id "
+                   f"WHERE c.enabled = 1 AND {has} ORDER BY e.recurring DESC, ABS(e.start_ts - ?) LIMIT 40", (*args, int(now))):
+        start = datetime.fromtimestamp(r["start_ts"])
+        item = nearest(r["ics"]) if nearest else None
+        if item:                               # a weekly meeting: its next one, not the first of the series
+            start = datetime.fromisoformat(item["start"][:19])
+        year = "/%Y" if start.year != datetime.now().year else ""
+        found.append((start.timestamp(), {
+            "kind": "event", "ref": f"{r['id']}|{start:%Y-%m-%dT%H:%M}|{item['rid'] if item else ''}", "url": "",
+            "title": r["title"] or "", "sub": start.strftime("%d/%m" + year + ("" if item and item["allDay"] else " %H:%M"))}))
+    found.sort(key=lambda f: (f[0] < now - 3600, abs(f[0] - now)))
+    out += [item for _, item in found[:limit]]
     # Contacts
+    has, args = _has("name || ' ' || emails || ' ' || org", words)
     for r in _rows(CACHE / "plume.db",
-                   "SELECT id, name, emails, org FROM contacts WHERE lower(name || ' ' || emails || ' ' || org) LIKE ? "
-                   "ORDER BY sort_key ASC LIMIT ?", (like, limit)):
-        email = next((e.strip() for e in (r["emails"] or "").split(",") if "@" in e), "")
+                   f"SELECT id, name, emails, org FROM contacts WHERE {has} "
+                   "ORDER BY sort_key ASC LIMIT ?", (*args, limit)):
+        email = _first_email(r["emails"])
         out.append({"kind": "contact", "ref": str(r["id"]), "url": "",
                     "title": r["name"] or email, "sub": email or r["org"] or ""})
     # Mails, Notes, Tasks, Meet via existing search()
@@ -334,9 +374,10 @@ def search_all(query, server="", limit=4):
         ref = parse(item["url"])[1]
         out.append({"kind": kind, "ref": ref, "url": item["url"], "title": item["title"], "sub": item["sub"]})
     # Passwords (names & urls only — never secrets)
+    has, args = _has("label || ' ' || url", words)
     for r in _rows(DATA / "passwords.db",
-                   "SELECT id, label, url FROM passwords WHERE deleted = 0 AND lower(label || ' ' || url) LIKE ? "
-                   "ORDER BY label ASC LIMIT ?", (like, limit)):
+                   f"SELECT id, label, url FROM passwords WHERE deleted = 0 AND {has} "
+                   "ORDER BY label ASC LIMIT ?", (*args, limit)):
         out.append({"kind": "password", "ref": str(r["id"]), "url": "", "title": r["label"] or r["url"] or "", "sub": r["url"] or ""})
     return out
 

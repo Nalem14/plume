@@ -20,13 +20,13 @@ AbstractButton {
     hoverEnabled: true
     opacity: declined ? 0.55 : 1
     readonly property string label: occ.title || plume.t.untitled
-    Accessible.name: label + ", " + timeText.text
+    Accessible.name: label + ", " + timeText.whole
 
     background: Rectangle {
         radius: 6
         topLeftRadius: block.cutTop ? 0 : 6; topRightRadius: block.cutTop ? 0 : 6
         bottomLeftRadius: block.cutBottom ? 0 : 6; bottomRightRadius: block.cutBottom ? 0 : 6
-        color: Qt.rgba(block.tone.r, block.tone.g, block.tone.b, block.waiting ? 0.05 : (theme.dark ? 0.30 : 0.15) + (block.hovered ? 0.06 : 0))
+        color: Colors.over(block.tone, (block.waiting ? 0.05 : theme.dark ? 0.30 : 0.15) + (block.hovered ? 0.06 : 0), block.c.card)
         border.width: block.waiting ? 1.5 : 1
         border.color: Qt.rgba(block.tone.r, block.tone.g, block.tone.b, block.waiting ? 0.9 : 0.45)
         Rectangle {
@@ -38,31 +38,45 @@ AbstractButton {
             border.width: 2; border.color: block.c.action; visible: block.selected && !block.visualFocus
         }
     }
+    // a word longer than the block is cut with « … » rather than broken in two
+    readonly property real room: width - 12
+    TextMetrics {
+        id: longest
+        font: title.font
+        text: block.label.split(/\s+/).reduce((a, b) => b.length > a.length ? b : a, "")
+    }
+    FontMetrics { id: titleLine; font: title.font }
     contentItem: Item {
         clip: true
         Column {
-            x: 8; y: block.compact ? (block.height - height) / 2 : 5
+            x: 8; y: block.compact ? (block.height - height) / 2 : Math.max(1, Math.min(5, (block.height - height) / 2))
             width: parent.width - 12
             spacing: 1
             Text {
+                id: title
+                textFormat: Text.PlainText
                 width: parent.width
-                text: block.compact ? block.label + "  " + timeText.text : block.label
+                text: block.compact ? block.label + "  " + timeText.whole : block.label
                 elide: Text.ElideRight
-                maximumLineCount: block.compact ? 1 : Math.max(1, Math.floor((block.height - 22) / 16))
-                wrapMode: block.compact ? Text.NoWrap : Text.Wrap
+                maximumLineCount: block.compact ? 1 : Math.max(1, Math.floor((block.height - 21) / titleLine.height))
+                wrapMode: block.compact || longest.advanceWidth > block.room ? Text.NoWrap : Text.WordWrap
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
                 font.strikeout: block.declined
                 color: block.c.text
             }
             Text {
                 id: timeText
+                textFormat: Text.PlainText
                 visible: !block.compact
-                text: Qt.formatTime(new Date(block.occ.start), "HH:mm") + " – " + Qt.formatTime(new Date(block.occ.end), "HH:mm")
+                readonly property string from: Qt.formatTime(new Date(block.occ.start), "HH:mm")
+                readonly property string whole: from + " – " + Qt.formatTime(new Date(block.occ.end), "HH:mm")
+                text: block.compact || block.room >= 88 ? whole : from
                 font.family: "JetBrains Mono"; font.pixelSize: 11
                 color: block.c.muted
             }
             Text {
-                visible: !block.compact && block.occ.location !== "" && block.height > 70
+                textFormat: Text.PlainText
+                visible: !block.compact && block.occ.location !== "" && block.height - title.height > 46
                 width: parent.width
                 text: block.occ.location
                 elide: Text.ElideRight

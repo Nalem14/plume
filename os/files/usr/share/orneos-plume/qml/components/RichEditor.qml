@@ -158,6 +158,7 @@ ColumnLayout {
         background: Rectangle { radius: 6; color: tool.active ? editor.c.tint : tool.hovered ? editor.c.hover : "transparent" }
         contentItem: Item {
             Text {
+                textFormat: Text.PlainText
                 visible: tool.glyph !== ""
                 anchors.centerIn: parent
                 text: tool.glyph

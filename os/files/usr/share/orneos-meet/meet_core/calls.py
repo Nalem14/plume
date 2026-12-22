@@ -55,6 +55,7 @@ class Calls(QObject):
         self._stats_timer = QTimer(self)
         self._stats_timer.setInterval(4000)
         self._stats_timer.timeout.connect(lambda: self._call and self._call.phase == "in_call" and self._call.send("stats"))
+        app.accountChanged.connect(self._account_changed)
         theme.changed.connect(lambda: self._call and self._call.send("theme", "dark" if theme.dark else "light"))
 
     # ---- for the QML -------------------------------------------------------------------------------------
@@ -208,6 +209,22 @@ class Calls(QObject):
         if self.app.pref("blur") == "blur" and vision.paths() is None:
             self.setBlur(True)
 
+    def _account_changed(self):
+        """Signed out, or another account: its call does not go on under this one."""
+        call = self._call
+        if call is not None and self.app.account() != (call.talk.server, call.talk.user, call.talk.password):
+            self._let_go()
+            self.changed.emit()
+            self.stateChanged.emit()
+
+    def _forget_access(self):
+        if self._access or self._mic_silent:
+            self._access, self._mic_silent = "", ""
+            self.accessChanged.emit()
+        if self._health != {"send": True, "receive": [], "silent": False}:
+            self._health = {"send": True, "receive": [], "silent": False}
+            self.healthChanged.emit()
+
     def _let_go(self):
         """Leave the call of the window for another one: it ends on its own, without touching the new one."""
         call = self._call
@@ -225,6 +242,8 @@ class Calls(QObject):
         self._stats_timer.stop()
         self._last_stats = None
         self._quality = {"level": 0, "loss": 0.0, "rtt": 0}
+        self.qualityChanged.emit()
+        self._forget_access()
 
     @Slot()
     @Slot(bool)
@@ -261,13 +280,20 @@ class Calls(QObject):
         if call is None:
             return
         call.send("leave")
-        if call.phase in ("joining", "in_call", "ready", "preparing", "leaving"):
+        phase = call.phase
+        if phase not in ("joining", "in_call", "ready", "preparing", "leaving"):
+            return
+
+        def leave():
             try:
-                if call.phase in ("joining", "in_call", "leaving"):
+                if phase in ("joining", "in_call", "leaving"):
                     call.talk.leave_call(call.token)
                 call.talk.leave(call.token)
             except Exception:  # noqa: BLE001 (offline: nothing more to do)
                 pass
+        thread = threading.Thread(target=leave, daemon=True)
+        thread.start()
+        thread.join(4)                                # no longer: offline, quitting took 40 s
 
     @Slot(bool)
     def setBlur(self, on):
@@ -302,9 +328,7 @@ class Calls(QObject):
         call = self._call
         self._last = call
         self._call, self._token, self._started = None, "", 0
-        if self._health != {"send": True, "receive": [], "silent": False}:
-            self._health = {"send": True, "receive": [], "silent": False}
-            self.healthChanged.emit()
+        self._forget_access()
         self.library.in_call = ""
         self._timer.stop()
         self.changed.emit()

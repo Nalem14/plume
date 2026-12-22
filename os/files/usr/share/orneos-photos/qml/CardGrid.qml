@@ -80,6 +80,7 @@ GridView {
             width: parent.width
             spacing: 6
             Text {
+                textFormat: Text.PlainText
                 height: 28; verticalAlignment: Text.AlignVCenter
                 text: app.t.themes
                 font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
@@ -103,6 +104,7 @@ GridView {
                     }
                     contentItem: Text {
                         id: chipText
+                        textFormat: Text.PlainText
                         text: chip.modelData.name + "  " + chip.modelData.count
                         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -223,6 +225,7 @@ GridView {
                             anchors.margins: grid.wide ? 18 : 14
                             spacing: 2
                             Text {
+                                textFormat: Text.PlainText
                                 visible: text !== ""
                                 Layout.fillWidth: true
                                 text: grid.kind === "memories" ? cell.modelData.sub || ""
@@ -236,6 +239,7 @@ GridView {
                                 elide: Text.ElideRight
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: grid.kind === "years" ? String(cell.modelData.year)
                                     : grid.kind === "albums" || grid.kind === "places" ? cell.modelData.name || "" : cell.modelData.title || ""
@@ -246,6 +250,7 @@ GridView {
                                 elide: Text.ElideRight
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 text: app.plural("count_photos", cell.modelData.count || 0)
                                 font.family: "JetBrains Mono"; font.pixelSize: 12
                                 color: Qt.rgba(1, 1, 1, 0.85)
@@ -265,6 +270,7 @@ GridView {
                     Layout.fillWidth: true
                     spacing: 1
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         horizontalAlignment: grid.kind === "people" ? Text.AlignHCenter : Text.AlignLeft
                         text: grid.kind === "people" ? (cell.modelData.name || app.t.person_unnamed)
@@ -275,6 +281,7 @@ GridView {
                         elide: Text.ElideRight
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         horizontalAlignment: grid.kind === "people" ? Text.AlignHCenter : Text.AlignLeft
                         text: grid.kind === "trash" ? app.ago(cell.modelData.deleted) : app.plural("count_photos", cell.modelData.count || 0)
@@ -287,7 +294,7 @@ GridView {
         }
         TapHandler {
             acceptedButtons: Qt.RightButton
-            enabled: grid.kind === "people" || (grid.kind === "albums" && cell.modelData.owner === (app.profile.user || ""))
+            enabled: grid.kind === "people" || grid.kind === "albums"
             onTapped: cardMenu.openFor(cell.modelData, cell)
         }
         DropArea {
@@ -312,6 +319,7 @@ GridView {
             onClicked: nameDialog.ask("album-new", "", "", [])
         }
         Text {
+            textFormat: Text.PlainText
             visible: grid.kind === "trash" && photos.cards.length > 0
             anchors.left: parent.left; anchors.leftMargin: 7; anchors.verticalCenter: parent.verticalCenter
             text: app.t.trash_hint

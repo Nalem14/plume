@@ -297,9 +297,8 @@ class Client:
         return res_headers.get("etag", "")
 
     # ---- calendars themselves ----------------------------------------------------------------------------
-    def make_calendar(self, home, name, color):
-        """A new calendar of events under home; its href."""
-        href = home.rstrip("/") + "/" + uuid.uuid4().hex[:12] + "/"
+    def make_calendar(self, href, name, color):
+        """A new calendar of events at href (the address is chosen by whoever asks: asked again, it is not made twice)."""
         body = (f'<?xml version="1.0" encoding="utf-8"?><c:mkcalendar {XMLNS}><d:set><d:prop>'
                 f'<d:displayname>{escape(name)}</d:displayname><a:calendar-color>{escape(color)}</a:calendar-color>'
                 '<c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>'
@@ -309,9 +308,8 @@ class Client:
             raise DavError(status, "MKCALENDAR")
         return href
 
-    def subscribe(self, home, url, name, color):
-        """A calendar followed from a link (webcal, .ics): the cloud reads it again on its own; its href."""
-        href = home.rstrip("/") + "/" + uuid.uuid4().hex[:12] + "/"
+    def subscribe(self, href, url, name, color):
+        """A calendar followed from a link (webcal, .ics), at href: the cloud reads it again on its own."""
         body = (f'<?xml version="1.0" encoding="utf-8"?><d:mkcol {XMLNS}><d:set><d:prop>'
                 '<d:resourcetype><d:collection/><cs:subscribed/></d:resourcetype>'
                 f'<d:displayname>{escape(name)}</d:displayname><a:calendar-color>{escape(color)}</a:calendar-color>'

@@ -42,12 +42,14 @@ Item {
                              color: gauge.percent >= 100 ? gauge.c.danger : gauge.percent >= 80 ? gauge.c.saffron : gauge.c.famCommunicate }]
             }
             Text {
+                textFormat: Text.PlainText
                 text: gauge.line
                 font.family: "JetBrains Mono"; font.pixelSize: 12
                 color: gauge.lv.level === "full" ? gauge.c.danger : gauge.c.muted
             }
         }
         Text {
+            textFormat: Text.PlainText
             // from 80 %: when it renews (or comes back), on its own line
             visible: gauge.percent >= 80 && !!gauge.lv.detail
             Layout.fillWidth: true
@@ -57,6 +59,7 @@ Item {
             color: gauge.c.muted
         }
         Text {
+            textFormat: Text.PlainText
             visible: gauge.percent >= 80
             text: app.t.quota_more
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.underline: plansMouse.containsMouse

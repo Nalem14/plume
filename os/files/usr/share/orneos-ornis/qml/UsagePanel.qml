@@ -50,6 +50,7 @@ ColumnLayout {
             segments: panel.percent >= 0 ? [{ from: 0, to: Math.max(0.02, panel.percent / 100),
                                                color: panel.percent >= 80 ? panel.c.saffron : panel.c.famCommunicate }] : []
             Text {
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 text: panel.percent >= 0 ? panel.percent + " %" : "–"
                 font.family: "JetBrains Mono"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -60,11 +61,13 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: 2
             Text {
+                textFormat: Text.PlainText
                 text: app.t.usage_title
                 font.family: "Schibsted Grotesk"; font.pixelSize: 16; font.weight: Font.DemiBold
                 color: panel.c.text
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: panel.percent >= 0 ? app.t.usage_used.replace("%1", panel.percent) + " · " + app.t.usage_window : app.t.usage_none
                 wrapMode: Text.Wrap
@@ -72,6 +75,7 @@ ColumnLayout {
                 color: panel.c.muted
             }
             Text {
+                textFormat: Text.PlainText
                 visible: panel.ai !== null
                 Layout.fillWidth: true
                 // never in requests per day (it reads small): the plan, the offer and what it multiplies
@@ -94,6 +98,7 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 8
         Text {
+            textFormat: Text.PlainText
             text: app.t.usage_hours
             font.family: "Schibsted Grotesk"; font.pixelSize: 12
             color: panel.c.muted
@@ -109,6 +114,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 10
                     Text {
+                        textFormat: Text.PlainText
                         Layout.preferredWidth: 150       // the bars start at the same place
                         text: win.modelData.name
                         elide: Text.ElideRight
@@ -128,12 +134,14 @@ ColumnLayout {
                         }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: win.modelData.used
                         font.family: "JetBrains Mono"; font.pixelSize: 12
                         color: win.modelData.level === "full" ? panel.c.danger : panel.c.muted
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: win.modelData.renew
                     wrapMode: Text.Wrap
@@ -145,6 +153,7 @@ ColumnLayout {
             }
         }
         Text {
+            textFormat: Text.PlainText
             visible: !!parent.lv.blocked
             Layout.fillWidth: true
             text: parent.lv.blocked ? parent.lv.blocked.when : ""
@@ -153,6 +162,7 @@ ColumnLayout {
             color: panel.c.text
         }
         Text {
+            textFormat: Text.PlainText
             visible: !!parent.lv.sources
             Layout.fillWidth: true
             text: parent.lv.sources || ""
@@ -162,6 +172,7 @@ ColumnLayout {
         }
     }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.quota_tip
         wrapMode: Text.Wrap
@@ -175,6 +186,7 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 6
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: app.plural("reset_count", panel.resetCount)
             wrapMode: Text.Wrap
@@ -182,6 +194,7 @@ ColumnLayout {
             color: panel.c.text
         }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: panel.resetReady ? app.t.reset_hint : app.t.reset_early
             wrapMode: Text.Wrap
@@ -211,6 +224,7 @@ ColumnLayout {
 
     // ---- the AI offers ---------------------------------------------------------------------------------------
     Text {
+        textFormat: Text.PlainText
         Layout.topMargin: 10
         text: app.t.offers_title
         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -218,6 +232,7 @@ ColumnLayout {
         color: panel.c.muted
     }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: !panel.ai ? app.t.offers_offline
               : panel.ai.mode === "member" ? (panel.ai.owner ? app.t.offers_member.replace("%1", panel.ai.owner) : app.t.offers_member_anon)
@@ -258,6 +273,7 @@ ColumnLayout {
                     RowLayout {
                         Layout.fillWidth: true
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: card.modelData.name
                             font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.DemiBold
@@ -265,12 +281,14 @@ ColumnLayout {
                             elide: Text.ElideRight
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: !card.current && card.modelData.key === "ultra"
                             text: app.t.offer_ultra_flag
                             font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
                             color: panel.c.saffronInk || panel.c.saffron
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: card.current
                             text: app.t.offer_current
                             font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -278,16 +296,19 @@ ColumnLayout {
                         }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: (card.modelData.basis === "pro" ? app.t.offer_asks_pro : app.t.offer_asks).replace("%1", card.modelData.times)
                         font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
                         color: card.current ? panel.c.tintText : panel.c.text
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: card.modelData.price
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13
                         color: panel.c.muted
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: card.modelData.pitch
                         wrapMode: Text.Wrap
@@ -316,6 +337,7 @@ ColumnLayout {
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: panel.ai !== null && panel.ai.mode !== "member"
         Layout.fillWidth: true
         text: app.t.offers_back
@@ -359,11 +381,13 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: 2
             Text {
+                textFormat: Text.PlainText
                 text: app.t.region_title
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
                 color: panel.c.text
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: (panel.regCur === "global" ? app.t.region_global_desc : app.t.region_eu_desc)
                       .replace("%1", panel.regWho(((panel.reg.regions || {})[panel.regCur] || {}).providers))
@@ -372,6 +396,7 @@ ColumnLayout {
                 color: panel.c.muted
             }
             Text {
+                textFormat: Text.PlainText
                 visible: !!panel.reg.needs_consent
                 Layout.fillWidth: true
                 text: app.t.region_consent

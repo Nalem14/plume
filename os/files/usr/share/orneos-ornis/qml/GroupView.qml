@@ -86,7 +86,19 @@ Item {
     // a file or folder named in the room (OrnisView hands it here), the shared folder too: the file panel on the right
     function showLocal(path, isDir) { filePane.show(path); return true }
     readonly property string gid: g.id || ""                   // another room: the panel of the one before closes
-    onGidChanged: if (filePane.open) filePane.close()
+    onGidChanged: { if (filePane.open) filePane.close(); readDraft() }
+    // what is typed stays with its group (as with the bots and the sessions), after a restart too
+    property string draftFor: ""
+    property bool reading: false
+    function readDraft() {
+        if (gid === "" || gid === draftFor) return
+        draftFor = gid
+        reading = true
+        input.text = code.draft("group:" + gid)
+        input.cursorPosition = input.length
+        reading = false
+    }
+    Component.onCompleted: readDraft()
 
     ColumnLayout {
         anchors { left: parent.left; top: parent.top; bottom: parent.bottom
@@ -107,6 +119,7 @@ Item {
                     Layout.fillWidth: true
                     spacing: 1
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: view.g.title || ""
                         elide: Text.ElideRight
@@ -114,6 +127,7 @@ Item {
                         color: view.c.text
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                         text: bots.typing.length
@@ -149,6 +163,7 @@ Item {
                 spacing: 12
                 FaceStack { Layout.alignment: Qt.AlignHCenter; faces: (view.g.people || []).map(p => p.face); size: 44 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
@@ -156,6 +171,7 @@ Item {
                     font.family: "Schibsted Grotesk"; font.pixelSize: 15; color: view.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
@@ -190,7 +206,7 @@ Item {
                 footer: Item {                     // older messages are there: a hint at the top (they load when reached)
                     width: list.width
                     height: bots.groupHasMore ? 48 : 18
-                    Text { visible: bots.groupHasMore; anchors.centerIn: parent; text: app.t.groups_older; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: view.c.faint }
+                    Text { textFormat: Text.PlainText; visible: bots.groupHasMore; anchors.centerIn: parent; text: app.t.groups_older; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: view.c.faint }
                 }
                 WheelHandler { target: null; blocking: false; onWheel: ev => { if (ev.angleDelta.y > 0) view.stick = false } }
                 onCountChanged: if (view.stick) Qt.callLater(view.toEnd)
@@ -210,7 +226,7 @@ Item {
                             Layout.topMargin: 6; Layout.bottomMargin: 6
                             spacing: 10
                             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: view.c.danger }
-                            Text { text: app.t.unread_bar; font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
+                            Text { textFormat: Text.PlainText; text: app.t.unread_bar; font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
                                    font.capitalization: Font.AllUppercase; font.letterSpacing: 0.6; color: view.c.danger }
                         }
                         RowLayout {                // a new day
@@ -219,11 +235,12 @@ Item {
                             Layout.topMargin: 6; Layout.bottomMargin: 8
                             spacing: 10
                             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: view.c.hairline }
-                            Text { text: row.modelData.day; font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
+                            Text { textFormat: Text.PlainText; text: row.modelData.day; font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
                                    font.capitalization: Font.AllUppercase; font.letterSpacing: 0.6; color: view.c.faint }
                             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: view.c.hairline }
                         }
                         Text {                     // a line from Ornis (a bot could not answer): centred, quiet
+                            textFormat: Text.PlainText
                             visible: !!row.modelData.system
                             Layout.fillWidth: true
                             Layout.topMargin: 4; Layout.bottomMargin: 4
@@ -268,7 +285,7 @@ Item {
                     spacing: 10
                     BotFace { face: modelData.face; size: 28; busy: true }
                     TypingDots { }
-                    Text { text: app.t.bots_status_writing.replace("%1", modelData.title)
+                    Text { textFormat: Text.PlainText; text: app.t.bots_status_writing.replace("%1", modelData.title)
                            font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.italic: true; color: view.c.muted }
                     Item { Layout.fillWidth: true }
                 }
@@ -300,13 +317,14 @@ Item {
                         placeholderTextColor: view.c.faint
                         leftPadding: 16; rightPadding: 16; topPadding: 12
                         background: null
-                        onTextChanged: view.updateMention()
+                        onTextChanged: { if (view.reading) return; if (view.draftFor) code.keepDraft("group:" + view.draftFor, text); view.updateMention() }
                         onCursorPositionChanged: if (mentionPopup.opened) view.updateMention()
                         Keys.onPressed: event => {
                             if (mentionPopup.opened && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Tab)) {
                                 if (view.mentionRows.length) view.applyMention(view.mentionRows[0])
                                 event.accepted = true
-                            } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
+                            } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)
+                                       && (app.prefs.enter_sends !== false || (event.modifiers & Qt.ControlModifier))) {
                                 view.send(); event.accepted = true
                             } else if (event.key === Qt.Key_Escape && mentionPopup.opened) {
                                 mentionPopup.close(); event.accepted = true
@@ -326,7 +344,7 @@ Item {
                         Accessible.name: app.t.groups_mention_tip
                         ToolTip.text: app.t.groups_mention_tip; ToolTip.delay: 500; ToolTip.visible: hovered
                         background: Rectangle { radius: 14; color: atBtn.hovered ? view.c.hover : "transparent" }
-                        contentItem: Text { horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "@"
+                        contentItem: Text { textFormat: Text.PlainText; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "@"
                                             font.family: "JetBrains Mono"; font.pixelSize: 15; font.weight: Font.DemiBold
                                             color: atBtn.hovered ? view.c.text : view.c.muted }
                     }
@@ -361,7 +379,8 @@ Item {
                         implicitWidth: 32; implicitHeight: 32
                         hoverEnabled: true
                         enabled: !v.busy
-                        onClicked: v.toggle()
+                        property string saidFor: ""        // the group one was speaking to
+                        onClicked: { if (!v.recording) saidFor = view.gid; v.toggle() }
                         Accessible.name: v.recording ? app.t.dictate_stop : app.t.dictate
                         ToolTip.text: Accessible.name; ToolTip.delay: 450; ToolTip.visible: hovered
                         background: Rectangle { radius: 16; color: groupMic.v.recording ? view.c.danger : groupMic.hovered ? view.c.hover : "transparent" }
@@ -411,7 +430,16 @@ Item {
     Shortcut { sequence: "Esc"; enabled: view.visible && bots.typing.length > 0 && !mentionPopup.opened; onActivated: bots.stopGroup() }
     Connections {                           // dictation: what is said comes into the box
         target: chat.voice
-        function onText(said) { if (view.visible) { input.insert(input.cursorPosition, said); input.forceActiveFocus() } }
+        function onText(said) {
+            const to = groupMic.saidFor
+            groupMic.saidFor = ""
+            if (view.visible && to !== "" && to !== view.gid) {      // another group opened meanwhile
+                const had = code.draft("group:" + to)
+                code.keepDraft("group:" + to, had ? had + " " + said : said)
+                return
+            }
+            if (view.visible) { input.insert(input.cursorPosition, said); input.forceActiveFocus() }
+        }
     }
 
     Popup {
@@ -438,8 +466,8 @@ Item {
                     spacing: 8
                     Item { implicitWidth: 2 }
                     BotFace { face: mrow.modelData.face; size: 20 }
-                    Text { text: mrow.modelData.title; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: view.c.text }
-                    Text { Layout.fillWidth: true; text: "@" + mrow.modelData.id; elide: Text.ElideRight
+                    Text { textFormat: Text.PlainText; text: mrow.modelData.title; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: view.c.text }
+                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: "@" + mrow.modelData.id; elide: Text.ElideRight
                            font.family: "JetBrains Mono"; font.pixelSize: 11; color: view.c.muted }
                 }
             }
@@ -506,6 +534,7 @@ Item {
                                  + (timeText.visible ? timeText.implicitHeight + 2 : 0), 10)
         Text {
             id: nameText
+            textFormat: Text.PlainText
             visible: !b.mine && !!b.entry.first
             x: 40
             text: b.entry.title || ""
@@ -577,6 +606,7 @@ Item {
         }
         Text {
             id: timeText
+            textFormat: Text.PlainText
             visible: !!b.entry.last
             anchors.top: picturesBox.active ? picturesBox.bottom : bubbleBox.bottom; anchors.topMargin: 2
             x: b.mine ? b.width - implicitWidth - 4 : 44

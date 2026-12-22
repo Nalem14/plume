@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import "components"
 
 ODialog {
+    guard: true
     id: sheet
     property string taskId: ""
     property string botId: ""
@@ -42,7 +43,7 @@ ODialog {
             if (p.length === 5) {
                 const [mi, ho, dom, mon, dow] = p
                 minute = parseInt(mi) || 0
-                hours = ho.split(",").join(", ")
+                hours = /^\d/.test(ho) ? ho.split(",").join(", ") : "8"     // « every hour » has none: 8 if one is wanted
                 // what the simple form cannot say exactly (« 9-17 », « 0,30 », « */2 »…) stays in the advanced
                 // field: saved from here, it would have become something else (« 0 9,13,17 » read as 9 h, 09/11)
                 const simpleHours = /^\d{1,2}(,\d{1,2})*$/.test(ho), simpleMin = /^\d{1,2}$/.test(mi)
@@ -65,6 +66,7 @@ ODialog {
                 advanced = true
             }
         }
+        showPlain()
         if (!advanced) syncFromPlain()
         open()
         Qt.callLater(() => { if (plainBox) plainBox.select(sheet.plainKind); if (dowBox) dowBox.select(String(sheet.weekday)) })
@@ -77,6 +79,22 @@ ODialog {
         scheduleError = ""
     }
 
+    // what the simple fields hold now, also when none was left (« Enregistrer » on a Mac takes no focus, Entrée neither)
+    function takePlain() {
+        if (advanced) return
+        const hs = [...new Set(hoursField.text.split(/[,;\s]+/).map(h => parseInt(h)).filter(h => h >= 0 && h <= 23))].sort((a, b) => a - b)
+        hours = hs.length ? hs.join(", ") : "8"
+        minute = Math.max(0, Math.min(59, parseInt(minuteField.text) || 0))
+        const n = Math.max(15, parseInt(everyField.text) || 15)
+        everyMin = 60 % n === 0 ? n : 15
+        showPlain()
+        syncFromPlain()
+    }
+    function showPlain() {                 // the fields as the schedule has them (a field typed in keeps no binding)
+        hoursField.text = hours
+        minuteField.text = String(minute).padStart(2, "0")
+        everyField.text = String(everyMin)
+    }
     function applyScheduleField() {
         const v = cron.validateSchedule(scheduleField.text)
         if (String(v).startsWith("!")) { scheduleError = v.slice(1); return false }
@@ -106,6 +124,7 @@ ODialog {
         }
 
         Text {
+            textFormat: Text.PlainText
             text: app.t.cron_kind
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
             color: theme.c.muted
@@ -126,8 +145,11 @@ ODialog {
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(280, Math.max(110, promptField.implicitHeight))
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            contentWidth: availableWidth
             OTextArea {
                 id: promptField
+                width: promptScroll.availableWidth
+                height: Math.max(implicitHeight, promptScroll.availableHeight)
                 placeholderText: app.t.cron_prompt_ph
             }
         }
@@ -144,6 +166,7 @@ ODialog {
             Layout.fillWidth: true
             spacing: 6
             Text {
+                textFormat: Text.PlainText
                 text: app.t.cron_context
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
                 color: theme.c.muted
@@ -157,6 +180,7 @@ ODialog {
                 ]
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: contextBox.currentIndex === 1 ? app.t.cron_context_thread_hint : app.t.cron_context_isolated_hint
@@ -164,6 +188,7 @@ ODialog {
                 color: theme.c.faint
             }
             Text {
+                textFormat: Text.PlainText
                 text: app.t.cron_precheck
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
                 color: theme.c.muted
@@ -175,6 +200,7 @@ ODialog {
                 font.family: "JetBrains Mono"
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: app.t.cron_precheck_hint
@@ -186,6 +212,7 @@ ODialog {
         RowLayout {
             Layout.fillWidth: true
             Text {
+                textFormat: Text.PlainText
                 text: app.t.cron_schedule
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
                 color: theme.c.muted
@@ -195,7 +222,7 @@ ODialog {
                 kind: "quiet"; height_: 26
                 text: sheet.advanced ? app.t.cron_schedule_simple : (sheet.botId ? app.t.bots_schedule_advanced : app.t.cron_schedule_advanced)
                 onClicked: {
-                    if (!sheet.advanced) applyScheduleField()
+                    if (!sheet.advanced) { sheet.takePlain(); applyScheduleField() }
                     sheet.advanced = !sheet.advanced
                     if (!sheet.advanced) syncFromPlain()
                 }
@@ -222,26 +249,27 @@ ODialog {
             RowLayout {
                 visible: sheet.plainKind !== "every"
                 Layout.fillWidth: true
-                Text { text: app.t.cron_at; color: theme.c.muted; font.pixelSize: 13; font.family: "Schibsted Grotesk" }
+                Text { textFormat: Text.PlainText; text: app.t.cron_at; color: theme.c.muted; font.pixelSize: 13; font.family: "Schibsted Grotesk" }
                 OTextField {
                     // hourly = every hour at :MM — only the minute matters
                     visible: sheet.plainKind !== "hourly"
-                    Layout.preferredWidth: 120; text: sheet.hours
+                    id: hoursField
+                    Layout.preferredWidth: 120
                     placeholderText: "9, 13, 17"
-                    onEditingFinished: {
-                        const hs = [...new Set(text.split(/[,;\s]+/).map(h => parseInt(h)).filter(h => h >= 0 && h <= 23))].sort((a, b) => a - b)
-                        sheet.hours = hs.length ? hs.join(", ") : "8"; text = sheet.hours; sheet.syncFromPlain()
-                    }
+                    onEditingFinished: sheet.takePlain()
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: sheet.plainKind !== "hourly"
                     text: "h"; color: theme.c.muted; font.pixelSize: 13
                 }
                 OTextField {
-                    Layout.preferredWidth: 48; text: String(sheet.minute).padStart(2, "0")
-                    onEditingFinished: { sheet.minute = Math.max(0, Math.min(59, parseInt(text) || 0)); sheet.syncFromPlain() }
+                    id: minuteField
+                    Layout.preferredWidth: 48
+                    onEditingFinished: sheet.takePlain()
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: sheet.plainKind === "hourly"
                     text: "min"; color: theme.c.muted; font.pixelSize: 13; font.family: "Schibsted Grotesk"
                 }
@@ -249,20 +277,17 @@ ODialog {
             RowLayout {
                 visible: sheet.plainKind === "every"
                 Layout.fillWidth: true
-                Text { text: app.t.cron_every_min; color: theme.c.muted; font.pixelSize: 13; font.family: "Schibsted Grotesk" }
+                Text { textFormat: Text.PlainText; text: app.t.cron_every_min; color: theme.c.muted; font.pixelSize: 13; font.family: "Schibsted Grotesk" }
                 OTextField {
-                    Layout.preferredWidth: 56; text: String(sheet.everyMin)
-                    onEditingFinished: {
-                        let n = Math.max(15, parseInt(text) || 15)
-                        if (60 % n !== 0) n = 15
-                        sheet.everyMin = n; text = String(n); sheet.syncFromPlain()
-                    }
+                    id: everyField
+                    Layout.preferredWidth: 56
+                    onEditingFinished: sheet.takePlain()
                 }
             }
             RowLayout {
                 visible: sheet.plainKind === "weekly"
                 Layout.fillWidth: true
-                Text { text: app.t.cron_weekday; color: theme.c.muted; font.pixelSize: 13; font.family: "Schibsted Grotesk" }
+                Text { textFormat: Text.PlainText; text: app.t.cron_weekday; color: theme.c.muted; font.pixelSize: 13; font.family: "Schibsted Grotesk" }
                 OComboBox {
                     id: dowBox
                     Layout.fillWidth: true
@@ -271,12 +296,13 @@ ODialog {
                 }
             }
             Text {                                      // « Tous les jours à 9 h, 13 h et 17 h · demain 9 h »
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: cron.labelOf(scheduleField.text) + (cron.nextTimes(scheduleField.text).length
-                                                          ? " · " + cron.nextTimes(scheduleField.text).join(" · ") : "")
+                text: sheet.scheduleError || (cron.labelOf(scheduleField.text) + (cron.nextTimes(scheduleField.text).length
+                                                          ? " · " + cron.nextTimes(scheduleField.text).join(" · ") : ""))
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12
-                color: theme.c.muted
+                color: sheet.scheduleError ? theme.c.danger : theme.c.muted
             }
         }
 
@@ -292,6 +318,7 @@ ODialog {
                 onEditingFinished: sheet.applyScheduleField()
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: sheet.scheduleError || (cron.labelOf(scheduleField.text) + (
@@ -301,6 +328,7 @@ ODialog {
                 color: sheet.scheduleError ? theme.c.danger : theme.c.muted
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: app.t.cron_crontab_help
@@ -311,15 +339,16 @@ ODialog {
 
         RowLayout {
             Layout.fillWidth: true
-            Text { text: app.t.cron_paused_label; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.text; Layout.fillWidth: true }
+            Text { textFormat: Text.PlainText; text: app.t.cron_paused_label; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.text; Layout.fillWidth: true }
             OSwitch { id: pausedSwitch }
         }
 
         ColumnLayout {
-            visible: !sheet.isNew
+            visible: !sheet.isNew && (cron.get(sheet.taskId).runs || []).length > 0
             Layout.fillWidth: true
             spacing: 6
             Text {
+                textFormat: Text.PlainText
                 text: app.t.cron_history
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
                 color: theme.c.muted
@@ -330,6 +359,7 @@ ODialog {
                     required property var modelData
                     Layout.fillWidth: true
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: (modelData.when || "") + " · " + (app.t["cron_status_" + modelData.status] || modelData.status || "")
                               + (modelData.summary ? " — " + modelData.summary : "")
@@ -358,6 +388,7 @@ ODialog {
         OButton {
             kind: "primary"; text: app.t.save
             onClicked: {
+                sheet.takePlain()
                 if (!sheet.applyScheduleField()) return
                 const existing = sheet.taskId ? cron.get(sheet.taskId) : {}
                 const err = cron.save({

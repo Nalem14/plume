@@ -128,6 +128,7 @@ FocusScope {
                     Layout.fillWidth: true
                     spacing: 1
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: dock.title
                         wrapMode: Text.Wrap
@@ -135,6 +136,7 @@ FocusScope {
                         color: dock.c.text
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         visible: text !== ""
                         text: dock.place ? app.t.perm_elsewhere.replace("%1", dock.place) + " · " + dock.subtitle : dock.subtitle
@@ -144,6 +146,7 @@ FocusScope {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: dock.until > 0 && dock.secondsLeft > 0 && dock.secondsLeft <= 30
                     Layout.alignment: Qt.AlignTop
                     topPadding: 6
@@ -217,6 +220,7 @@ FocusScope {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 visible: dock.hasCommand && dock.cwd !== ""
                 text: app.t.perm_in.replace("%1", dock.cwd) + (dock.commandEditable ? " · " + app.t.perm_edit.toLowerCase() : "")
@@ -227,6 +231,7 @@ FocusScope {
 
             // what it would change (a diff), folded when long
             Text {
+                textFormat: Text.PlainText
                 visible: dock.lines.length > 0
                 text: (dock.showPreview ? "▾ " : "▸ ") + app.t.perm_changes
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.underline: prevMouse.containsMouse
@@ -286,6 +291,7 @@ FocusScope {
                                color: modelData.tone === "danger" ? dock.c.danger : modelData.tone === "warn" ? dock.c.saffronInk : dock.c.tintText }
                         Text {
                             id: warnText
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: modelData.text
                             wrapMode: Text.Wrap
@@ -329,10 +335,11 @@ FocusScope {
                                 implicitWidth: 20; implicitHeight: 20; radius: 5
                                 color: "transparent"
                                 border.width: 1; border.color: opt.on ? dock.c.accentLine : dock.c.line
-                                Text { anchors.centerIn: parent; text: opt.index + 1; font.family: "JetBrains Mono"; font.pixelSize: 11
+                                Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: opt.index + 1; font.family: "JetBrains Mono"; font.pixelSize: 11
                                        color: opt.on ? dock.c.text : dock.c.muted }
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: opt.modelData.label
                                 elide: Text.ElideRight
@@ -346,6 +353,7 @@ FocusScope {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: (dock.note ? dock.note + "\n" : "") + app.t.perm_keys.replace("%1", dock.options.length)
                 wrapMode: Text.Wrap

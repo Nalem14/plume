@@ -38,6 +38,7 @@ ColumnLayout {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.otp_how
         wrapMode: Text.WordWrap
@@ -74,6 +75,7 @@ ColumnLayout {
         onAccepted: if (!capture.tryKey(text)) capture.message = app.t.otp_bad_key
     }
     Text {
+        textFormat: Text.PlainText
         visible: capture.message !== ""
         Layout.fillWidth: true
         text: capture.message

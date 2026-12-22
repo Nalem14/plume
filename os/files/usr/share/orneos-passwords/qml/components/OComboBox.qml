@@ -33,6 +33,7 @@ ComboBox {
             color: visible ? box.model[box.currentIndex].color : "transparent"
         }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.leftMargin: box.model[box.currentIndex] && box.model[box.currentIndex].color ? 0 : 12
             text: box.displayText
@@ -62,6 +63,7 @@ ComboBox {
                 color: option.modelData.color || "transparent"
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: option.modelData.text
                 font.family: "Schibsted Grotesk"; font.pixelSize: 14

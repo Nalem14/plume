@@ -100,8 +100,13 @@ class Ornis(QObject):
         data = {k: (v.toVariant() if hasattr(v, "toVariant") else v) for k, v in dict(data).items()}
         self._next += 1
         request = self._next
+        again = bool(data.pop("again", False))                  # « Refaire »: another answer, not the one kept
         key = kind + ":" + json.dumps(data, sort_keys=True, ensure_ascii=False)
-        if key in self._cache:
+        if (kind in STYLE or kind == "translate") and len(str(data.get("text") or "")) > LIMIT:
+            # the answer takes the place of the text: cut, the end of the note would go with it
+            self._done.emit(request, kind, "", self._app.t["ornis_too_long"])
+            return request
+        if key in self._cache and not again:
             self._done.emit(request, kind, self._cache[key], "")
             return request
         account = self._app.account()

@@ -34,6 +34,7 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 4
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: banner.title
                 wrapMode: Text.WordWrap
@@ -41,6 +42,7 @@ Rectangle {
                 color: banner.c.text
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 visible: text !== ""
                 text: banner.text

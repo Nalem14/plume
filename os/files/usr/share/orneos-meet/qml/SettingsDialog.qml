@@ -20,13 +20,13 @@ ODialog {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 0
-            Text { id: label; Layout.fillWidth: true; font.pixelSize: 14; color: dialog.c.text; wrapMode: Text.Wrap }
-            Text { id: leadText; Layout.fillWidth: true; visible: text !== ""; font.pixelSize: 12; color: dialog.c.muted; wrapMode: Text.Wrap }
+            Text { id: label; textFormat: Text.PlainText; Layout.fillWidth: true; font.pixelSize: 14; color: dialog.c.text; wrapMode: Text.Wrap }
+            Text { id: leadText; textFormat: Text.PlainText; Layout.fillWidth: true; visible: text !== ""; font.pixelSize: 12; color: dialog.c.muted; wrapMode: Text.Wrap }
         }
         OSwitch { checked: !!app.prefs[parent.key]; onToggled: app.setPref(parent.key, checked) }
     }
 
-    Text { Layout.leftMargin: 22; Layout.topMargin: 6; text: app.t.settings_calls; font.pixelSize: 12; font.weight: Font.DemiBold; color: dialog.c.muted }
+    Text { textFormat: Text.PlainText; Layout.leftMargin: 22; Layout.topMargin: 6; text: app.t.settings_calls; font.pixelSize: 12; font.weight: Font.DemiBold; color: dialog.c.muted }
     Option { key: "join_audio"; text: app.t.join_with_mic }
     Option { key: "join_video"; text: app.t.join_with_camera }
     Option { key: "sounds"; text: app.t.ring_sounds }
@@ -39,8 +39,8 @@ ODialog {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 0
-            Text { Layout.fillWidth: true; text: app.t.rec_autoshare; font.pixelSize: 14; color: dialog.c.text; wrapMode: Text.Wrap }
-            Text { Layout.fillWidth: true; text: app.t.rec_autoshare_lead; font.pixelSize: 12; color: dialog.c.muted; wrapMode: Text.Wrap }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.rec_autoshare; font.pixelSize: 14; color: dialog.c.text; wrapMode: Text.Wrap }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.rec_autoshare_lead; font.pixelSize: 12; color: dialog.c.muted; wrapMode: Text.Wrap }
         }
         OSwitch { checked: meet.recordingAutoshare === 1; onToggled: meet.setAutoshare(checked); Accessible.name: app.t.rec_autoshare }
     }
@@ -53,8 +53,8 @@ ODialog {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 0
-            Text { Layout.fillWidth: true; text: app.t.list_sections; font.pixelSize: 14; color: dialog.c.text; wrapMode: Text.Wrap }
-            Text { Layout.fillWidth: true; text: app.t.list_sections_lead; font.pixelSize: 12; color: dialog.c.muted; wrapMode: Text.Wrap }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.list_sections; font.pixelSize: 14; color: dialog.c.text; wrapMode: Text.Wrap }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.list_sections_lead; font.pixelSize: 12; color: dialog.c.muted; wrapMode: Text.Wrap }
         }
         OSwitch { checked: meet.sectioned; onToggled: meet.setSectioned(checked); Accessible.name: app.t.list_sections }
     }
@@ -62,7 +62,7 @@ ODialog {
         Layout.fillWidth: true
         Layout.leftMargin: 22; Layout.rightMargin: 22
         spacing: 12
-        Text { Layout.fillWidth: true; text: app.t.list_sort; font.pixelSize: 14; color: dialog.c.text; wrapMode: Text.Wrap }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.list_sort; font.pixelSize: 14; color: dialog.c.text; wrapMode: Text.Wrap }
         OComboBox {
             Layout.preferredWidth: 230
             textRole: "text"; valueRole: "value"
@@ -72,7 +72,7 @@ ODialog {
             onActivated: meet.setSort(currentValue)
         }
     }
-    Text { Layout.leftMargin: 22; Layout.topMargin: 10; text: app.t.settings_chat; font.pixelSize: 12; font.weight: Font.DemiBold; color: dialog.c.muted }
+    Text { textFormat: Text.PlainText; Layout.leftMargin: 22; Layout.topMargin: 10; text: app.t.settings_chat; font.pixelSize: 12; font.weight: Font.DemiBold; color: dialog.c.muted }
     Option { key: "enter_sends"; text: app.t.enter_sends; lead: app.t.enter_sends_lead }
     Option { key: "notify"; text: app.t.notify_messages; lead: app.t.notify_messages_lead }
     // which messages, the sound, the quiet hours: shared with Plume (Réglages › Notifications)
@@ -85,7 +85,7 @@ ODialog {
         Layout.fillWidth: true
         Layout.leftMargin: 22; Layout.rightMargin: 22
         spacing: 12
-        Text { id: choiceLabel; Layout.fillWidth: true; font.pixelSize: 14; color: dialog.c.text; wrapMode: Text.Wrap }
+        Text { id: choiceLabel; textFormat: Text.PlainText; Layout.fillWidth: true; font.pixelSize: 14; color: dialog.c.text; wrapMode: Text.Wrap }
         OComboBox {
             Layout.preferredWidth: 230
             model: choice.options
@@ -124,8 +124,8 @@ ODialog {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 0
-            Text { Layout.fillWidth: true; text: app.t.notify_quiet; font.pixelSize: 14; color: dialog.c.text }
-            Text { Layout.fillWidth: true; text: app.t.notify_quiet_lead; font.pixelSize: 12; color: dialog.c.muted; wrapMode: Text.Wrap }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.notify_quiet; font.pixelSize: 14; color: dialog.c.text }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.notify_quiet_lead; font.pixelSize: 12; color: dialog.c.muted; wrapMode: Text.Wrap }
         }
         OSwitch { checked: !!app.notifyPrefs.quiet; onToggled: app.setNotify("quiet", checked) }
     }
@@ -133,20 +133,20 @@ ODialog {
         visible: !!app.prefs.notify && !!app.notifyPrefs.quiet
         Layout.leftMargin: 22; Layout.rightMargin: 22
         spacing: 8
-        Text { text: app.t.notify_quiet_from; font.pixelSize: 14; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; text: app.t.notify_quiet_from; font.pixelSize: 14; color: dialog.c.text }
         OComboBox {
             Layout.preferredWidth: 110; model: dialog.hours
             Component.onCompleted: select(app.notifyPrefs.quiet_from)
             onActivated: app.setNotify("quiet_from", currentValue)
         }
-        Text { text: app.t.notify_quiet_to; font.pixelSize: 14; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; text: app.t.notify_quiet_to; font.pixelSize: 14; color: dialog.c.text }
         OComboBox {
             Layout.preferredWidth: 110; model: dialog.hours
             Component.onCompleted: select(app.notifyPrefs.quiet_to)
             onActivated: app.setNotify("quiet_to", currentValue)
         }
         Item { Layout.fillWidth: true }
-        Text { text: app.t.notify_quiet_weekend; font.pixelSize: 14; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; text: app.t.notify_quiet_weekend; font.pixelSize: 14; color: dialog.c.text }
         OSwitch { checked: !!app.notifyPrefs.quiet_weekend; onToggled: app.setNotify("quiet_weekend", checked) }
     }
     Option { key: "badge"; text: app.t.dock_badge }

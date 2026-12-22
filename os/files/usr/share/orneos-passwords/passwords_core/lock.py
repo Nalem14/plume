@@ -42,6 +42,28 @@ if ($env:PLUME_HELLO_REASON) {
 """
 
 
+def _idle_ms():
+    """How long nobody has touched this computer, where the desktop does not say it over D-Bus (Windows, macOS).
+    None when it cannot be known."""
+    try:
+        import ctypes  # noqa: PLC0415
+        if system.WINDOWS:
+            class Last(ctypes.Structure):
+                _fields_ = [("size", ctypes.c_uint), ("time", ctypes.c_uint)]
+            last = Last(ctypes.sizeof(Last), 0)
+            if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(last)):
+                return None
+            return (ctypes.windll.kernel32.GetTickCount() - last.time) & 0xFFFFFFFF
+        if system.MACOS:
+            quartz = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+            since = quartz.CGEventSourceSecondsSinceLastEventType
+            since.restype, since.argtypes = ctypes.c_double, [ctypes.c_int32, ctypes.c_uint32]
+            return int(since(0, 0xFFFFFFFF) * 1000)     # combined session state, any input event
+    except (OSError, AttributeError, ImportError, ValueError):
+        pass
+    return None
+
+
 def _touchid():
     """The Touch ID helper beside Plume's own executable (Plume.app/Contents/MacOS)."""
     path = os.path.join(os.path.dirname(os.path.realpath(sys.executable)), "plume-touchid")
@@ -135,7 +157,10 @@ class Lock(QObject):
         self._wait_until = 0.0
         self._finger = ""                 # "fprint", "touchid", "hello" or "" (none)
         self._finger_proc = None
-        self._away_since = None
+        self._listening = False           # a check is running (from its start: the process comes a moment later)
+        self._stopped = False             # …and was called off meanwhile
+        self._finger_after = 0.0          # the reader does not answer: asked again after a while
+        self._away_since = None           # (monotonic, wall clock): the first one stops while the computer sleeps
         self._active = self._shown = True
         self._result.connect(self._checked)
         self._finger_state.connect(self._set_finger)
@@ -235,12 +260,13 @@ class Lock(QObject):
 
     @Slot(str)
     def startFingerprint(self, reason=""):
-        if not self._finger or not self._locked or self._finger_proc is not None:
+        if not self._finger or not self._locked or self._listening or time.monotonic() < self._finger_after:
             return
         kind = self._finger
+        self._listening, self._stopped = True, False
 
         def run():
-            how = "finger"
+            how, begun = "finger", time.monotonic()
             try:
                 if kind == "touchid":
                     self._finger_proc = subprocess.Popen([_touchid(), "verify", reason or "Plume"])
@@ -254,18 +280,25 @@ class Lock(QObject):
                 else:
                     self._finger_proc = subprocess.Popen(["fprintd-verify", getpass.getuser()], stdout=subprocess.PIPE,
                                                          stderr=subprocess.STDOUT, text=True)
+                    if self._stopped:
+                        self._finger_proc.terminate()
                     out, _ = self._finger_proc.communicate(timeout=40)
                     ok = "verify-match" in out
+                    # nobody touched the reader, or it is taken (the screen locker): nothing was refused
+                    how = "finger" if ok or "verify-no-match" in out else "fingercancel"
             except (OSError, subprocess.SubprocessError):
-                ok = False
+                ok, how = False, "fingercancel"
                 if self._finger_proc:
                     self._finger_proc.kill()
+            if kind == "fprint" and how == "fingercancel" and not self._stopped and time.monotonic() - begun < 3:
+                self._finger_after = time.monotonic() + 10
             self._finger_proc = None
-            self._result.emit(ok, how)
+            self._result.emit(ok and not self._stopped, "fingercancel" if self._stopped else how)
         threading.Thread(target=run, daemon=True).start()
 
     @Slot()
     def stopFingerprint(self):
+        self._stopped = True              # a match that comes after this opens nothing
         proc = self._finger_proc
         if proc is not None:
             try:
@@ -283,6 +316,11 @@ class Lock(QObject):
             how = "password"
         if how == "password":
             self._checking = False
+        else:
+            self._listening = False
+            wait = self._finger_after - time.monotonic()
+            if wait > 0:
+                QTimer.singleShot(int(wait * 1000) + 50, self.changed.emit)       # the lock screen then listens again
         if ok:
             self._failures = 0
             self._locked = False
@@ -315,7 +353,9 @@ class Lock(QObject):
         if not minutes:
             return
         idle = self._call("GetSessionIdleTime")          # milliseconds, from KWin
-        away = time.monotonic() - self._away_since if self._away_since else 0
+        if not isinstance(idle, int):
+            idle = _idle_ms()
+        away = max(time.monotonic() - self._away_since[0], time.time() - self._away_since[1]) if self._away_since else 0
         if (isinstance(idle, int) and idle >= minutes * 60000) or away >= minutes * 60:
             self.lock()
 
@@ -333,4 +373,4 @@ class Lock(QObject):
 
     def _away(self):
         here = self._active and self._shown
-        self._away_since = None if here else (self._away_since or time.monotonic())
+        self._away_since = None if here else (self._away_since or (time.monotonic(), time.time()))

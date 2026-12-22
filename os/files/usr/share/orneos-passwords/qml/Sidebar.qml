@@ -97,6 +97,7 @@ Rectangle {
                 HoverHandler { id: waits }
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.rightMargin: 10
                 text: row.count || ""
                 font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -140,6 +141,7 @@ Rectangle {
         Layout.fillWidth: true
         Layout.bottomMargin: 4
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.leftMargin: 10
             text: heading.title
@@ -180,6 +182,7 @@ Rectangle {
             Layout.bottomMargin: 14
             spacing: 10
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 Layout.leftMargin: 4; Layout.topMargin: 4
                 text: app.t.app_name
@@ -260,6 +263,7 @@ Rectangle {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: vault.folders.length === 0
                     Layout.fillWidth: true
                     Layout.leftMargin: 10; Layout.rightMargin: 10
@@ -287,6 +291,7 @@ Rectangle {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: vault.tags.length === 0
                     Layout.fillWidth: true
                     Layout.leftMargin: 10; Layout.rightMargin: 10

@@ -21,6 +21,8 @@ from pathlib import Path
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQuick import QQuickTextDocument
 
+from qtext import units, whole
+
 HERE = Path(__file__).resolve().parent / "dictionaries"
 LANGS = ("fr", "en", "de")
 # common words that tell the language of a text (a handful is enough: they make most of any text)
@@ -266,7 +268,7 @@ class Spell(QObject):
         out = []
         block = doc.begin()
         while block.isValid():
-            text = block.text()
+            text = units(block.text())
             if text.strip():
                 skip = typing_at - block.position() if block.position() <= typing_at <= block.position() + len(text) else -1
                 out.extend([block.position() + a, n] for a, n in self._speller.misspelt(text, lang, skip))
@@ -279,11 +281,11 @@ class Spell(QObject):
         doc = handle.textDocument()
         lang = self._lang(doc)
         block = doc.findBlock(position)
-        text = block.text()
+        text = units(block.text())
         offset = position - block.position()
         for start, length in self._speller.misspelt(text, lang):
             if start <= offset <= start + length:
-                word = text[start:start + length]
+                word = whole(text[start:start + length])
                 return {"word": word, "start": block.position() + start, "end": block.position() + start + length,
                         "suggestions": self._speller.suggestions(word, lang)}
         return {}

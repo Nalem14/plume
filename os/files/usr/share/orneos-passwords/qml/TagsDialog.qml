@@ -17,6 +17,7 @@ ODialog {
     Connections { target: vault; enabled: dialog.visible; function onChanged() { dialog.read() } }
 
     Text {
+        textFormat: Text.PlainText
         visible: vault.tags.length === 0
         Layout.fillWidth: true
         text: app.t.tags_none

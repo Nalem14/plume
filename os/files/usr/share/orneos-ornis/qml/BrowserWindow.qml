@@ -17,6 +17,7 @@ import "components"
 
 Window {
     id: win
+    Item { Component.onCompleted: ToolTip.toolTip.contentItem.textFormat = Text.PlainText }     // as in the apps' windows
     property string owner: ""
     property string who: ""                    // its name, as the person knows it (Ornis, Orla…)
     property string startUrl: "about:blank"
@@ -116,8 +117,13 @@ Window {
                 if (prompt) request.dialogReject()
                 else request.dialogAccept()
             }
-            onNewWindowRequested: request => win.addTab(request.requestedUrl.toString(),
-                                                        request.destination === WebEngineNewWindowRequest.InNewBackgroundTab)
+            // the page keeps its hand on what it opens (« Se connecter avec… » in a window that answers it, a form sent
+            // to a new tab): the address alone would lose both
+            onNewWindowRequested: request => {
+                win.addTab("", request.destination === WebEngineNewWindowRequest.InNewBackgroundTab)
+                request.openIn(win.views[win.views.length - 1])
+            }
+            onWindowCloseRequested: win.closeTab(win.views.indexOf(web))
             onPermissionRequested: permission => permission.deny()
             onFileDialogRequested: request => {
                 request.accepted = true
@@ -314,6 +320,7 @@ Window {
         radius: 4; color: "transparent"; border.color: win.c.line
     }
     Text {                                      // 393 × 852 · 72 %
+        textFormat: Text.PlainText
         visible: win.embedded && win.devW > 0
         anchors.horizontalCenter: parent.horizontalCenter
         y: stage.y + stage.height * stage.fit + win.margin * 0.55
@@ -390,7 +397,7 @@ Window {
             x: 16; y: 20
             width: whoText.implicitWidth + 16; height: 22; radius: 11
             color: win.c.action
-            Text { id: whoText; anchors.centerIn: parent; text: win.who
+            Text { id: whoText; textFormat: Text.PlainText; anchors.centerIn: parent; text: win.who
                    font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold; color: win.c.actionText }
         }
     }
@@ -512,7 +519,7 @@ Window {
                         width: 36; height: 36; radius: 18
                         color: win.ink
                         Icon { anchors.centerIn: parent; visible: win.owner === "you"; name: "ornis"; size: 19; color: win.c.actionText }
-                        Text { anchors.centerIn: parent; visible: win.owner !== "you"
+                        Text { textFormat: Text.PlainText; anchors.centerIn: parent; visible: win.owner !== "you"
                                text: (win.who || "?").charAt(0).toUpperCase()
                                font.family: "Schibsted Grotesk"; font.pixelSize: 16; font.weight: Font.Bold; color: win.c.actionText }
                     }
@@ -520,9 +527,9 @@ Window {
                 Column {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 2
-                    Text { text: (app.t.browser_control_agent || "%1 a le contrôle").replace("%1", win.who)
+                    Text { textFormat: Text.PlainText; text: (app.t.browser_control_agent || "%1 a le contrôle").replace("%1", win.who)
                            font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: win.c.text }
-                    Text { text: win.doing || app.t.browser_control_hint || ""
+                    Text { textFormat: Text.PlainText; text: win.doing || app.t.browser_control_hint || ""
                            width: Math.min(implicitWidth, Math.max(120, win.width - 360)); elide: Text.ElideRight
                            font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: win.c.muted }
                 }
@@ -569,9 +576,9 @@ Window {
             Rectangle { width: 9; height: 9; radius: 5; color: win.c.ok; anchors.verticalCenter: parent.verticalCenter }
             Column {
                 anchors.verticalCenter: parent.verticalCenter
-                Text { text: app.t.browser_control_you || "Vous avez le contrôle"
+                Text { textFormat: Text.PlainText; text: app.t.browser_control_you || "Vous avez le contrôle"
                        font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: win.c.text }
-                Text { visible: win.waiting
+                Text { textFormat: Text.PlainText; visible: win.waiting
                        text: (app.t.browser_doing_wait || "%1 attend que vous rendiez le contrôle").replace("%1", win.who)
                        font.family: "Schibsted Grotesk"; font.pixelSize: 11; color: win.c.muted }
             }
@@ -728,9 +735,9 @@ Window {
                 anchors.verticalCenter: parent.verticalCenter
                 x: 8
                 spacing: 8
-                Text { text: hoverBox.label; color: win.c.actionText
+                Text { textFormat: Text.PlainText; text: hoverBox.label; color: win.c.actionText
                        font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold }
-                Text { text: Math.round(hoverBox.width / win.zoom / stage.fit) + " × " + Math.round(hoverBox.height / win.zoom / stage.fit)
+                Text { textFormat: Text.PlainText; text: Math.round(hoverBox.width / win.zoom / stage.fit) + " × " + Math.round(hoverBox.height / win.zoom / stage.fit)
                        color: win.c.actionText; opacity: 0.7
                        font.family: "JetBrains Mono"; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
             }
@@ -839,7 +846,7 @@ Window {
                 scale: pinMouse.containsMouse ? 1.12 : 1
                 Behavior on scale { enabled: win.motion; NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
                 NumberAnimation on scale { running: win.motion; from: 0.3; to: 1; duration: 280; easing.type: Easing.OutBack }
-                Text { anchors.centerIn: parent; text: mark.index + 1
+                Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: mark.index + 1
                        font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Bold; color: win.c.actionText }
                 MouseArea { id: pinMouse; anchors.fill: parent; anchors.margins: -4; hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
@@ -850,7 +857,7 @@ Window {
                 x: 20; y: -13
                 width: Math.min(280, peek.implicitWidth + 22); height: peek.implicitHeight + 14; radius: 9
                 color: win.c.night1
-                Text { id: peek; x: 11; y: 7; width: Math.min(258, implicitWidth); wrapMode: Text.Wrap; maximumLineCount: 4
+                Text { id: peek; textFormat: Text.PlainText; x: 11; y: 7; width: Math.min(258, implicitWidth); wrapMode: Text.Wrap; maximumLineCount: 4
                        elide: Text.ElideRight; text: mark.modelData.note; color: win.c.onNight
                        font.family: "Schibsted Grotesk"; font.pixelSize: 12 }
             }
@@ -910,7 +917,7 @@ Window {
                 Rectangle {
                     width: 28; height: 28; radius: 14; color: win.ink
                     anchors.verticalCenter: parent.verticalCenter
-                    Text { anchors.centerIn: parent; text: win.editing + 1
+                    Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: win.editing + 1
                            font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Bold; color: win.c.actionText }
                 }
                 Column {
@@ -918,12 +925,14 @@ Window {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 1
                     Text {
+                        textFormat: Text.PlainText
                         width: parent.width
                         text: win.describeEl(win.editing < win.marks.length ? win.marks[win.editing].element : win.picked)
                         elide: Text.ElideRight
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: win.c.text
                     }
                     Text {
+                        textFormat: Text.PlainText
                         readonly property var el: win.editing >= 0 && win.editing < win.marks.length ? win.marks[win.editing].element : win.picked
                         width: parent.width
                         visible: text !== ""
@@ -968,6 +977,7 @@ Window {
                     onClicked: win.keepNote()
                 }
                 Text {
+                    textFormat: Text.PlainText
                     anchors.right: sendBtn.left; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
                     visible: parent.width > 330
                     text: "⏎"
@@ -1025,11 +1035,13 @@ Window {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 1
                 Text {
+                    textFormat: Text.PlainText
                     text: win.marks.length === 0 ? app.t.browser_annotate
                           : (win.marks.length === 1 ? app.t.browser_annotate_one : app.t.browser_annotate_many.replace("%1", win.marks.length))
                     font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: win.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: app.t.browser_annotate_hint || app.t.browser_annotate_start
                     visible: win.width > 640 || win.marks.length === 0
                     font.family: "Schibsted Grotesk"; font.pixelSize: 11; color: win.c.muted
@@ -1047,7 +1059,7 @@ Window {
                         width: 24; height: 24; radius: 12
                         color: win.editing === index ? win.c.actionHover : win.ink
                         border.width: 2; border.color: win.c.overlay
-                        Text { anchors.centerIn: parent; text: parent.index + 1
+                        Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: parent.index + 1
                                font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.Bold; color: win.c.actionText }
                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: { win.keepNote(); win.openNote(parent.index, win.marks[parent.index].element) } }

@@ -46,6 +46,7 @@ ColumnLayout {
             Icon { name: block.open ? "chevronDown" : "chevronRight"; size: 12; color: block.c.muted }
             Text {
                 id: headText
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: block.summary
                 elide: Text.ElideRight
@@ -78,6 +79,7 @@ ColumnLayout {
                     spacing: 8
                     Icon { name: modelData.icon || "search"; size: 13; color: block.c.muted }
                     Text {
+                        textFormat: Text.PlainText
                         text: modelData.label
                         font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
                         color: block.c.text

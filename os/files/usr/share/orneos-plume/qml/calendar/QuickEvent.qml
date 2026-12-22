@@ -34,6 +34,7 @@ Popup {
     property string freeBusyKey: ""
     property string meet: ""
     property bool creatingMeet: false
+    property bool savingAfterMeet: false
     readonly property int fromMin: allDay ? 0 : D.minutes(from)
     readonly property int toMin: allDay ? 1440 : (D.sameDay(from, to) ? Math.max(fromMin + 15, D.minutes(to)) : 1440)
     function busyOf(email) {
@@ -61,6 +62,11 @@ Popup {
             quick.creatingMeet = false
             if (url)
                 quick.meet = url
+            else
+                plume.toast(plume.t.meet_failed)
+            const go = quick.savingAfterMeet && !!url
+            quick.savingAfterMeet = false
+            if (go && quick.visible) quick.save()
         }
     }
     readonly property var writable: agenda.calendars.filter(c => !c.readonly)
@@ -106,6 +112,7 @@ Popup {
         freeBusy = []
         meet = ""
         creatingMeet = false
+        savingAfterMeet = false
         guestField.text = ""
         titleField.text = ""
         anchorPoint = anchorItem.mapToItem(Overlay.overlay, 0, 0)
@@ -195,6 +202,15 @@ Popup {
         if (current >= 0 && current < suggestions.length) {
             apply(suggestions[current])
         }
+        // a guest typed and not yet added: invited too; the Meet link on its way: waited for
+        if (guestField.text.trim() && !guestField.add(guestField.text)) {
+            guestField.forceActiveFocus()
+            return
+        }
+        if (creatingMeet) {
+            savingAfterMeet = true
+            return
+        }
         const f = fields()
         saved = true
         saveRequested(f)
@@ -202,6 +218,7 @@ Popup {
         created(f.title)
     }
     function more() {
+        if (guestField.text.trim()) guestField.add(guestField.text)
         const f = fields()
         f.title = parsed.title
         saved = true
@@ -280,6 +297,7 @@ Popup {
                 spacing: 8
                 Icon { name: quick.problem ? "warning" : "check"; size: 14; color: quick.problem ? quick.c.danger : quick.c.action }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: quick.problem || plume.t.cal_quick_understood.replace("%1", quick.parsed.rest)
                     elide: Text.ElideRight
@@ -317,6 +335,7 @@ Popup {
                                 color: Colors.display(sug.cal.color, theme.dark)
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: sug.modelData.title
                                 elide: Text.ElideRight
@@ -324,6 +343,7 @@ Popup {
                                 color: quick.c.text
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.rightMargin: 8
                                 text: [sug.modelData.allDay ? plume.t.all_day
                                        : sug.modelData.minutes >= 60 && sug.modelData.minutes % 30 === 0
@@ -344,6 +364,7 @@ Popup {
                 spacing: 10
                 Icon { name: "clock"; size: 17; color: quick.c.muted }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: {
                         const day = D.capitalize(quick.loc.toString(quick.from, "dddd d MMMM"))
@@ -366,6 +387,7 @@ Popup {
                 spacing: 10
                 Icon { name: "repeat"; size: 17; color: quick.c.muted }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: quick.freq === "DAILY" ? plume.t.cal_repeat_daily
                           : plume.t.cal_repeat_weekly.replace("%1", quick.loc.dayName(quick.from.getDay(), Locale.LongFormat))
@@ -381,6 +403,7 @@ Popup {
                 spacing: 10
                 Icon { name: "pin"; size: 17; color: quick.c.muted }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: quick.place
                     elide: Text.ElideRight
@@ -440,20 +463,24 @@ Popup {
                         placeholderText: plume.t.cal_quick_guests
                         font.pixelSize: 14
                         property var hits: text.length > 0 ? people.suggest(text).slice(0, 5) : []
-                        function add(email) {
-                            email = email.trim().toLowerCase()
-                            if (email.indexOf("@") > 0 && quick.guests.indexOf(email) === -1)
-                                quick.guests = quick.guests.concat([email])
-                            text = ""
+                        // false when what was typed is no address: it stays there, to be corrected
+                        function add(typed) {
+                            const found = String(typed).toLowerCase().match(/[^\s<>,;:"'()]+@[^\s<>,;:"'()]+\.[^\s<>,;:"'().]{2,}/g) || []
+                            const list = quick.guests.slice()
+                            for (const email of found) if (list.indexOf(email) < 0) list.push(email)
+                            if (list.length !== quick.guests.length) quick.guests = list
+                            if (found.length) text = ""
+                            else plume.toast(plume.t.guest_wrong.replace("%1", String(typed).trim()))
+                            return found.length > 0
                         }
                         onAccepted: {
                             if (text.trim() === "")
                                 quick.save()
                             else
-                                add(hits.length ? hits[0].email : text)
+                                add(hits.length && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(text.trim()) ? hits[0].email : text)
                         }
                         Keys.onPressed: event => {
-                            if (event.key === Qt.Key_Comma || event.key === Qt.Key_Semicolon) { add(text); event.accepted = true }
+                            if (event.key === Qt.Key_Comma || event.key === Qt.Key_Semicolon) { if (text.trim()) add(text); event.accepted = true }
                             else if (event.key === Qt.Key_Backspace && text === "" && quick.guests.length) {
                                 quick.guests = quick.guests.slice(0, -1); event.accepted = true
                             }
@@ -477,8 +504,8 @@ Popup {
                                         contentItem: Column {
                                             leftPadding: 8
                                             anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-                                            Text { text: hit.modelData.name || hit.modelData.email; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: quick.c.text }
-                                            Text { text: hit.modelData.email; visible: !!hit.modelData.name; font.family: "Schibsted Grotesk"; font.pixelSize: 11; color: quick.c.muted }
+                                            Text { textFormat: Text.PlainText; text: hit.modelData.name || hit.modelData.email; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: quick.c.text }
+                                            Text { textFormat: Text.PlainText; text: hit.modelData.email; visible: !!hit.modelData.name; font.family: "Schibsted Grotesk"; font.pixelSize: 11; color: quick.c.muted }
                                         }
                                     }
                                 }
@@ -501,6 +528,7 @@ Popup {
                     onClicked: { quick.creatingMeet = true; agenda.createMeet(quick.parsed.title || plume.t.untitled) }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: !!quick.meet
                     Layout.fillWidth: true
                     text: plume.t.cal_quick_meet
@@ -534,6 +562,7 @@ Popup {
                         spacing: 8
                         Rectangle { Layout.leftMargin: 6; implicitWidth: 10; implicitHeight: 10; radius: 3; color: Colors.display(quick.calendar.color, theme.dark) }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: quick.calendar.name
                             elide: Text.ElideRight
@@ -565,6 +594,7 @@ Popup {
             Layout.leftMargin: 16
             spacing: 8
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: plume.t.cal_quick_hint
                 elide: Text.ElideRight
@@ -572,7 +602,7 @@ Popup {
                 color: quick.c.faint
             }
             OButton { text: plume.t.cal_more_options; kind: "quiet"; onClicked: quick.more() }
-            OButton { text: plume.t.save; kind: "primary"; enabled: quick.calendarId > 0; onClicked: quick.save() }
+            OButton { text: plume.t.save; kind: "primary"; enabled: quick.calendarId > 0 && !quick.savingAfterMeet; onClicked: quick.save() }
         }
     }
 }

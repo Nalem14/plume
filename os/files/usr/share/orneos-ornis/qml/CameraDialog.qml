@@ -10,6 +10,11 @@ import "components"
 
 ODialog {
     id: dialog
+    function fileUrl(path) {               // spaces, « # » and Windows paths too
+        if (!path) return ""
+        const p = String(path).replace(/\\/g, "/")
+        return (p.startsWith("/") ? "file://" : "file:///") + p.split("/").map(encodeURIComponent).join("/").replace(/^([A-Za-z])%3A/, "$1:")
+    }
     signal taken(string path)
     property string shot: ""             // the photo just taken (a local path), "" while the camera shows
     property string problem: ""
@@ -75,7 +80,7 @@ ODialog {
         Image {
             anchors.fill: parent
             visible: dialog.shot !== ""
-            source: dialog.shot !== "" ? "file://" + dialog.shot : ""
+            source: dialog.fileUrl(dialog.shot)
             fillMode: Image.PreserveAspectCrop
             cache: false
             asynchronous: true

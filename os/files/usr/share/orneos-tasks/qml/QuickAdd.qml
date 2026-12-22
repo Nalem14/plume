@@ -92,6 +92,7 @@ Rectangle {
                 Keys.onEscapePressed: { text = ""; quick.extras = ({}); quick.parent.forceActiveFocus() }
             }
             Text {
+                textFormat: Text.PlainText
                 visible: field.activeFocus && field.text === ""
                 text: app.t.new_task_hint
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12
@@ -121,7 +122,7 @@ Rectangle {
                         anchors.centerIn: parent
                         spacing: 5
                         Icon { anchors.verticalCenter: parent.verticalCenter; name: extraChip.modelData.icon; size: 13; color: quick.c.tintText }
-                        Text { anchors.verticalCenter: parent.verticalCenter; text: extraChip.modelData.text; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: quick.c.tintText }
+                        Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: extraChip.modelData.text; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: quick.c.tintText }
                         Icon { anchors.verticalCenter: parent.verticalCenter; name: "close"; size: 10; color: quick.c.tintText; opacity: extraChip.hovered ? 1 : 0.5 }
                     } }
                 }
@@ -144,7 +145,7 @@ Rectangle {
                         spacing: 5
                         Rectangle { visible: !!chip.modelData.color; anchors.verticalCenter: parent.verticalCenter; width: 8; height: 8; radius: 4; color: chip.modelData.color || "transparent" }
                         Icon { visible: !chip.modelData.color; anchors.verticalCenter: parent.verticalCenter; name: chip.modelData.icon; size: 13; color: quick.c.tintText }
-                        Text { anchors.verticalCenter: parent.verticalCenter; text: chip.modelData.text; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: quick.c.tintText }
+                        Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: chip.modelData.text; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: quick.c.tintText }
                         Icon { anchors.verticalCenter: parent.verticalCenter; name: "close"; size: 10; color: quick.c.tintText; opacity: chip.hovered ? 1 : 0.5 }
                     } }
                 }

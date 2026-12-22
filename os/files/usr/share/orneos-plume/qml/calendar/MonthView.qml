@@ -91,6 +91,7 @@ Rectangle {
             Repeater {
                 model: 7
                 Text {
+                    textFormat: Text.PlainText
                     required property int index
                     width: month.cellW; height: 32
                     leftPadding: 10; verticalAlignment: Text.AlignVCenter
@@ -177,6 +178,7 @@ Rectangle {
                                 }
                                 contentItem: Text {
                                     id: label
+                                    textFormat: Text.PlainText
                                     text: cell.day.getDate() === 1 ? cell.day.getDate() + " " + month.loc.monthName(cell.day.getMonth(), Locale.ShortFormat) : cell.day.getDate()
                                     horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                                     font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -184,6 +186,7 @@ Rectangle {
                                 }
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 visible: (week.info.hidden[cell.index] || 0) > 0 && month.fits > 0
                                 x: 10
                                 y: 32 + (month.fits - 1) * month.lineH
@@ -223,7 +226,7 @@ Rectangle {
                                 radius: 4
                                 topLeftRadius: chip.modelData.cutLeft ? 0 : 4; bottomLeftRadius: chip.modelData.cutLeft ? 0 : 4
                                 topRightRadius: chip.modelData.cutRight ? 0 : 4; bottomRightRadius: chip.modelData.cutRight ? 0 : 4
-                                color: chip.bar ? Colors.tint(chip.tone, (theme.dark ? 0.32 : 0.16) + (chip.hovered ? 0.06 : 0))
+                                color: chip.bar ? Colors.over(chip.tone, (theme.dark ? 0.32 : 0.16) + (chip.hovered ? 0.06 : 0), month.c.card)
                                                 : chip.hovered ? month.c.hover : "transparent"
                                 border.width: chip.occ.myStatus === "NEEDS-ACTION" ? 1.2 : 0
                                 border.color: chip.tone
@@ -240,6 +243,7 @@ Rectangle {
                                     border.width: chip.occ.task ? 1.3 : 0; border.color: chip.tone
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     visible: !chip.bar && (!chip.occ.allDay || !!chip.occ.time)
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: chip.occ.task ? chip.occ.time : D.hm(new Date(chip.occ.start))
@@ -247,6 +251,7 @@ Rectangle {
                                     color: month.c.muted
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: chip.width - (chip.bar ? 10 : chip.occ.allDay && !chip.occ.time ? 20 : 58)
                                     text: (chip.modelData.cutLeft ? "‹ " : "") + (chip.occ.title || plume.t.untitled)

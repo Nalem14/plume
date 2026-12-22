@@ -4,6 +4,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "keys.js" as KeyNames
 
 AbstractButton {
     id: cap
@@ -11,11 +12,12 @@ AbstractButton {
     property color tint: c.famCommunicate
     property string iconName: "plus"
     property string shortcut              // the key hint ("Ctrl N")
+    readonly property string keyText: KeyNames.keys(shortcut)
 
     implicitHeight: 40
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus
-    Accessible.name: text + (shortcut ? " (" + shortcut + ")" : "")
+    Accessible.name: text + (shortcut ? " (" + keyText + ")" : "")
 
     background: Rectangle {
         radius: 8
@@ -36,6 +38,7 @@ AbstractButton {
         Item { implicitWidth: 2 }
         Icon { name: cap.iconName; size: 18; color: cap.tint }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: cap.text
             elide: Text.ElideRight
@@ -51,8 +54,9 @@ AbstractButton {
             border.width: 1; border.color: cap.c.line
             Text {
                 id: key
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
-                text: cap.shortcut
+                text: cap.keyText
                 font.family: "JetBrains Mono"; font.pixelSize: 11
                 color: cap.c.muted
             }

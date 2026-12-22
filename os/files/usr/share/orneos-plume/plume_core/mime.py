@@ -446,7 +446,8 @@ def _when(iso, lang):
     months = {"fr": "janv. févr. mars avr. mai juin juil. août sept. oct. nov. déc.",
               "de": "Jan. Feb. März Apr. Mai Juni Juli Aug. Sept. Okt. Nov. Dez.",
               "en": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"}[lang if lang in ("fr", "de") else "en"].split()
-    return f"{d.day} {months[d.month - 1]} · {d:%H:%M}"
+    year = f" {d.year}" if d.year != datetime.now().year else ""
+    return f"{d.day} {months[d.month - 1]}{year} · {d:%H:%M}"
 
 
 def _person(a, strong=False):
@@ -835,6 +836,21 @@ def inline_images(rich, local_dir=None):
     return IMG_SRC.sub(swap, rich), parts
 
 
+def one_line(value):
+    """A header holds one line: a line feed (a mailto: link with %0A, a subject pasted from two lines) is refused by
+    EmailMessage, and nothing could be sent."""
+    return re.sub(r"\s*[\r\n\x00\x0b\x0c\x85\u2028\u2029]+\s*", " ", str(value or "")).strip()
+
+
+def safe_name(name, fallback="piece-jointe"):
+    """A file name every system takes (Windows refuses : * ? " < > | and a name that ends with a dot)."""
+    name = "".join(ch for ch in one_line(name) if ch not in '/\\:*?"<>|' and ord(ch) >= 32).strip().rstrip(". ")
+    stem, dot, ext = name.rpartition(".")
+    if len(name) > 150:
+        name = stem[:150 - len(ext) - 1] + dot + ext if dot and len(ext) <= 12 else name[:150]
+    return name.lstrip(".") or fallback
+
+
 def build(fields, sender_name, sender_email, local_dir=None):
     """(raw bytes, envelope recipients, Message-ID) of an outgoing message. fields: to, cc, bcc (lists of
     addresses), subject, body (plain text of what was written) and html (the same, formatted; optional),
@@ -843,20 +859,18 @@ def build(fields, sender_name, sender_email, local_dir=None):
     pasted ones read from local_dir."""
     msg = EmailMessage()
     msg["From"] = formataddr((sender_name or "", sender_email))
-    to = [a for a in fields.get("to", []) if a.strip()]
-    cc = [a for a in fields.get("cc", []) if a.strip()]
-    bcc = [a for a in fields.get("bcc", []) if a.strip()]
+    to, cc, bcc = ([one_line(a) for a in fields.get(k) or [] if a.strip()] for k in ("to", "cc", "bcc"))
     if to:
         msg["To"] = ", ".join(to)
     if cc:
         msg["Cc"] = ", ".join(cc)
-    msg["Subject"] = fields.get("subject", "")
+    msg["Subject"] = one_line(fields.get("subject", ""))
     msg["Date"] = format_datetime(datetime.now().astimezone())
     msg["Message-ID"] = make_msgid(domain=sender_email.split("@")[-1] if "@" in sender_email else "orneos.eu")
     if fields.get("inReplyTo"):
-        msg["In-Reply-To"] = fields["inReplyTo"]
+        msg["In-Reply-To"] = one_line(fields["inReplyTo"])
     if fields.get("references"):
-        msg["References"] = fields["references"]
+        msg["References"] = one_line(fields["references"])
     msg["User-Agent"] = "Orneos Plume"
     text = fields.get("body", "").rstrip()
     rich = fields.get("html") or _html_from_text(text)
@@ -882,7 +896,7 @@ def build(fields, sender_name, sender_email, local_dir=None):
         try:
             data = p.read_bytes()
         except OSError:
-            continue
+            continue                    # a draft is kept without it; Mail.send() refuses to send (missingFiles)
         kind, _ = mimetypes.guess_type(p.name)
         main, _, sub = (kind or "application/octet-stream").partition("/")
         if kind == "message/rfc822":

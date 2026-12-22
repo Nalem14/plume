@@ -74,6 +74,7 @@ Popup {
             color: viewer.c.card
             Text {
                 id: caption
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 width: Math.min(viewer.width - 240, implicitWidth)
                 elide: Text.ElideMiddle

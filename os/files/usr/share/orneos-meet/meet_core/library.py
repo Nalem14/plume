@@ -16,12 +16,12 @@ import datetime
 import json
 import mimetypes
 import re
+import shutil
 import sqlite3
 import threading
 import time
 import urllib.parse
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject, Property, Qt, QTimer, QUrl,
@@ -30,9 +30,11 @@ from PySide6.QtGui import QCursor, QGuiApplication, QWindow
 
 import cloud
 import freezetrail
+import links
 import system
 from qmlvalue import JsCache, js_property
 from meet_core import api, richtext
+from meet_core.pool import Pool
 from meet_core.presence import Presence
 from meet_core.store import Store
 
@@ -61,8 +63,7 @@ def first_link(text, server=""):
     """The first web address of a message (its preview under the bubble), "" for none, a GIF or a conversation
     of our cloud (a link to a message: its quote says it already)."""
     text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))   # a quote: not ours
-    m = re.search(r"https?://[^\s<>()\[\]\"']+", text)
-    url = m.group(0).rstrip(".,;:!?") if m else ""
+    url = richtext.first_url(text)
     return "" if giphy_id(url) or (server and url.startswith(server + "/call/")) else url
 
 
@@ -258,6 +259,16 @@ class MessageModel(QAbstractListModel):
         self.endInsertRows()
         self._changed([i for i in changed if i >= len(rows)])
 
+    def insert(self, i, row):
+        if i >= len(self.rows):
+            self.append([row])
+            return
+        self.beginInsertRows(QModelIndex(), i, i)
+        self.rows.insert(i, row)
+        changed = self._regroup()
+        self.endInsertRows()
+        self._changed([k for k in changed if k != i])
+
     def find(self, key):
         for i, row in enumerate(self.rows):
             if row["key"] == key:
@@ -315,7 +326,7 @@ class Library(QObject):
     openingChanged = Signal()         # a conversation with nothing here yet waits for its messages (its loading shape)
     reactorsRead = Signal(int, "QVariantMap")   # message id, {emoji: [names]} (who reacted, for the tooltip)
     pollChanged = Signal(str)
-    searchDone = Signal("QVariantList")
+    searchDone = Signal("QVariantList", str, bool)   # what was found, for which words, and whether the cloud answered
     typingChanged = Signal()
     extrasChanged = Signal()          # pinned message, scheduled, bans, breakout rooms, threads of the open one
     autoshareChanged = Signal()       # « Partager mes enregistrements dans la conversation » (Meet web's preference)
@@ -343,7 +354,18 @@ class Library(QObject):
         self._rooms_timer.setInterval(0)
         self._rooms_timer.timeout.connect(lambda: self._rooms_model.set_rows(self.rooms))
         self.changed.connect(self._rooms_timer.start)
-        self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="meet")
+        self._pool = Pool(3, "meet")
+        self._changes = Pool(1, "meet-changes")       # what the person changes, in the order they did it
+        self._transfers = Pool(2, "meet-files")       # files up and down: a big one never holds the chat back
+        self._held = []               # changes made here the cloud may not know yet (_hold): kept over what it answers
+        self._base, self._ops = None, []              # the list's sections as the cloud has them, the changes on their way
+        self._emptied = False
+        self._reads = {}              # conversations read offline → (last message, hold): told once back
+        self._reading_lock = threading.Lock()
+        self._reading = {}            # conversations whose reading is about to be told → (last message, their holds)
+        self._fetching = {}           # a file being fetched → those who wait for it
+        self._refused = {}            # a message of the outbox → how many times the cloud was too busy for it
+        self._uploaded = {}           # a file of ours sent → its name in the cloud (its message takes the row's place)
         self._ran.connect(lambda job: job(), Qt.ConnectionType.QueuedConnection)
         self._talk = None
         self._store = None
@@ -362,7 +384,7 @@ class Library(QObject):
         self._hooks = {"canManage": False, "items": []}   # its webhooks (MeetWebhooks)
         self._adding = False
         self._people = []
-        self._people_query = ""
+        self._people_query = self._people_for = ""
         self._gen = 0                 # the long poll of the open conversation (a new one stops the old)
         self._older_done = set()
         self._loading_older = False
@@ -420,6 +442,7 @@ class Library(QObject):
         self._outbox_timer = QTimer(self)
         self._outbox_timer.setInterval(20000)
         self._outbox_timer.timeout.connect(self._flush_outbox)
+        self._open_thread = ""            # the message of the outbox whose thread opens beside once it is there
         self._sending = set()             # conversations with a message on its way (one at a time: in order, never twice)
         # private replies (Talk's `private-reply`): message id → {token, name, raw} of the conversation it comes from;
         # _private_wait: the one-to-one being opened for one, {user, quote}
@@ -449,15 +472,70 @@ class Library(QObject):
         self._account_changed()
 
     # ---- plumbing ----------------------------------------------------------------------------------------
-    def _bg(self, work, then=None):
+    def _bg(self, work, then=None, pool=None):
+        """work() behind, then(its result) here; an answer for an account signed out meanwhile is dropped."""
+        talk = self._talk
+
+        def back(result):
+            if talk is self._talk:
+                then(result)
+
         def run():
             try:
                 result = work()
             except Exception as error:  # noqa: BLE001 (a failure of the network or the cloud)
                 result = error
-            if then is not None:
-                self._ran.emit(lambda: then(result))
-        return self._pool.submit(run)
+            if then is not None and where.open:          # closed: the app quits, nobody to tell any more
+                try:
+                    self._ran.emit(lambda: back(result))
+                except RuntimeError:
+                    pass
+        where = pool or self._pool
+        where.submit(run)
+
+    # ---- changes shown before the cloud has them -----------------------------------------------------------
+    def _hold(self, token, apply):
+        """A change of a conversation (apply(room); None: it is gone) made here at once: a list asked before the cloud had
+        it does not undo it. Returns the hold, for _held_done."""
+        hold = {"token": token, "apply": apply, "done": None, "changed": {}}
+        for r in self._copies(token):
+            if apply is None:
+                break
+            before = dict(r)
+            apply(r)
+            for k in set(before) | set(r):
+                if before.get(k) != r.get(k):
+                    hold["changed"].setdefault(k, (before.get(k), r.get(k)))
+        self._held.append(hold)
+        return hold
+
+    def _copies(self, token):
+        out = [r for r in self._rooms if r["token"] == token]
+        if self._room and self._room.get("token") == token and not any(r is self._room for r in out):
+            out.append(self._room)
+        return out
+
+    def _held_done(self, hold, ok):
+        """The cloud answered: the change stays (over the lists asked before now), or only it is undone."""
+        if ok:
+            hold["done"] = time.monotonic()
+            return
+        if hold in self._held:
+            self._held.remove(hold)
+        for r in self._copies(hold["token"]):
+            for k, (old, new) in hold["changed"].items():
+                if r.get(k) == new:
+                    r[k] = old
+
+    def _overlay(self, rooms, asked):
+        """The conversations the cloud gave (asked at that moment), with the changes it did not have yet."""
+        self._held = [h for h in self._held if h["done"] is None or h["done"] >= asked]
+        gone = {h["token"] for h in self._held if h["apply"] is None}
+        for h in self._held:
+            for r in rooms:
+                if h["apply"] is not None and r.get("token") == h["token"]:
+                    h["apply"](r)
+        return [r for r in rooms if r.get("token") not in gone]
 
     def talk(self):
         return self._talk
@@ -474,9 +552,13 @@ class Library(QObject):
         if self._current:                # another account: nothing of the previous one stays open
             self._close_room()
         self._gen += 1
-        self._sending, self._notified, self._counted, self._seen = set(), {}, set(), {}
+        first = self._talk is None and self._store is None
+        old_store = self._store
+        self._talk, self._store = None, None          # what still comes for the account before finds nobody
+        if old_store is not None:
+            old_store.close()
+        self._forget_account(first)
         if not account:
-            self._talk, self._store = None, None
             self.presence.stop()
             self._rooms, self._current, self._room = [], "", {}
             self.model.reset([])
@@ -490,16 +572,23 @@ class Library(QObject):
             self._store = Store(user)
         except sqlite3.Error:
             self._store = Store(user, path=system.DATA / f"meet-{uuid.uuid4().hex[:6]}.db")
+        store = self._store
+        try:
+            self._talk.know(json.loads(store.meta("features") or "null"))
+        except ValueError:
+            pass
+        self._talk.on_features = lambda known: self._features_read(store, known)
         self._rooms = self._store.rooms()
         try:                                          # the last list in sections read, until the server answers
             cached = json.loads(self.app.pref("sidebar") or "null")
         except ValueError:
             cached = None
-        if isinstance(cached, dict) and isinstance(cached.get("rooms"), dict):
+        if isinstance(cached, dict) and isinstance(cached.get("rooms"), dict) and cached.get("of", user) == user:
             self._sidebar, self._sidebar_ok = cached, True
         else:
             self._sidebar = {"sections": [], "rooms": {}, "bots": [],
                              "prefs": {"sort": self.app.pref("sort") or "activity", "list-sections": self.app.pref("list_sections") or "yes"}}
+        self._base = json.loads(json.dumps(self._sidebar))
         self._set_state("ready" if self._rooms else "loading")
         self.changed.emit()
         self._publish_badge()
@@ -513,6 +602,46 @@ class Library(QObject):
         self._beaten = ""
         self._beat()
         self.presence.start(account)
+
+    def _forget_account(self, first):
+        """Nothing of the account before stays: neither its lists, nor who it follows, nor its status."""
+        self._sending, self._notified, self._counted, self._seen = set(), {}, set(), {}
+        self._reads, self._reading = {}, {}
+        self._held, self._ops, self._base, self._fetching, self._refused, self._uploaded = [], [], None, {}, {}, {}
+        self._rooms, self._people = [], []
+        self._people_query = self._people_for = ""
+        self._missed_told, self._prefetching, self._older_done = {}, set(), set()
+        self._reactors, self._polls, self._cards, self._card_wait, self._previews = {}, {}, {}, {}, {}
+        self._private_parents, self._private_wait, self._after_create = {}, None, None
+        self._thread, self._followed, self._tags = {}, [], []
+        self._shared_loading = ""
+        self._home = {"events": [], "reminders": [], "calendars": []}
+        self._last_home = self._last_tags = self._last_sidebar = self._last_refresh = 0
+        self._my_status = {"status": "", "icon": "", "message": "", "clearAt": 0}
+        self._adding = self._loading_older = False
+        self._query = ""
+        if first:
+            return
+        if self._filter.startswith("tag:"):
+            self._filter = "all"
+        self.app.setPref("sidebar", "")
+        self.thread_model.reset([])
+        for signal in (self.addingChanged, self.homeChanged, self.tagsChanged, self.threadsChanged, self.extrasChanged,
+                       self.myStatusChanged, self.peopleChanged, self.typingChanged):
+            signal.emit()
+
+    def _features_read(self, store, known):
+        """(on a worker) What the cloud can do, just read: kept for the next start (never waited for by the window),
+        and the open conversation shows what it now can."""
+        try:
+            text = json.dumps(known)
+            changed = text != store.meta("features")
+            if changed:
+                store.set_meta("features", text)
+        except sqlite3.Error:
+            return
+        if changed:
+            self._ran.emit(self.roomChanged.emit)
 
     def set_active(self, active):
         """The window is in front (15 s between two reads of the list) or not (20 s: a call must ring soon)."""
@@ -655,15 +784,19 @@ class Library(QObject):
     def setTyping(self, on):
         # « Ne pas montrer quand j'écris » of Talk (typing privacy 1): as Talk web, nothing is sent
         talk = self._talk
-        if on and talk is not None and talk._features is not None and int(talk.config("chat", "typing-privacy", 0) or 0) == 1:
+        if on and talk is not None and int(talk.config("chat", "typing-privacy", 0) or 0) == 1:
             return
         self.presence.typing(on)
 
+    quitting = Signal()               # what is being typed goes to its draft now
+
     def shutdown(self):
+        self.quitting.emit()
         self._gen += 1
         self.presence.stop()
         self._timer.stop()
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        for pool in (self._pool, self._changes, self._transfers):
+            pool.shutdown()
 
     # ---- state for the QML -------------------------------------------------------------------------------
     @Property(str, notify=stateChanged)
@@ -690,7 +823,7 @@ class Library(QObject):
 
     @Slot(str)
     def setQuery(self, text):
-        self._query = text.strip().lower()
+        self._query = links.fold(text.strip())
         self.changed.emit()
 
     @js_property(notify=changed)
@@ -713,12 +846,12 @@ class Library(QObject):
                 continue
             if f.startswith("tag:") and f[4:] not in [str(t) for t in r.get("tagIds") or []]:
                 continue
-            if self._query and self._query not in (r.get("displayName") or "").lower():
+            if self._query and self._query not in links.fold(r.get("displayName")):
                 continue
             rows.append(self._room_row(r))
         # favourites first, then by activity (Talk's order) or by name (« Par nom », the same choice as the web)
         if (self._sidebar.get("prefs") or {}).get("sort") == "alphabetical":
-            rows.sort(key=lambda row: (not row["favorite"], row["name"].lower()))
+            rows.sort(key=lambda row: (not row["favorite"], links.fold(row["name"])))
         else:
             rows.sort(key=lambda row: (not row["favorite"], -row["activity"]))
         if self._filter == "all" and not self._query and self.sectioned:
@@ -820,34 +953,52 @@ class Library(QObject):
             if status == 200 and isinstance(data, dict):
                 rooms = data.get("rooms")
                 order = data.get("order")
-                self._sidebar = {"sections": list(data.get("sections") or []), "rooms": rooms if isinstance(rooms, dict) else {},
-                                 "order": order if isinstance(order, dict) else {},
-                                 "bots": list(data.get("bots") or []), "prefs": dict(data.get("prefs") or {})}
+                self._base = {"of": talk.user, "sections": list(data.get("sections") or []), "rooms": rooms if isinstance(rooms, dict) else {},
+                              "order": order if isinstance(order, dict) else {},
+                              "bots": list(data.get("bots") or []), "prefs": dict(data.get("prefs") or {})}
                 self._sidebar_ok = True
-            else:                      # no Meet web for this account: groups and conversations apart, no own sections
-                self._sidebar = {"sections": [], "rooms": {}, "bots": [], "prefs": {}}
+            elif status in (403, 404):  # no Meet web for this account: groups and conversations apart, no own sections
+                self._base = {"sections": [], "rooms": {}, "bots": [],
+                              "prefs": {"sort": self.app.pref("sort") or "activity", "list-sections": self.app.pref("list_sections") or "yes"}}
                 self._sidebar_ok = False
-            self.app.setPref("sidebar", json.dumps(self._sidebar) if self._sidebar_ok else "")
-            self.changed.emit()
-        self._bg(lambda: talk.sidebar(), then)
+            else:
+                return                 # the cloud is busy: the last one read stays
+            self._replay_sidebar()
+        # in the order of the changes: a list asked before one of them never comes back over it
+        self._bg(lambda: talk.sidebar(), then, self._changes)
+
+    def _replay_sidebar(self):
+        """What the cloud has, with the changes still on their way."""
+        self._sidebar = json.loads(json.dumps(self._base))
+        for op in self._ops:
+            op(self._sidebar)
+        self.app.setPref("sidebar", json.dumps(self._base) if self._sidebar_ok else "")
+        self.changed.emit()
 
     def _sidebar_change(self, apply, call, revert=None):
-        """Changed here at once, then on the server; put back if it refuses."""
-        before = json.loads(json.dumps(self._sidebar))
+        """Changed here at once, then on the server; only this change is undone if it refuses."""
+        talk = self._talk
+        if talk is None:
+            return
+        if self._base is None:
+            self._base = json.loads(json.dumps(self._sidebar))
+
+        def op(sidebar):
+            apply(sidebar)
+        self._ops.append(op)
         apply(self._sidebar)
         self.changed.emit()
-        talk = self._talk
 
         def then(result):
             status = result[0] if isinstance(result, tuple) else 0
+            if op in self._ops:
+                self._ops.remove(op)
             if status in (200, 201):
-                self.app.setPref("sidebar", json.dumps(self._sidebar))
-                return
-            self._sidebar = before
-            self.changed.emit()
-            self.done.emit("sections", False, self._t["offline_action"] if status == 0 else self._t["room_action_failed"])
-        if talk is not None:
-            self._bg(lambda: call(talk), then)
+                op(self._base)
+            self._replay_sidebar()
+            if status not in (200, 201):
+                self.done.emit("sections", False, self._t["offline_action"] if status == 0 else self._t["room_action_failed"])
+        self._bg(lambda: call(talk), then, self._changes)
 
     @Slot(str, int)
     def foldSection(self, key, section_id):
@@ -880,16 +1031,16 @@ class Library(QObject):
         def then(result):
             status, data = result if isinstance(result, tuple) else (0, None)
             if status in (200, 201) and isinstance(data, dict) and data.get("id"):
-                self._sidebar["sections"].append({"id": int(data["id"]), "name": data.get("name") or name, "collapsed": False})
+                self._base["sections"].append({"id": int(data["id"]), "name": data.get("name") or name, "collapsed": False})
                 if self._folded("groups"):
-                    self._sidebar["prefs"]["fold-groups"] = "no"
-                    self._bg(lambda: talk.set_meet_pref("fold-groups", "no"))
-                self.changed.emit()
+                    self._base["prefs"]["fold-groups"] = "no"
+                    self._bg(lambda: talk.set_meet_pref("fold-groups", "no"), pool=self._changes)
+                self._replay_sidebar()
                 if token:
                     self.placeRoom(token, int(data["id"]))
                 return
             self.done.emit("sections", False, self._t["offline_action"] if status == 0 else self._t["section_limit"])
-        self._bg(lambda: talk.create_section(name), then)
+        self._bg(lambda: talk.create_section(name), then, self._changes)
 
     @Slot(int, str)
     def renameSection(self, section_id, name):
@@ -913,15 +1064,17 @@ class Library(QObject):
         if i == j:
             return
 
+        ids.insert(j, ids.pop(i))
+
         def apply(sb):
-            sb["sections"].insert(j, sb["sections"].pop(i))
-        self._sidebar_change(apply, lambda t: t.order_sections([int(x["id"]) for x in self._sidebar["sections"]]))
+            sb["sections"].sort(key=lambda x: ids.index(int(x["id"])) if int(x["id"]) in ids else len(ids))
+        self._sidebar_change(apply, lambda t: t.order_sections(ids))
 
     @Slot(int)
     def deleteSection(self, section_id):
         def apply(sb):
             sb["sections"] = [x for x in sb["sections"] if int(x["id"]) != section_id]
-            sb["rooms"] = {k: v for k, v in sb["rooms"].items() if int(v) != section_id}
+            sb["rooms"] = {k: v for k, v in sb["rooms"].items() if int(v or 0) != section_id}
         self._sidebar_change(apply, lambda t: t.delete_section(section_id))
 
     @Slot(str, int)
@@ -994,7 +1147,7 @@ class Library(QObject):
     @Slot(int, str)
     def forward(self, message_id, token):
         """A message to another conversation: its text as the others read it, its files shared there again."""
-        row = next((r for r in self.model.rows if r["id"] == message_id), None)
+        row = self._find_row(message_id)
         talk = self._talk
         if row is None or talk is None or not token or not self._store:
             return
@@ -1054,6 +1207,11 @@ class Library(QObject):
             "public": int(r.get("type") or 0) == api.PUBLIC, "event": r.get("objectType") == "event",
             "muted": int(r.get("notificationLevel") or 0) == api.NOTIFY_NEVER,
             "breakout": r.get("objectType") == "room",
+            # what the menu of the list offers, without opening the conversation
+            "canCall": (bool(r.get("canStartCall", True)) or bool(r.get("hasCall"))) and r.get("type") not in (api.NOTE_TO_SELF, api.CHANGELOG),
+            "canLeave": bool(r.get("canLeaveConversation", True)),
+            "canDelete": bool(r.get("canDeleteConversation")),
+            "link": f"{self._talk.server}/call/{r['token']}" if self._talk else "",
         }
 
     @Property(str, notify=roomChanged)
@@ -1071,12 +1229,8 @@ class Library(QObject):
         row.update({
             "moderator": ptype in (api.OWNER, api.MODERATOR, api.GUEST_MODERATOR),
             "owner": ptype == api.OWNER,
-            "canCall": bool(r.get("canStartCall", True)) or bool(r.get("hasCall")),
             "canPost": not r.get("readOnly") and bool(perms & 128 or perms == 0),
-            "canLeave": bool(r.get("canLeaveConversation", True)),
-            "canDelete": bool(r.get("canDeleteConversation")),
             "hasPassword": bool(r.get("hasPassword")),
-            "link": f"{self._talk.server}/call/{r['token']}" if self._talk else "",
             "participants": len(self._participants),
             "callStart": int(r.get("callStartTime") or 0),
             "partner": r.get("name") if int(r.get("type") or 0) == api.ONE_TO_ONE else "",
@@ -1290,6 +1444,11 @@ class Library(QObject):
         self._hook_edit(hook_id, lambda h: dict(h, avatar=""))
         self._hook_call(lambda t, k: t.remove_webhook_avatar(k, hook_id), before, self._hook_saved)
 
+    @Property(str, notify=peopleChanged)
+    def peopleFor(self):
+        """The words the people shown were searched with (Enter waits for those of what is typed)."""
+        return self._people_for
+
     @js_property(notify=peopleChanged)
     def people(self):
         return self._people
@@ -1328,15 +1487,24 @@ class Library(QObject):
 
         def work():
             talk.features()
-            return talk.rooms()
+            asked = time.monotonic()
+            return talk.rooms(), asked
 
         def then(result):
-            if isinstance(result, Exception) or talk is not self._talk:
+            if isinstance(result, Exception):
                 return
-            status, rooms = result
+            (status, rooms), asked = result
             if status == 200 and isinstance(rooms, list):
-                self._got_rooms(rooms)
+                rooms = [r for r in rooms if isinstance(r, dict) and r.get("token")]
+                if not rooms and self._rooms and not self._emptied:
+                    self._emptied = True         # every conversation gone at once (their messages, what waits to be
+                    return                       # sent): believed the second time only
+                self._emptied = False
+                back = self._state != "ready"
+                self._got_rooms(rooms, asked)
                 self._set_state("ready")
+                if back:
+                    self._flush_outbox()         # online again: what waited leaves now
                 if time.time() - self._last_home > 300:
                     self.loadHome()
                 if time.time() - self._last_tags > 300 and talk.has("conversation-tags"):
@@ -1347,20 +1515,25 @@ class Library(QObject):
                 self._set_state("signed_out")
         self._bg(work, then)
 
-    def _got_rooms(self, rooms):
+    def _got_rooms(self, rooms, asked=None):
         before = {r["token"]: r for r in self._rooms}
         rooms.sort(key=lambda r: -int(r.get("lastActivity") or 0))
+        given = rooms
+        # one being left stays in the copy until the cloud says so (its messages would be lost if it refuses)
+        rooms = self._overlay(rooms, time.monotonic() if asked is None else asked)
         if rooms == self._rooms:
             return                      # the read every 15 s, most often: nothing changed, nothing to redraw
         self._rooms = rooms
         if self._store:
-            self._store.put_rooms(rooms)
+            self._store.put_rooms(given)
         for r in rooms:
             old = before.get(r["token"])
+            if old is None and before and int(r.get("type") or 0) not in (api.CHANGELOG, api.NOTE_TO_SELF):
+                old = {}                # someone writes or calls for the first time: told as the others are
             self._ring_check(r, old)
             last = r.get("lastMessage") or {}
             # something new elsewhere: told to the agent (notifications), once per message
-            if old and isinstance(last, dict) and last.get("id") and r.get("unreadMessages") and \
+            if old is not None and isinstance(last, dict) and last.get("id") and r.get("unreadMessages") and \
                     (r["token"] != self._current or not self._active) and \
                     int(last.get("id")) > int(self._notified.get(r["token"], (old.get("lastMessage") or {}).get("id") or 0)):
                 self._notified[r["token"]] = int(last["id"])
@@ -1415,7 +1588,7 @@ class Library(QObject):
         kept here beside them: a row is made with its card, at its height. Asked after (meet.card), a card came once
         the row was there and made it hundreds of pixels taller: the list jumped, and rows that change height
         after they are made are how Meet's list froze Plume (19/12)."""
-        if not self._store or talk is None:
+        if not self._store or talk is None or talk is not self._talk:
             return
         self._fetch_previews(talk, messages)
         ids = [int(m["id"]) for m in messages if isinstance(m, dict) and m.get("actorType") == "bots" and int(m.get("id") or 0) > 0]
@@ -1604,7 +1777,7 @@ class Library(QObject):
         if int(r.get("participantFlags") or 0) & api.IN_CALL:     # already in it (another device: no ring here)
             return
         start = int(r.get("callStartTime") or 0)
-        if start and time.time() - start > 90:
+        if start and (self._talk.now() if self._talk else time.time()) - start > 90:
             return
         last = r.get("lastMessage") or {}
         if isinstance(last, dict) and last.get("systemMessage") == "call_started" and \
@@ -1665,12 +1838,14 @@ class Library(QObject):
         self.settingsChanged.emit()
         self.sharedChanged.emit()
         self._loading_older = False
+        self._older_done.discard(token)               # the list starts again from the copy here: older ones to ask again
+        self._shared_loading = ""
         self._extras = {"pinned": {}, "scheduled": [], "bans": [], "breakout": [], "threads": [], "recordings": []}
         self.extrasChanged.emit()
         self._away_line = False
         cached = self._store.messages(token) if self._store else []
         self._take_cards(token, cached)
-        self.model.reset(self._rows(cached, pending=self._store.outbox(token) if self._store else []))
+        self.model.reset(self._rows(cached, pending=self._waiting(token)))
         self._set_opening(not self.model.rows)
         self.firstUnreadChanged.emit()
         self.roomChanged.emit()
@@ -1682,14 +1857,15 @@ class Library(QObject):
         self._poll(token, gen, catch_up=True)
 
         def work():
+            asked = time.monotonic()
             status, room = talk.room(token)
             status_p, participants = talk.participants(token)
-            return status, room, status_p, participants, _bots_of(talk, token), _hooks_of(talk, token)
+            return status, room, status_p, participants, _bots_of(talk, token), _hooks_of(talk, token), asked
 
         def then(result):
             if isinstance(result, Exception) or gen != self._gen:
                 return
-            status, room, status_p, participants, bots, hooks = result
+            status, room, status_p, participants, bots, hooks, asked = result
             if bots is not None:
                 self._bots = bots
             self._set_hooks(hooks)
@@ -1701,6 +1877,7 @@ class Library(QObject):
             if status == 200 and isinstance(room, dict):
                 if self._caught == gen and self._active:     # already read here: the badge does not come back
                     room.update({"unreadMessages": 0, "unreadMention": False, "unreadMentionDirect": False})
+                self._overlay([room], asked)
                 self._room = room
                 if self._store:
                     self._store.put_room(room)
@@ -1726,7 +1903,7 @@ class Library(QObject):
             if reset and self._store:
                 self._store.replace_messages(token, [])
                 self._merge(token, messages)
-                self.model.reset(self._rows(self._store.messages(token), pending=self._store.outbox(token)))
+                self.model.reset(self._rows(self._store.messages(token), pending=self._waiting(token)))
                 self._set_detached(False)
             else:
                 self._merge(token, messages)
@@ -1795,7 +1972,7 @@ class Library(QObject):
         self._set_detached(False)
         cached = self._store.messages(token) if self._store else []
         self._take_cards(token, cached)
-        self.model.reset(self._rows(cached, pending=self._store.outbox(token) if self._store else []))
+        self.model.reset(self._rows(cached, pending=self._waiting(token)))
         self._older_done.discard(token)
         self.latestShown.emit()
 
@@ -1844,37 +2021,70 @@ class Library(QObject):
     def _poll(self, token, gen, catch_up=False):
         """The long poll of the open conversation, on its own thread (it waits up to 30 s). catch_up: first what
         came since the copy here (just opened), at once."""
-        talk = self._talk
+        talk, store = self._talk, self._store
+
+        def here():
+            return gen == self._gen and talk is self._talk
+
+        def nap(seconds):
+            until = time.monotonic() + seconds
+            while here() and time.monotonic() < until:
+                time.sleep(0.25)
+
+        def newest_known():
+            try:
+                return max(store.last_id(token) if store else 0, self._seen.get(token, 0))
+            except sqlite3.Error:
+                return self._seen.get(token, 0)
 
         def loop():
-            last = max(self._store.last_id(token) if self._store else 0, self._seen.get(token, 0))
+            last = newest_known()
             if catch_up:
                 try:
                     result = self._fetch_new(talk, token)
                 except Exception:  # noqa: BLE001 (the network)
                     result = None
-                if gen != self._gen:
+                if not here():
                     return
                 self._ran.emit(lambda: self._caught_up(token, gen, result))
                 if result is not None and result[0]:
                     newest = max(int(m.get("id") or 0) for m in result[0])
                     last = newest if result[1] else max(last, newest)
-            while gen == self._gen and talk is self._talk:
-                status, messages = talk.messages(token, last, future=True, timeout=30)
-                if gen != self._gen:
+            told = False
+            while here():
+                began = time.monotonic()
+                try:
+                    status, messages = talk.messages(token, last, future=True, timeout=30)
+                    messages = [m for m in messages if isinstance(m, dict) and int(m.get("id") or 0) > 0]
+                except Exception:  # noqa: BLE001 (whatever comes, the open conversation goes on listening)
+                    status, messages = 0, []
+                if not here():
                     return
                 if status == 200 and messages:
-                    last = max([last] + [int(m.get("id") or 0) for m in messages])
+                    last = max([last] + [int(m["id"]) for m in messages])
                     self._fetch_cards(talk, token, messages)
                     self._ran.emit(lambda m=messages: self._arrived(token, gen, m))
                 elif status in (304, 200):
+                    if time.monotonic() - began < 1:       # answered without waiting: never in a tight loop
+                        nap(2)
+                elif status in (403, 404, 412):
+                    # gone (the list closes it), or its lobby closed: it goes on once the lobby opens
+                    if not told:
+                        told = True
+                        self._ran.emit(self.refresh)
+                    nap(10)
                     continue
-                elif status == 404 or status == 412:
-                    self._ran.emit(self.refresh)
-                    return
                 else:                               # offline, or the cloud is busy: again in a while
-                    time.sleep(5)
-        threading.Thread(target=loop, daemon=True, name="meet-poll").start()
+                    nap(5)
+                    continue
+                told = False
+
+        def run():
+            try:
+                loop()
+            except RuntimeError:                    # the app quits: its objects are gone
+                pass
+        threading.Thread(target=run, daemon=True, name="meet-poll").start()
 
     def _tell(self, r, last, mention=None):
         """arrived(): a message of conversation r to notify (bundle.py decides, with Plume's Notifications)."""
@@ -1964,24 +2174,29 @@ class Library(QObject):
         def then(result):
             if isinstance(result, Exception) or token != self._current:
                 return
-            (status, room), (status_p, participants), bots, hooks = result
+            (status, room), (status_p, participants), bots, hooks, asked = result
             if bots is not None:
                 self._bots = bots
             self._set_hooks(hooks)
             if status == 200 and isinstance(room, dict):
+                self._overlay([room], asked)
                 self._room = room
             if status_p == 200 and isinstance(participants, list):
                 self._participants = participants
             self.roomChanged.emit()
             self._load_extras(token)
-        self._bg(lambda: (talk.room(token), talk.participants(token), _bots_of(talk, token), _hooks_of(talk, token)), then)
+        asked = time.monotonic()
+        self._bg(lambda: (talk.room(token), talk.participants(token), _bots_of(talk, token), _hooks_of(talk, token), asked), then)
 
-    def _merge(self, token, messages):
-        """New messages and updates of older ones, into the store and the model."""
+    def _merge(self, token, messages, keep=True):
+        """New messages and updates of older ones, into the store and the model. keep=False: a message of ours the
+        cloud just took: shown, not in the copy yet. What the others wrote just before it may not be here: the next
+        read, which starts from the copy, brings both (the copy jumped over theirs, never seen on this computer)."""
         if not messages:
             return
         self._take_cards(token, messages)
-        self._seen[token] = max([self._seen.get(token, 0)] + [int(m.get("id") or 0) for m in messages])
+        if keep:
+            self._seen[token] = max([self._seen.get(token, 0)] + [int(m.get("id") or 0) for m in messages])
         updates = []
         new = []
         for m in messages:
@@ -1991,15 +2206,22 @@ class Library(QObject):
                     updates.append(parent)
             else:
                 new.append(m)
-        if self._store:
-            self._store.put_messages(token, new + updates)
+        for p in updates:                 # an update does not say what its message answered: known here
+            if not isinstance(p.get("parent"), dict):
+                i = self.model.find(str(p["id"])) if token == self._current else -1
+                old = self.model.rows[i]["_raw"] if i >= 0 else self._store.message(token, p["id"]) if self._store else None
+                if old and isinstance(old.get("parent"), dict):
+                    p["parent"] = old["parent"]
+        if self._store and keep:
+            self._store.put_messages(token, new, updates)
         if token != self._current:
             return
         for p in updates:
             self._reactors.pop((token, int(p["id"])), None)
-            i = self.model.find(str(p["id"]))
-            if i >= 0:
-                self.model.replace(i, self._row(p, self.model.rows[i - 1] if i > 0 else None))
+            for model in (self.model, self.thread_model):
+                i = model.find(str(p["id"]))
+                if i >= 0:
+                    model.replace(i, self._row(p, model.rows[i - 1] if i > 0 else None))
         known = {row["id"] for row in self.model.rows if row["id"]}
         for m in new:
             if in_thread(m) and int(m["id"]) not in self._counted:
@@ -2007,14 +2229,22 @@ class Library(QObject):
                 i = self.model.find(str(int(m["threadId"])))
                 if i >= 0:
                     row = dict(self.model.rows[i])
-                    row["threadReplies"] = row["threadReplies"] + 1
+                    # in its copy here too: the cloud does not send the first message again for a new answer
+                    raw = dict(row["_raw"], threadReplies=int(row["threadReplies"] or 0) + 1)
+                    row.update(threadReplies=raw["threadReplies"], _raw=raw)
                     self.model.replace(i, row)
+                    if self._store:
+                        self._store.put_messages(token, [], [raw])
             # an answer in the thread open beside the chat: there at once (ours is there already)
             if in_thread(m) and self._thread.get("token") == token and int(m["threadId"]) == self._thread.get("id") \
-                    and self.thread_model.find(str(m["id"])) < 0 \
-                    and not (m.get("referenceId") and self.thread_model.find("ref:" + m["referenceId"]) >= 0):
+                    and self.thread_model.find(str(m["id"])) < 0:
+                i = self.thread_model.find("ref:" + m["referenceId"]) if m.get("referenceId") else -1
+                if i >= 0:                  # ours, shown on its way: the cloud's copy takes its place
+                    self.thread_model.remove(i)
+                self._upload_arrived(self.thread_model, m)
                 rows = self.thread_model.rows
-                self.thread_model.append([self._row(m, rows[-1] if rows else None)])
+                at = next((n for n, r in enumerate(rows) if r["id"] > int(m["id"]) or not r["id"]), len(rows))
+                self.thread_model.insert(at, self._row(m, rows[at - 1] if at else None))
         new = [m for m in new if not in_thread(m)]
         fresh = [m for m in sorted(new, key=lambda m: int(m["id"])) if int(m["id"]) not in known]
         if not fresh:
@@ -2028,26 +2258,30 @@ class Library(QObject):
         if others:
             self.arrivedHere.emit(others)
         # a pending message the cloud now has: the cloud's copy takes its place
-        me = self._talk.user if self._talk else ""
         for m in fresh:
             ref = m.get("referenceId")
             if ref:
                 i = self.model.find("ref:" + ref)
                 if i >= 0:
                     self.model.remove(i)
-            # one of our files: the oldest file on its way (Talk keeps no referenceId on a share)
-            params = m.get("messageParameters")
-            if m.get("actorId") == me and isinstance(params, dict) and any(
-                    isinstance(p, dict) and p.get("type") == "file" for p in params.values()):
-                i = next((n for n, row in enumerate(self.model.rows) if row.get("upload")), -1)
-                if i >= 0:
-                    self.model.remove(i)
+            self._upload_arrived(self.model, m)
         # older than what is shown (the first load): the whole list again
         first_shown = next((row["id"] for row in self.model.rows if row["id"]), 0)
         if first_shown and int(fresh[0]["id"]) < first_shown:
             cached = self._store.messages(token) if self._store else fresh
-            self.model.reset(self._rows(cached, pending=self._store.outbox(token) if self._store else []))
+            self.model.reset(self._rows(cached, pending=self._waiting(token)))
             self._set_detached(False)
+            return
+        # one that came after a newer one is shown already (ours, answered first): at its place, never under it
+        late = [m for m in fresh if any(row["id"] > int(m["id"]) for row in self.model.rows)]
+        for m in late:
+            at = next(n for n, row in enumerate(self.model.rows) if row["id"] > int(m["id"]) or not row["id"])
+            self.model.insert(at, self._row(m, self.model.rows[at - 1] if at else None))
+            after = self.model.rows[at + 1]
+            if after.get("_raw", {}).get("id"):
+                self.model.replace(at + 1, self._row(after["_raw"], self.model.rows[at]))
+        fresh = [m for m in fresh if m not in late]
+        if not fresh:
             return
         pending = [row for row in self.model.rows if row["pending"] or row["failed"]]
         for row in pending:
@@ -2060,6 +2294,20 @@ class Library(QObject):
             previous = row
         self.model.append(rows)
         self.model.append(pending)
+
+    def _upload_arrived(self, model, m):
+        """One of our files came back from the cloud: the one shown on its way leaves its place, found by its name (Talk
+        keeps no referenceId on a share), else the oldest already sent."""
+        params = m.get("messageParameters")
+        if m.get("actorId") != (self._talk.user if self._talk else "") or not isinstance(params, dict):
+            return
+        sent = {p.get("name") for p in params.values() if isinstance(p, dict) and p.get("type") == "file"}
+        ups = [n for n, row in enumerate(model.rows) if row.get("upload") and not row["failed"]] if sent else []
+        i = next((n for n in ups if (self._uploaded.get(model.rows[n]["ref"]) or model.rows[n]["files"][0]["name"]) in sent),
+                 next((n for n in ups if model.rows[n]["ref"] in self._uploaded), -1))
+        if i >= 0:
+            self._uploaded.pop(model.rows[i]["ref"], None)
+            model.remove(i)
 
     # ---- the trail of a freeze (freezetrail.py): the list's steps, noted by ChatPane ----------------------------
     @Slot(str, str)
@@ -2083,16 +2331,15 @@ class Library(QObject):
         talk = self._talk
 
         def then(result):
+            if gen != self._gen:
+                return                    # another conversation since: its own reading goes on
             self._loading_older = False
-            if isinstance(result, Exception) or gen != self._gen:
+            if isinstance(result, Exception):
                 return
-            status, messages = result
-            if not isinstance(messages, list):
-                messages = []
-            shown = [m for m in messages if m.get("systemMessage") not in UPDATES and not in_thread(m) and int(m["id"]) < first]
-            if status != 200 or not shown:
-                if status in (200, 304):
-                    self._older_done.add(token)
+            shown, over = result
+            if over:
+                self._older_done.add(token)
+            if not shown:
                 return
             shown.sort(key=lambda m: int(m["id"]))
             self._take_cards(token, shown)
@@ -2107,10 +2354,21 @@ class Library(QObject):
             self.model.prepend(rows)
             self.olderLoaded.emit(len(rows))
         def work():
-            result = talk.messages(token, first, future=False, limit=100)
-            if result[0] == 200 and isinstance(result[1], list):
-                self._fetch_cards(talk, token, result[1])
-            return result
+            # a page may hold nothing to show (a hundred reactions, the answers of a thread): the one before it then
+            before = first
+            for _ in range(20):
+                status, messages = talk.messages(token, before, future=False, limit=100)
+                if status not in (200, 304):
+                    return [], False
+                ids = [int(m["id"]) for m in messages if int(m["id"]) < before]
+                if not ids:
+                    return [], True
+                shown = [m for m in messages if m.get("systemMessage") not in UPDATES and not in_thread(m) and int(m["id"]) < before]
+                if shown:
+                    self._fetch_cards(talk, token, shown)
+                    return shown, False
+                before = min(ids)
+            return [], False
         self._bg(work, then)
 
     def _raw(self, row):
@@ -2193,19 +2451,36 @@ class Library(QObject):
         }
         return row
 
+    def _waiting(self, token, thread=0):
+        """What waits to be sent in this conversation (or in one of its threads), for the rows."""
+        return [p for p in self._store.outbox(token) if int(p.get("thread") or 0) == thread] if self._store else []
+
     def _pending_row(self, p, previous):
         me = self._talk.user if self._talk else ""
         fake = {"id": 0, "actorType": "users", "actorId": me, "actorDisplayName": self.app.profile.get("name", me),
                 "timestamp": p.get("at") or int(time.time()), "message": p.get("message", ""), "messageParameters": {},
                 "messageType": "comment", "isReplyable": False, "referenceId": p["ref"], "markdown": True}
         if p.get("replyTo"):
-            parent = next((r["_raw"] for r in self.model.rows if r["id"] == p["replyTo"]), None)
+            parent = (self._find_row(p["replyTo"]) or {}).get("_raw")
             if parent is None and p["replyTo"] in self._private_parents:
                 parent = self._private_parents[p["replyTo"]]["raw"]
+            if parent is None and self._store and not p.get("replyToToken"):
+                parent = self._store.message(self._current, p["replyTo"])
             if parent:
                 fake["parent"] = parent
         row = self._row(fake, previous)
         row.update({"key": "ref:" + p["ref"], "id": 0, "pending": not p.get("failed"), "failed": bool(p.get("failed"))})
+        if p.get("file"):
+            path = Path(p["file"])
+            try:
+                size = path.stat().st_size
+            except OSError:
+                size = 0
+            kind = p.get("mime") or "application/octet-stream"
+            row["files"] = [{"id": "", "name": p.get("name") or path.name, "size": size, "mime": kind,
+                             "local": QUrl.fromLocalFile(str(path)).toString(), "preview": kind.startswith("image/"), "path": ""}]
+            row["voice"], row["upload"] = bool(p.get("voice")), True   # Talk gives no referenceId back on a share (_merge)
+            row["link"], row["gif"] = "", ""
         return row
 
     def _mark_read(self, token, force=False):
@@ -2217,14 +2492,54 @@ class Library(QObject):
         last = max([row["id"] for row in self.model.rows if row["id"]]
                    + [self._store.last_id(token) if self._store else 0, self._seen.get(token, 0),
                       int((r.get("lastMessage") or {}).get("id") or 0) if isinstance(r.get("lastMessage"), dict) else 0])
-        r["unreadMessages"], r["unreadMention"], r["unreadMentionDirect"] = 0, False, False
-        for room in self._rooms:
-            if room["token"] == token:
+        self._read_until(token, last)
+
+    def _read_until(self, token, last):
+        def read(room):
+            newest = room.get("lastMessage")
+            if not isinstance(newest, dict) or int(newest.get("id") or 0) <= last:
                 room.update({"unreadMessages": 0, "unreadMention": False, "unreadMentionDirect": False})
+            room["lastReadMessage"] = max(int(room.get("lastReadMessage") or 0), last)
+        hold = self._hold(token, read)
         self.changed.emit()
         self._publish_badge()
         talk = self._talk
-        self._bg(lambda: talk.mark_read(token, last or None))
+        if token in self._reads:
+            self._held_done(self._reads.pop(token)[1], True)
+        # one call for what comes in a burst: one each, the last ones were told long after the conversation was left, and
+        # it opened again far above what had been read
+        with self._reading_lock:
+            waiting = self._reading.get(token)
+            if waiting:
+                waiting["last"] = max(waiting["last"], last)
+                waiting["holds"].append(hold)
+                return
+            told = self._reading[token] = {"last": last, "holds": [hold]}
+
+        def work():
+            with self._reading_lock:            # what is read from here on is told by the next call
+                self._reading.pop(token, None)
+            return talk.mark_read(token, told["last"] or None)
+
+        def then(result):
+            status = result[0] if isinstance(result, tuple) else 0
+            for h in told["holds"][:-1]:
+                self._held_done(h, True)
+            if status == 0:                   # offline: read all the same, told to the cloud once it is back
+                self._reads[token] = (told["last"], told["holds"][-1])
+            else:
+                self._held_done(told["holds"][-1], status == 200)
+        self._bg(work, then, self._changes)
+
+    @Slot(str)
+    def markRead(self, token):
+        """« Marquer comme lu » on a conversation of the list, without opening it."""
+        r = next((r for r in self._rooms if r["token"] == token), None)
+        if r is None or self._talk is None:
+            return
+        last = r.get("lastMessage") if isinstance(r.get("lastMessage"), dict) else {}
+        self._notified[token] = max(int(self._notified.get(token, 0)), int(last.get("id") or 0))
+        self._read_until(token, max(int(last.get("id") or 0), self._store.last_id(token) if self._store else 0))
 
     # ---- writing -----------------------------------------------------------------------------------------
     @Slot(str, int, bool)
@@ -2242,42 +2557,154 @@ class Library(QObject):
         self.model.append([self._pending_row(p, self.model.rows[-1] if self.model.rows else None)])
         self._send_next(token)
 
+    # the cloud is busy, or the account's session is being made again: not a refusal, sent again later
+    LATER = (0, 401, 408, 423, 425, 429, 500, 502, 503, 504)
+
     def _send_next(self, token):
         """The oldest message of the outbox of this conversation, unless one is already on its way: the next
-        one leaves once it is through. A slow answer is never sent again by the outbox timer meanwhile."""
-        talk = self._talk
-        if talk is None or not self._store or token in self._sending:
+        one leaves once it is through. A slow answer is never sent again by the outbox timer meanwhile. The files
+        have their own turn: a big one does not hold back what is written after it."""
+        self._send_one(token, False)
+        self._send_one(token, True)
+
+    def _send_one(self, token, files):
+        talk, store = self._talk, self._store
+        if talk is None or not store or (token, files) in self._sending:
             return
-        p = next((p for p in self._store.outbox(token) if not p["failed"]), None)
+        p = next((p for p in store.outbox(token) if not p["failed"] and bool(p.get("file")) == files), None)
         if p is None:
             return
-        self._sending.add(token)
+        self._sending.add((token, files))
+        ref, thread = p["ref"], int(p.get("thread") or 0)
 
         def then(result):
-            self._sending.discard(token)
-            if talk is not self._talk:
-                return
+            self._sending.discard((token, files))
             status, data = result if isinstance(result, tuple) else (0, None)
             if status in (200, 201):
-                self._store.sent(p["ref"])
-                if isinstance(data, dict) and data.get("id") and token == self._current:
-                    self._merge(token, [data])
-                self._send_next(token)
+                self._refused.pop(ref, None)
+                store.sent(ref)
+                if files:
+                    self._uploaded[ref] = data
+                elif isinstance(data, dict) and data.get("id"):
+                    self._sent(token, thread, ref, data)
+                    if p.get("title"):
+                        self._load_extras(token)
+                        if ref == self._open_thread and token == self._current:
+                            self.openThread(int(data.get("threadId") or data["id"]), p["title"])
+                self._send_one(token, files)
                 return
-            if status == 0:
-                self._store.tried(p["ref"])            # offline: the outbox sends it later
-                return
+            if status in self.LATER:
+                store.tried(ref)                    # offline: the outbox sends it later
+                if status:
+                    self._refused[ref] = self._refused.get(ref, 0) + 1
+                if self._refused.get(ref, 0) < 12:
+                    return
             # refused (read-only, removed from the conversation, too long…): the message stays, marked
-            self._store.tried(p["ref"], failed=True)
-            i = self.model.find("ref:" + p["ref"])
+            self._refused.pop(ref, None)
+            store.tried(ref, failed=True)
+            self._mark("ref:" + ref, False)
+            said = data if isinstance(data, str) and files else ""
+            self.done.emit("share" if files else "send", False, said or self._t["share_failed" if files else "send_failed"])
+            self._send_one(token, files)
+        if files:
+            self._bg(lambda: self._share(talk, store, token, p), then, self._transfers)
+        else:
+            self._bg(lambda: self._post(talk, store, token, p), then)
+
+    def _sent(self, token, thread, ref, data):
+        """The cloud's copy of a message of ours takes the place of the one shown on its way."""
+        if thread and self._thread.get("token") == token and self._thread.get("id") == thread:
+            i = self.thread_model.find("ref:" + ref)
             if i >= 0:
-                row = dict(self.model.rows[i])
-                row.update({"pending": False, "failed": True})
-                self.model.replace(i, row)
-            self.done.emit("send", False, self._t["send_failed"])
-            self._send_next(token)
-        self._bg(lambda: talk.send(token, p["message"], p.get("replyTo") or 0, p.get("silent", False), p["ref"],
-                                   reply_token=p.get("replyToToken") or ""), then)
+                if self.thread_model.find(str(data["id"])) >= 0:
+                    self.thread_model.remove(i)
+                else:
+                    self.thread_model.replace(i, self._row(data, self.thread_model.rows[i - 1] if i > 0 else None))
+        self._merge(token, [data], keep=False)
+        i = self.model.find("ref:" + ref) if token == self._current else -1
+        if i >= 0:
+            self.model.remove(i)
+
+    def _mark(self, key, pending):
+        for model in (self.model, self.thread_model):
+            i = model.find(key)
+            if i >= 0:
+                model.replace(i, dict(model.rows[i], pending=pending, failed=not pending))
+
+    @staticmethod
+    def _post(talk, store, token, p):
+        """(on a worker) One message sent. Tried before with no answer, it may have arrived all the same: looked for in
+        the conversation by its reference first, never sent twice."""
+        if p["tries"]:
+            last = store.last_id(token)
+            status, messages = talk.messages(token, last, future=True, timeout=0, limit=200, mark_notifications=False) if last \
+                else talk.messages(token, 0, future=False, limit=50)
+            if status not in (200, 304):
+                return (status if status in Library.LATER else 0), None
+            for m in messages:
+                if isinstance(m, dict) and m.get("referenceId") == p["ref"] and not m.get("systemMessage"):
+                    return 200, m
+        return talk.send(token, p["message"], p.get("replyTo") or 0, p.get("silent", False), p["ref"], p.get("title") or "",
+                         int(p.get("thread") or 0), reply_token=p.get("replyToToken") or "")
+
+    def _share(self, talk, store, token, p):
+        """(on a worker) One file: into the Talk folder of the cloud under a free name, then shared in the conversation.
+        Where it is in the cloud is kept: cut in between, only the share is asked again. (status, its name there; or what
+        to say)."""
+        user = urllib.parse.quote(talk.user)
+        path = p.get("path") or ""
+        if not path:
+            local = Path(p["file"])
+            if not local.is_file():
+                return 410, self._t["share_gone"].replace("%1", p.get("name") or local.name)
+            folder = str(talk.config("attachments", "folder", "/Talk") or "/Talk").rstrip("/")
+            cloud.dav(talk.server, talk.user, talk.password, f"/remote.php/dav/files/{user}{urllib.parse.quote(folder)}", "MKCOL")
+            status, name = self._put_file(talk, f"{talk.server}/remote.php/dav/files/{user}{urllib.parse.quote(folder)}/", local,
+                                          p.get("name") or local.name, p.get("mime") or "application/octet-stream")
+            if status not in (200, 201, 204):
+                return status, self._t["share_full"] if status == 507 else None
+            path = f"{folder}/{name}"
+            store.note(p["ref"], path=path)
+        meta = {"referenceId": p["ref"]}
+        if p.get("voice"):
+            meta["messageType"] = "voice-message"
+        if p.get("message"):
+            meta["caption"] = p["message"]
+        if p.get("thread"):
+            meta["threadId"] = int(p["thread"])
+        if p.get("silent"):
+            meta["silent"] = True
+        if p.get("replyTo"):
+            meta["replyTo"] = p["replyTo"]
+            if p.get("replyToToken"):
+                meta["replyToToken"] = p["replyToToken"]
+        status, data = talk.share_file(token, path, meta=meta)
+        if status == 403 and p.get("path") and p["tries"]:
+            return 200, path.rsplit("/", 1)[-1]       # shared already: only the answer was lost
+        if status == 404:
+            store.note(p["ref"], path="")             # no longer where it was put: « Réessayer » sends it again whole
+        return status, path.rsplit("/", 1)[-1] if status in (200, 201) else None
+
+    @staticmethod
+    def _put_file(talk, folder, local, name, kind):
+        """A file sent under its name, or « name (2) »…: never over another one, even when two arrive together."""
+        stem, dot, ext = name.rpartition(".")
+        if not dot or not stem:
+            stem, ext = name, ""
+        candidate = name
+        for n in range(2, 500):
+            status, _ = cloud._call(folder + urllib.parse.quote(candidate), talk.user, talk.password, "HEAD")
+            if status == 404:
+                with open(local, "rb") as data:          # by pieces: a big video is never whole in memory
+                    status, _ = cloud._call(folder + urllib.parse.quote(candidate), talk.user, talk.password, "PUT", data,
+                                            {"Content-Type": kind, "Content-Length": str(local.stat().st_size), "If-None-Match": "*"},
+                                            timeout=300)
+                if status != 412:
+                    return status, candidate
+            elif status != 200:
+                return (status if status in Library.LATER else 503), ""     # the cloud did not say: nothing is overwritten
+            candidate = f"{stem} ({n}).{ext}" if ext else f"{stem} ({n})"
+        return 409, ""
 
     def _private_token(self, reply_to, token):
         """The conversation a reply's message comes from when it is a private reply ('' otherwise)."""
@@ -2290,7 +2717,8 @@ class Library(QObject):
     def replyPrivately(self, message_id):
         """« Répondre en privé » (Talk's `private-reply`): the one-to-one with the author opens, the message quoted
         there, linked to this conversation (replyToToken; a file too since Talk 25.0.10)."""
-        raw = next((r["_raw"] for r in self.model.rows if r["id"] == message_id), None)
+        row = self._find_row(message_id)
+        raw = row["_raw"] if row else None
         if not raw or raw.get("actorType") != "users" or not self._current:
             return
         token = self._current
@@ -2298,7 +2726,6 @@ class Library(QObject):
         raw = dict(raw, token=token, metaData=dict(raw.get("metaData") or {}, replyToConversationToken=token,
                                                     replyToConversationName=name))
         self._private_parents[message_id] = {"token": token, "name": name, "raw": raw}
-        row = next(r for r in self.model.rows if r["id"] == message_id)
         quote = {"id": message_id, "name": row.get("name") or "", "plain": row.get("plain") or
                  (row["files"][0].get("name", "") if row.get("files") else ""), "fromToken": token, "fromName": name}
         user = raw.get("actorId") or ""
@@ -2315,33 +2742,46 @@ class Library(QObject):
             self._private_wait = None
             self.privateReplyReady.emit(w["quote"])
 
+    def files_waiting(self):
+        """The files of this computer still to be sent (a voice message lives in the cache until then)."""
+        return [p["file"] for p in self._store.outbox() if p.get("file")] if self._store else []
+
     def _flush_outbox(self):
         if not self._store or self._talk is None:
             return
+        talk = self._talk
         for token in dict.fromkeys(p["token"] for p in self._store.outbox() if not p["failed"]):
             self._send_next(token)
+        if self._reads and self._state == "ready":           # what was read offline
+            reads, self._reads = self._reads, {}
+            for token, (last, hold) in reads.items():
+                def then(result, token=token, last=last, hold=hold):
+                    if isinstance(result, tuple) and result[0] == 0 and token not in self._reads:
+                        self._reads[token] = (last, hold)
+                    else:
+                        self._held_done(hold, isinstance(result, tuple) and result[0] == 200)
+                self._bg(lambda token=token, last=last: talk.mark_read(token, last or None), then, self._changes)
 
     @Slot(str)
     def retry(self, key):
         if not key.startswith("ref:") or not self._store:
             return
         ref = key[4:]
-        self._store.retry(ref)
         p = next((p for p in self._store.outbox(self._current) if p["ref"] == ref), None)
-        i = self.model.find(key)
-        if p and i >= 0:
-            row = dict(self.model.rows[i])
-            row.update({"pending": True, "failed": False})
-            self.model.replace(i, row)
-            self._send_next(self._current)
+        if p is None:
+            return
+        self._store.retry(ref)
+        self._mark(key, True)
+        self._send_next(self._current)
 
     @Slot(str)
     def discard(self, key):
         if key.startswith("ref:") and self._store:
             self._store.sent(key[4:])
-            i = self.model.find(key)
-            if i >= 0:
-                self.model.remove(i)
+            for model in (self.model, self.thread_model):
+                i = model.find(key)
+                if i >= 0:
+                    model.remove(i)
 
     @Slot(QObject, "QVariantList", str, str)
     @Slot(QObject, "QVariantList", str, str, bool, str)
@@ -2359,55 +2799,84 @@ class Library(QObject):
         if self._store and token:
             self._store.set_draft(token, text, reply_to)
 
-    def _change(self, message_id, apply, call, what):
-        """An optimistic change of one message: shown at once, undone if the cloud refuses."""
-        i = self.model.find(str(message_id))
-        if i < 0 or self._talk is None:
+    givenBack = Signal(str, str, "QVariantMap")    # what, conversation, what was typed: refused, never lost
+
+    def _find_row(self, message_id):
+        """A message shown: in the list, or only in the thread open beside."""
+        for model in (self.model, self.thread_model):
+            i = model.find(str(message_id))
+            if i >= 0:
+                return model.rows[i]
+        return None
+
+    def _change(self, message_id, apply, call, what, undo=None, lost=None):
+        """An optimistic change of one message: shown at once, undone if the cloud refuses (undo(raw): only this
+        change, what came meanwhile stays; none: the message as it was). lost: what was typed, given back then."""
+        row = self._find_row(message_id)
+        if row is None or self._talk is None:
             return
-        before = self.model.rows[i]
-        raw = json.loads(json.dumps(before["_raw"]))
-        apply(raw)
-        self.model.replace(i, self._row(raw, self.model.rows[i - 1] if i > 0 else None))
+        before = row["_raw"]
         token = self._current
+
+        def put(raw):
+            for model in (self.model, self.thread_model):
+                j = model.find(str(message_id))
+                if j >= 0:
+                    model.replace(j, self._row(raw, model.rows[j - 1] if j > 0 else None))
+        raw = json.loads(json.dumps(before))
+        apply(raw)
+        put(raw)
 
         def then(result):
             status, data = result if isinstance(result, tuple) else (0, None)
-            j = self.model.find(str(message_id))
+            here = self._find_row(message_id) if token == self._current else None
+            now = here["_raw"] if here else None
             if status in (200, 201, 202):
-                if isinstance(data, dict) and data.get("parent") and j >= 0:
-                    self.model.replace(j, self._row(data["parent"], self.model.rows[j - 1] if j > 0 else None))
-                elif isinstance(data, dict) and data.get("id") == message_id and j >= 0:
-                    self.model.replace(j, self._row(data, self.model.rows[j - 1] if j > 0 else None))
-                if self._store:
-                    self._store.put_messages(token, [self.model.rows[j]["_raw"]] if j >= 0 else [])
+                new = None
+                if isinstance(data, dict) and isinstance(data.get("parent"), dict):
+                    new = data["parent"]
+                elif isinstance(data, dict) and data.get("id") == message_id:
+                    new = data
+                if new is not None:
+                    if not isinstance(new.get("parent"), dict) and isinstance(before.get("parent"), dict):
+                        new["parent"] = before["parent"]
+                    if here:
+                        put(new)
+                if self._store and (new or now or raw):
+                    self._store.put_messages(token, [], [new or now or raw])
                 return
-            if j >= 0:
-                self.model.replace(j, before)
+            if here:
+                if undo is not None:
+                    old = json.loads(json.dumps(now))
+                    undo(old)
+                    put(old)
+                else:
+                    put(before)
+            if lost:
+                self.givenBack.emit(what, token, dict(lost, id=message_id))
             self.done.emit(what, False, self._t["offline_action"] if status == 0 else self._t[what + "_failed"])
-        self._bg(call, then)
+        self._bg(call, then, self._changes)
 
     @Slot(int, str)
     def react(self, message_id, emoji):
         self._reactors.pop((self._current, int(message_id or 0)), None)
-        i = self.model.find(str(message_id))
-        if i < 0:
+        row = self._find_row(message_id)
+        if row is None:
             return
-        on = emoji not in (self.model.rows[i]["_raw"].get("reactionsSelf") or [])
+        on = emoji not in (row["_raw"].get("reactionsSelf") or [])
 
-        def apply(raw):
+        def put(raw, on):
             reactions = dict(raw.get("reactions") or {}) if isinstance(raw.get("reactions"), dict) else {}
-            mine = list(raw.get("reactionsSelf") or [])
-            if on:
-                reactions[emoji] = int(reactions.get(emoji, 0)) + 1
-                mine.append(emoji)
-            else:
-                reactions[emoji] = int(reactions.get(emoji, 1)) - 1
-                if reactions[emoji] <= 0:
-                    reactions.pop(emoji)
-                mine = [e for e in mine if e != emoji]
-            raw["reactions"], raw["reactionsSelf"] = reactions, mine
+            mine = [e for e in raw.get("reactionsSelf") or [] if e != emoji]
+            if on == (len(mine) < len(raw.get("reactionsSelf") or [])):
+                return                          # as it is already
+            reactions[emoji] = int(reactions.get(emoji, 0 if on else 1)) + (1 if on else -1)
+            if reactions[emoji] <= 0:
+                reactions.pop(emoji)
+            raw["reactions"], raw["reactionsSelf"] = reactions, mine + ([emoji] if on else [])
         talk, token = self._talk, self._current
-        self._change(message_id, apply, lambda: talk.react(token, message_id, emoji, on), "react")
+        self._change(message_id, lambda raw: put(raw, on), lambda: talk.react(token, message_id, emoji, on), "react",
+                     undo=lambda raw: put(raw, not on))
 
     @Slot(int, str)
     def edit(self, message_id, text):
@@ -2419,7 +2888,7 @@ class Library(QObject):
             raw["message"], raw["messageParameters"] = text, {}
             raw["lastEditTimestamp"] = int(time.time())
         talk, token = self._talk, self._current
-        self._change(message_id, apply, lambda: talk.edit(token, message_id, text), "edit")
+        self._change(message_id, apply, lambda: talk.edit(token, message_id, text), "edit", lost={"text": text})
 
     @Slot(int)
     def remove(self, message_id):
@@ -2442,96 +2911,50 @@ class Library(QObject):
                            else self._t["remind_failed"])
         self._bg(lambda: talk.remind(token, message_id, at), then)
 
-    @Slot(str, int)
-    def schedule(self, text, at):
-        talk, token = self._talk, self._current
-        if talk is None or not token:
-            return
-        if not text.strip() or not talk.has("scheduled-messages"):
-            self.done.emit("schedule", False, self._t["schedule_unavailable"])
-            return
-
-        def then(result):
-            status = result[0] if isinstance(result, tuple) else 0
-            self.done.emit("schedule", status in (200, 201), self._t["scheduled"] if status in (200, 201)
-                           else self._t["schedule_failed"])
-        self._bg(lambda: talk.schedule(token, text.strip(), at), then)
-
     # ---- files -------------------------------------------------------------------------------------------
     @Slot("QVariantList")
     def shareFiles(self, paths):
         self._upload(paths)
 
     @Slot("QVariantList", str, int)
-    def sendFiles(self, paths, caption, reply_to):
+    @Slot("QVariantList", str, int, bool)
+    def sendFiles(self, paths, caption, reply_to, silent=False):
         """Files with a message (Talk's caption, on the last one) and the message answered, like Talk web."""
-        self._upload(paths, caption.strip(), reply_to)
+        self._upload(paths, caption.strip(), reply_to, silent=silent)
 
-    def _upload(self, paths, caption="", reply_to=0, voice=False):
+    @Slot("QVariantList", str, int)
+    def sendFilesInThread(self, paths, caption, reply_to):
+        if self._thread.get("id") and self._thread.get("token") == self._current:
+            self._upload(paths, caption.strip(), reply_to, thread=int(self._thread["id"]))
+
+    def _upload(self, paths, caption="", reply_to=0, voice=False, token="", thread=0, silent=False):
         """Local files into the conversation: uploaded to the Talk folder of the cloud, then shared there. Each
-        shows at once as our message on its way (its referenceId: the cloud's copy takes its place); a refusal
-        takes it back and says so."""
-        token, talk = self._current, self._talk
+        shows at once as our message on its way (its referenceId: the cloud's copy takes its place) and waits in the
+        outbox like a written one: sent once online, even after a restart; refused, it stays, to try again or remove."""
+        token, talk = token or self._current, self._talk
         # file:// links (a drop, the file dialog): decoded (%20, C:/ on Windows); plain paths as they are
         files = [Path(QUrl(str(p)).toLocalFile() if str(p).startswith("file:") else str(p)) for p in paths]
         files = [f for f in files if f.is_file()]
-        if not files or not token or talk is None:
+        if not files or not token or talk is None or not self._store:
             return
-        folder = talk.config("attachments", "folder", "/Talk") or "/Talk"
-        user = urllib.parse.quote(talk.user)
+        model = self.thread_model if thread else self.model
+        if self._detached and token == self._current and not thread:
+            self.toLatest()
         reply_token = self._private_token(reply_to, token)
-        jobs, rows = [], []
-        previous = self.model.rows[-1] if self.model.rows else None
+        rows = []
+        previous = model.rows[-1] if model.rows else None
         for i, f in enumerate(files):
             last = i == len(files) - 1
-            kind = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
-            meta = {"referenceId": uuid.uuid4().hex}
-            if voice:
-                meta["messageType"] = "voice-message"
-            if last and caption:
-                meta["caption"] = caption
-            if last and reply_to:
-                meta["replyTo"] = reply_to
-                if reply_token:
-                    meta["replyToToken"] = reply_token
-            jobs.append((f, kind, meta))
-            local = QUrl.fromLocalFile(str(f)).toString()
-            p = {"ref": meta["referenceId"], "message": caption if last else "", "replyTo": reply_to if last else 0,
-                 "at": int(time.time())}
-            row = self._pending_row(p, previous)
-            row["files"] = [{"id": "", "name": f.name, "size": f.stat().st_size, "mime": kind, "local": local,
-                             "preview": kind.startswith("image/"), "path": ""}]
-            row["voice"] = voice
-            row["upload"] = True              # Talk gives no referenceId back on a share: replaced in order (_merge)
+            body = {"thread": thread, "file": str(f), "name": f.name, "mime": mimetypes.guess_type(f.name)[0] or "application/octet-stream", "voice": voice}
+            text, answered = (caption, reply_to) if last else ("", 0)
+            ref = self._store.queue(token, text, answered, silent, reply_token if last else "", **body)
+            row = self._pending_row({"ref": ref, "message": text, "replyTo": answered, "replyToToken": reply_token,
+                                     "at": int(time.time()), **body}, previous)
             rows.append(row)
             previous = row
-        self.model.append(rows)
-
-        def work():
-            failed = []
-            cloud.dav(talk.server, talk.user, talk.password, f"/remote.php/dav/files/{user}{urllib.parse.quote(folder)}", "MKCOL")
-            for f, kind, meta in jobs:
-                name = self._free_name(talk, user, folder, f.name)
-                path = f"{folder.rstrip('/')}/{name}"
-                status, _ = cloud._call(f"{talk.server}/remote.php/dav/files/{user}{urllib.parse.quote(path)}",
-                                        talk.user, talk.password, "PUT", f.read_bytes(),
-                                        {"Content-Type": kind}, timeout=300)
-                if status in (200, 201, 204):
-                    status, _ = talk.share_file(token, path, meta=meta)
-                if status not in (200, 201):
-                    failed.append(meta["referenceId"])
-            return failed
-
-        def then(failed):
-            if isinstance(failed, Exception):
-                failed = [m["referenceId"] for _, _, m in jobs]
-            for ref in failed:
-                i = self.model.find("ref:" + ref)
-                if i >= 0:
-                    self.model.remove(i)
-            if failed:
-                self.done.emit("share", False, self._t["share_failed"])
-        self._bg(work, then)
+        if token == self._current:
+            model.append(rows)
+        self._send_next(token)
 
     @Slot(result=str)
     def clipboardImage(self):
@@ -2588,14 +3011,19 @@ class Library(QObject):
         dest = Path(QUrl(target).toLocalFile() if target.startswith("file:") else target)
 
         def copy(path):
-            if not path:
-                self.done.emit("save", False, self._t["file_unavailable"])
-                return
-            try:
-                dest.write_bytes(Path(path).read_bytes())
-                self.done.emit("save", True, self._t["file_saved"])
-            except OSError:
-                self.done.emit("save", False, self._t["file_unavailable"])
+            def work():
+                if not path:
+                    return False
+                part = dest.with_name(f"{dest.name}.{uuid.uuid4().hex[:6]}.part")
+                try:
+                    shutil.copyfile(path, part)          # behind: a video of 1 GB froze the window
+                    part.replace(dest)
+                    return True
+                except OSError:
+                    part.unlink(missing_ok=True)
+                    return False
+            self._bg(work, lambda ok: self.done.emit("save", ok is True, self._t["file_saved" if ok is True else "file_unavailable"]),
+                     self._transfers)
         self.fetchFile(file, copy)
 
     @Slot("QVariantMap")
@@ -2642,18 +3070,22 @@ class Library(QObject):
             then(str(target))
             return
 
+        waiting = self._fetching.setdefault(str(target), [])
+        waiting.append(then)
+        if len(waiting) > 1:                         # on its way already (a second click): both get it
+            return
+
         def work():
             if guest:                                # a guest's file: from Meet's app (GuestFileController)
-                status, data = talk._call(richtext.guest_file_url(talk.server, str(file["id"])), headers={"Accept": "*/*"}, timeout=180)
+                url = richtext.guest_file_url(talk.server, str(file["id"]))
             else:
-                url = f"/remote.php/dav/files/{urllib.parse.quote(talk.user)}/{urllib.parse.quote(str(file['path']).lstrip('/'))}"
-                status, data = cloud.dav(talk.server, talk.user, talk.password, url, "GET")
-            if status != 200 or data is None:
-                return ""
-            folder.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-            return str(target)
-        self._bg(work, lambda path: then(path if isinstance(path, str) else ""))
+                url = f"{talk.server}/remote.php/dav/files/{urllib.parse.quote(talk.user)}/{urllib.parse.quote(str(file['path']).lstrip('/'))}"
+            return str(target) if talk.download(url, target) == 200 else ""
+
+        def got(path):
+            for call in self._fetching.pop(str(target), []):
+                call(path if isinstance(path, str) else "")
+        self._bg(work, got, self._transfers)
 
     gifReady = Signal(str)            # a GIF of Giphy now in the cache (its id)
     gifsFound = Signal(str, "QVariantList")   # term, [{id, title, url}]
@@ -2805,68 +3237,59 @@ class Library(QObject):
         self._bg(work, then)
         return {}
 
-    @staticmethod
-    def _free_name(talk, user, folder, name):
-        stem, dot, ext = name.rpartition(".")
-        if not dot:
-            stem, ext = name, ""
-        candidate, n = name, 1
-        while True:
-            status, _ = cloud._call(f"{talk.server}/remote.php/dav/files/{user}{urllib.parse.quote(folder.rstrip('/') + '/' + candidate)}",
-                                    talk.user, talk.password, "HEAD")
-            if status == 404 or status == 0:
-                return candidate
-            n += 1
-            candidate = f"{stem} ({n}).{ext}" if ext else f"{stem} ({n})"
-
     @Slot(str)
     def openInCloud(self, file_id):
         if file_id:
             cloud.open_url(cloud.cloud_link(f"/f/{file_id}"))
 
     # ---- the conversation itself -------------------------------------------------------------------------
-    def _room_action(self, call, what, apply=None, reload=True):
-        token, talk = self._current, self._talk
+    def _room_action(self, call, what, apply=None, reload=True, token="", undo=None):
+        """A change of a conversation (the open one, or `token`): shown at once, only it undone if the cloud refuses."""
+        token, talk = token or self._current, self._talk
         if not token or talk is None:
             return
-        before = json.loads(json.dumps(self._room))
+        hold = None
         if apply:
-            apply(self._room)
-            for r in self._rooms:
-                if r["token"] == token:
-                    apply(r)
+            hold = self._hold(token, apply)
             self.changed.emit()
             self.roomChanged.emit()
 
         def then(result):
             status = result[0] if isinstance(result, tuple) else 0
-            if status in (200, 201):
+            if hold:
+                self._held_done(hold, status in (200, 201, 202))
+            if status in (200, 201, 202):
                 if reload:
                     self._reload_room(token)
                     self.refresh()
                 return
-            if apply and token == self._current:
-                self._room = before
+            if hold:
+                self.changed.emit()
+            if undo and token == self._current:
+                undo()
+            if hold or undo:
                 self.roomChanged.emit()
-                self.refresh()
             # the cloud's own words when it gives some (a password too weak for its policy)
             data = result[1] if isinstance(result, tuple) and len(result) > 1 else None
             said = data.get("message") if isinstance(data, dict) and isinstance(data.get("message"), str) else ""
             self.done.emit(what, False, self._t["offline_action"] if status == 0 else said or self._t["room_action_failed"])
-        self._bg(lambda: call(talk, token), then)
+        self._bg(lambda: call(talk, token), then, self._changes)
 
     @Slot(bool)
-    def setFavorite(self, on):
-        self._room_action(lambda t, k: t.favorite(k, on), "favorite", lambda r: r.update({"isFavorite": on}), False)
+    @Slot(bool, str)
+    def setFavorite(self, on, token=""):
+        self._room_action(lambda t, k: t.favorite(k, on), "favorite", lambda r: r.update({"isFavorite": on}), False, token)
 
     @Slot(bool)
-    def setArchived(self, on):
-        self._room_action(lambda t, k: t.archive(k, on), "archive", lambda r: r.update({"isArchived": on}), False)
+    @Slot(bool, str)
+    def setArchived(self, on, token=""):
+        self._room_action(lambda t, k: t.archive(k, on), "archive", lambda r: r.update({"isArchived": on}), False, token)
 
     @Slot(int)
-    def setNotify(self, level):
+    @Slot(int, str)
+    def setNotify(self, level, token=""):
         self._room_action(lambda t, k: t.notify_level(k, level), "notify",
-                          lambda r: r.update({"notificationLevel": level}), False)
+                          lambda r: r.update({"notificationLevel": level}), False, token)
 
     @Slot(str)
     def rename(self, name):
@@ -2907,9 +3330,20 @@ class Library(QObject):
 
     @Slot(int)
     def removeParticipant(self, attendee):
+        back = self._without(attendee)
+        self._room_action(lambda t, k: t.remove_participant(k, attendee), "remove_participant", undo=back)
+
+    def _without(self, attendee):
+        """Someone out of the list at once; what puts them back if the cloud refuses."""
+        gone = [p for p in self._participants if int(p.get("attendeeId") or 0) == attendee]
         self._participants = [p for p in self._participants if int(p.get("attendeeId") or 0) != attendee]
         self.roomChanged.emit()
-        self._room_action(lambda t, k: t.remove_participant(k, attendee), "remove_participant")
+
+        def back():
+            here = {int(p.get("attendeeId") or 0) for p in self._participants}
+            self._participants = self._participants + [p for p in gone if int(p.get("attendeeId") or 0) not in here]
+            self.roomChanged.emit()
+        return back
 
     @Slot(str, str)
     def addParticipant(self, new, source):
@@ -2982,12 +3416,15 @@ class Library(QObject):
     @Slot(int, str, int)
     def setAttendeePermissions(self, attendee, method, permissions):
         """One person: set (their own permissions), add or remove some (a call: the Custom bit is set by Talk)."""
-        for p in self._participants:
-            if int(p.get("attendeeId") or 0) == attendee and method == "set":
-                p["permissions"] = permissions | 1
-                p["attendeePermissions"] = permissions | 1
+        p = next((p for p in self._participants if int(p.get("attendeeId") or 0) == attendee), None)
+        if p is None:
+            return
+        before = {k: p.get(k) for k in ("permissions", "attendeePermissions")}
+        if method == "set":
+            p["permissions"] = p["attendeePermissions"] = permissions | 1
         self.roomChanged.emit()
-        self._room_action(lambda t, k: t.set_attendee_permissions(k, attendee, method, permissions), "permissions")
+        self._room_action(lambda t, k: t.set_attendee_permissions(k, attendee, method, permissions), "permissions",
+                          undo=lambda: p.update(before))
 
     @Slot(int)
     def makeOwner(self, attendee):
@@ -3011,7 +3448,7 @@ class Library(QObject):
         self._room_action(call, "clear_history")
 
     def _history_cleared(self, token, until):
-        """Every message before `until` (0: all) gone, here and in the store."""
+        """Every message before `until` (0: all) gone, here and in the store; what waits to be sent stays."""
         if self._store:
             with self._store.lock:
                 if until:
@@ -3019,8 +3456,8 @@ class Library(QObject):
                 else:
                     self._store.db.execute("DELETE FROM messages WHERE token = ?", (token,))
         if token == self._current:
-            keep = [r["_raw"] for r in self.model.rows if r.get("_raw") and until and int(r["id"] or 0) >= until]
-            self.model.reset(self._rows(keep))
+            keep = [r["_raw"] for r in self.model.rows if r["id"] and r.get("_raw") and until and int(r["id"]) >= until]
+            self.model.reset(self._rows(keep, pending=self._waiting(token)))
             self._older_done.add(token)
             self._shared = {"loaded": False, "kinds": []}
             self.sharedChanged.emit()
@@ -3126,10 +3563,13 @@ class Library(QObject):
 
     @Slot(int, bool)
     def setBot(self, bot_id, on):
-        self._settings = dict(self._settings, bots=[dict(b, state=1 if on else 0) if b["id"] == bot_id else b
-                                                    for b in self._settings["bots"]])
-        self.settingsChanged.emit()
-        self._act(lambda t, k: t.set_bot(k, bot_id, on), "bot", reload_extras=False)
+        def put(state):
+            self._settings = dict(self._settings, bots=[dict(b, state=state) if b["id"] == bot_id else b
+                                                        for b in self._settings["bots"]])
+            self.settingsChanged.emit()
+        before = next((b["state"] for b in self._settings["bots"] if b["id"] == bot_id), 0)
+        put(1 if on else 0)
+        self._act(lambda t, k: t.set_bot(k, bot_id, on), "bot", reload_extras=False, undo=lambda: put(before))
 
     # ---- « Envoyer vers… » (as Meet web's meet-sendto.js): a task, a note, a Kanban card, an event ---------------
     @js_property(notify=roomChanged)
@@ -3331,6 +3771,10 @@ class Library(QObject):
             self.sentTo.emit(True, t["st_done_" + target].replace("%1", label), url)
         self._bg(work, then)
 
+    @Property(bool, notify=changed)
+    def canTag(self):
+        return bool(self._talk and self._talk.has("conversation-tags"))
+
     # tags: the account's, to sort its conversations (the list filters by one)
     @js_property(notify=tagsChanged)
     def tags(self):
@@ -3359,9 +3803,7 @@ class Library(QObject):
         self._bg(talk.tags, then)
 
     def _put_tags(self, token, ids):
-        for r in self._rooms + ([self._room] if self._room.get("token") == token else []):
-            if r.get("token") == token:
-                r["tagIds"] = list(ids)
+        hold = self._hold(token, lambda r: r.update({"tagIds": list(ids)}))
         self.changed.emit()
         self.roomChanged.emit()
         self.tagsChanged.emit()
@@ -3369,10 +3811,13 @@ class Library(QObject):
 
         def then(result):
             status = result[0] if isinstance(result, tuple) else 0
+            self._held_done(hold, status in (200, 201))
             if status not in (200, 201):
+                self.changed.emit()
+                self.roomChanged.emit()
+                self.tagsChanged.emit()
                 self.done.emit("tags", False, self._t["offline_action"] if status == 0 else self._t["room_action_failed"])
-                self.refresh()
-        self._bg(lambda: talk.set_room_tags(token, ids), then)
+        self._bg(lambda: talk.set_room_tags(token, ids), then, self._changes)
 
     @Slot(str, bool)
     def setTag(self, tag_id, on):
@@ -3406,24 +3851,46 @@ class Library(QObject):
         talk = self._talk
         if not name.strip() or talk is None:
             return
+        before = next((t["name"] for t in self._tags if t["id"] == tag_id), "")
         self._tags = [dict(t, name=name.strip()) if t["id"] == tag_id else t for t in self._tags]
         self.tagsChanged.emit()
-        self._bg(lambda: talk.rename_tag(tag_id, name.strip()), lambda result: None)
+
+        def then(result):
+            status = result[0] if isinstance(result, tuple) else 0
+            if status not in (200, 201):
+                self._tags = [dict(t, name=before) if t["id"] == tag_id else t for t in self._tags]
+                self.tagsChanged.emit()
+                self.done.emit("tags", False, self._t["offline_action"] if status == 0 else self._t["room_action_failed"])
+        self._bg(lambda: talk.rename_tag(tag_id, name.strip()), then, self._changes)
 
     @Slot(str)
     def deleteTag(self, tag_id):
         talk = self._talk
         if talk is None:
             return
+        tags = self._tags
         self._tags = [t for t in self._tags if t["id"] != tag_id]
-        for r in self._rooms:
-            r["tagIds"] = [t for t in r.get("tagIds") or [] if str(t) != tag_id]
+        holds = [self._hold(r["token"], lambda r: r.update({"tagIds": [t for t in r.get("tagIds") or [] if str(t) != tag_id]}))
+                 for r in list(self._rooms) if tag_id in [str(t) for t in r.get("tagIds") or []]]
         if self._filter == "tag:" + tag_id:
             self.setFilter("all")
-        self.tagsChanged.emit()
-        self.changed.emit()
-        self.roomChanged.emit()
-        self._bg(lambda: talk.delete_tag(tag_id), lambda result: self.refresh())
+
+        def shown():
+            self.tagsChanged.emit()
+            self.changed.emit()
+            self.roomChanged.emit()
+        shown()
+
+        def then(result):
+            status = result[0] if isinstance(result, tuple) else 0
+            ok = status in (200, 201, 204, 404)
+            for hold in holds:
+                self._held_done(hold, ok)
+            if not ok:
+                self._tags = tags
+                shown()
+                self.done.emit("tags", False, self._t["offline_action"] if status == 0 else self._t["room_action_failed"])
+        self._bg(lambda: talk.delete_tag(tag_id), then, self._changes)
 
     # what was shared: pictures and videos, files, voice messages, polls, places, the rest
     SHARED = ("media", "file", "voice", "audio", "poll", "location", "deckcard", "recording", "other")
@@ -3573,40 +4040,42 @@ class Library(QObject):
         self._bg(work, then)
 
     @Slot()
-    def leaveRoom(self):
-        token, talk = self._current, self._talk
-        if not token or talk is None:
-            return
-        self._rooms = [r for r in self._rooms if r["token"] != token]
-        if self._store:
-            self._store.forget_room(token)
-        self._close_room()
-        self.changed.emit()
-
-        def then(result):
-            status = result[0] if isinstance(result, tuple) else 0
-            if status not in (200, 201):
-                self.done.emit("leave", False, self._t["leave_failed"])
-                self.refresh()
-        self._bg(lambda: talk.leave_room(token), then)
+    @Slot(str)
+    def leaveRoom(self, token=""):
+        self._quit_room(token or self._current, lambda talk, token: talk.leave_room(token), "leave", "leave_failed")
 
     @Slot()
-    def deleteRoom(self):
-        token, talk = self._current, self._talk
+    @Slot(str)
+    def deleteRoom(self, token=""):
+        self._quit_room(token or self._current, lambda talk, token: talk.delete_room(token), "delete_room", "room_action_failed")
+
+    def _quit_room(self, token, call, what, failed):
+        """Left or deleted: out of the list at once; its messages and its draft stay here until the cloud agrees."""
+        talk = self._talk
         if not token or talk is None:
             return
+        gone = [r for r in self._rooms if r["token"] == token]
+        hold = self._hold(token, None)
         self._rooms = [r for r in self._rooms if r["token"] != token]
-        if self._store:
-            self._store.forget_room(token)
-        self._close_room()
+        if token == self._current:
+            self._close_room()
         self.changed.emit()
+        self._publish_badge()
 
         def then(result):
             status = result[0] if isinstance(result, tuple) else 0
-            if status not in (200, 201):
-                self.done.emit("delete_room", False, self._t["room_action_failed"])
-                self.refresh()
-        self._bg(lambda: talk.delete_room(token), then)
+            ok = status in (200, 201, 202, 404)
+            self._held_done(hold, ok)
+            if ok:
+                if self._store:
+                    self._store.forget_room(token)
+                return
+            if not any(r["token"] == token for r in self._rooms):
+                self._rooms = sorted(self._rooms + gone, key=lambda r: -int(r.get("lastActivity") or 0))
+            self.changed.emit()
+            self._publish_badge()
+            self.done.emit(what, False, self._t["offline_action"] if status == 0 else self._t[failed])
+        self._bg(lambda: call(talk, token), then, self._changes)
 
     # ---- new conversations, people -----------------------------------------------------------------------
     @Slot(str)
@@ -3643,7 +4112,7 @@ class Library(QObject):
         def then(result):
             if isinstance(result, Exception) or text != self._people_query:
                 return
-            self._people = result
+            self._people, self._people_for = result, query
             self.peopleChanged.emit()
         self._bg(work, then)
 
@@ -3656,10 +4125,13 @@ class Library(QObject):
         if not db.exists():
             return []
         try:
-            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
-            rows = con.execute("SELECT name, emails FROM contacts WHERE name LIKE ? OR emails LIKE ? LIMIT 12",
-                               (f"%{query}%", f"%{query}%")).fetchall()
-            con.close()
+            con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
+            con.create_function("has", 2, lambda text, word: word in links.fold(text))
+            try:
+                rows = con.execute("SELECT name, emails FROM contacts WHERE has(name, ?) OR has(emails, ?) LIMIT 12",
+                                   (links.fold(query), links.fold(query))).fetchall()
+            finally:
+                con.close()
         except sqlite3.Error:
             return []
         out = []
@@ -3699,14 +4171,15 @@ class Library(QObject):
             if isinstance(result, Exception):
                 result = ((0, None), [])
             (status, room), failed = result
+            hook, self._after_create = self._after_create, None
             if status not in (200, 201) or not isinstance(room, dict):
-                self.done.emit("create", False, self._t["create_failed"])
+                self._private_wait = None
+                self.done.emit("create", False, self._t["offline_action"] if status == 0 else self._t["create_failed"])
                 return
             if not any(r["token"] == room["token"] for r in self._rooms):
                 self._rooms.insert(0, room)
             self.changed.emit()
             self.open(room["token"])
-            hook, self._after_create = self._after_create, None
             if hook:
                 hook(room["token"])
             self.done.emit("created", True, self._t["some_not_added"].replace("%1", ", ".join(failed)) if failed else "")
@@ -3740,6 +4213,8 @@ class Library(QObject):
 
         def work():
             status, found = talk.autocomplete(address, "call", "new")
+            if status != 200:                 # not known whether they have an account: no conversation by link instead
+                return "failed", status
             for p in found if isinstance(found, list) else []:
                 if (p.get("source") or "users") != "users":
                     continue
@@ -3791,7 +4266,9 @@ class Library(QObject):
         def then(result):
             status = result[0] if isinstance(result, tuple) else 0
             if status not in (200, 201):
-                self.done.emit("poll", False, self._t["poll_failed"])
+                self.givenBack.emit("poll", token, {"question": question.strip(), "options": options, "multiple": multiple,
+                                                    "anonymous": anonymous})
+                self.done.emit("poll", False, self._t["offline_action"] if status == 0 else self._t["poll_failed"])
         self._bg(lambda: talk.create_poll(token, question.strip(), options, multiple, anonymous), then)
 
     @Slot(str, result="QVariantMap")
@@ -3801,44 +4278,61 @@ class Library(QObject):
     @Slot(str)
     def loadPoll(self, poll_id):
         talk, token = self._talk, self._current
+        if talk is None or not token:
+            return
 
         def then(result):
             status, data = result if isinstance(result, tuple) else (0, None)
             if status == 200 and isinstance(data, dict):
-                self._polls[poll_id] = data
-                self.pollChanged.emit(poll_id)
+                self._got_poll(poll_id, data)
         self._bg(lambda: talk.poll(token, poll_id), then)
+
+    def _got_poll(self, poll_id, data):
+        if data != self._polls.get(poll_id):
+            self._polls[poll_id] = data
+            self.pollChanged.emit(poll_id)
 
     @Slot(str, "QVariantList")
     def vote(self, poll_id, option_ids):
+        """Our vote (or another one instead of it, none: taken back): ticked at once, the counts follow."""
         talk, token = self._talk, self._current
+        if talk is None or not token:
+            return
+        chosen = [int(o) for o in option_ids]
+        before = self._polls.get(poll_id)
+        if before:
+            self._got_poll(poll_id, dict(before, votedSelf=chosen, voting=True))
 
         def then(result):
             status, data = result if isinstance(result, tuple) else (0, None)
             if status == 200 and isinstance(data, dict):
-                self._polls[poll_id] = data
-                self.pollChanged.emit(poll_id)
-            else:
-                self.done.emit("vote", False, self._t["vote_failed"])
-        self._bg(lambda: talk.vote(token, poll_id, [int(o) for o in option_ids]), then)
+                self._got_poll(poll_id, data)
+                return
+            if before:
+                self._got_poll(poll_id, before)
+            self.done.emit("vote", False, self._t["offline_action"] if status == 0 else self._t["vote_failed"])
+        self._bg(lambda: talk.vote(token, poll_id, chosen), then, self._changes)
 
     @Slot(str)
     def closePoll(self, poll_id):
         talk, token = self._talk, self._current
+        if talk is None or not token:
+            return
 
         def then(result):
             status, data = result if isinstance(result, tuple) else (0, None)
             if status == 200 and isinstance(data, dict):
-                self._polls[poll_id] = data
-                self.pollChanged.emit(poll_id)
-        self._bg(lambda: talk.close_poll(token, poll_id), then)
+                self._got_poll(poll_id, data)
+            else:
+                self.done.emit("poll", False, self._t["offline_action"] if status == 0 else self._t["room_action_failed"])
+        self._bg(lambda: talk.close_poll(token, poll_id), then, self._changes)
 
     # ---- search ------------------------------------------------------------------------------------------
     @Slot(str)
     def searchMessages(self, term):
         talk, token = self._talk, self._current
         if not term.strip() or not token:
-            self.searchDone.emit([])
+            self.searchDone.emit([], term, True)
             return
 
         def then(result):
@@ -3848,7 +4342,8 @@ class Library(QObject):
                 attrs = e.get("attributes") or {}
                 out.append({"title": e.get("title") or "", "text": e.get("subline") or "",
                             "id": int(attrs.get("messageId") or 0), "time": 0})
-            self.searchDone.emit(out)
+            if token == self._current:
+                self.searchDone.emit(out, term, status == 200)
         self._bg(lambda: talk.search(token, term.strip()), then)
 
     @Slot(int)
@@ -4065,8 +4560,8 @@ class Library(QObject):
             self.extrasChanged.emit()
         self._bg(work, then)
 
-    def _act(self, call, what, reload_extras=True, ok_message=""):
-        """A change of the open conversation that has nothing to show before the cloud's answer."""
+    def _act(self, call, what, reload_extras=True, ok_message="", undo=None):
+        """A change around the open conversation; undo: what puts back what was shown at once, if the cloud refuses."""
         token, talk = self._current, self._talk
         if not token or talk is None:
             return
@@ -4079,38 +4574,49 @@ class Library(QObject):
                 if reload_extras and token == self._current:
                     self._reload_room(token)
                 return
+            if undo and token == self._current:
+                undo()
             self.done.emit(what, False, self._t["offline_action"] if status == 0 else self._t["room_action_failed"])
-        self._bg(lambda: call(talk, token), then)
+        self._bg(lambda: call(talk, token), then, self._changes)
+
+    def _extra(self, name, value):
+        """One of the lists around the conversation changed at once; what puts it back as it was."""
+        before = self._extras[name]
+
+        def put(v):
+            self._extras = dict(self._extras, **{name: v})
+            self.extrasChanged.emit()
+        put(value)
+        return lambda: put(before)
 
     # pinned
     @Slot(int, bool)
     def pin(self, message_id, on):
+        undo = None
         if on:
-            i = self.model.find(str(message_id))
-            if i >= 0:
-                parts = self.model.rows[i]
-                self._extras = dict(self._extras, pinned={"id": message_id, "name": parts["name"], "text": parts["plain"][:300]})
-                self.extrasChanged.emit()
+            row = self._find_row(message_id)
+            if row:
+                text = row["plain"] or (row["files"][0]["name"] if row["files"] else "")
+                undo = self._extra("pinned", {"id": message_id, "name": row["name"], "text": text[:300]})
         elif self._extras["pinned"].get("id") == message_id:
-            self._extras = dict(self._extras, pinned={})
-            self.extrasChanged.emit()
-        self._act(lambda t, k: t.pin(k, message_id, on), "pin")
+            undo = self._extra("pinned", {})
+        self._act(lambda t, k: t.pin(k, message_id, on), "pin", undo=undo)
 
     @Slot(int)
     def hidePin(self, message_id):
-        self._extras = dict(self._extras, pinned={})
-        self.extrasChanged.emit()
-        self._act(lambda t, k: t.hide_pin(k, message_id), "pin", reload_extras=False)
+        self._act(lambda t, k: t.hide_pin(k, message_id), "pin", reload_extras=False, undo=self._extra("pinned", {}))
 
     @Slot()
-    def markUnread(self):
-        token = self._current
-        for r in self._rooms:
-            if r["token"] == token:
-                r["unreadMessages"] = max(1, int(r.get("unreadMessages") or 0))
-        self.changed.emit()
-        self._act(lambda t, k: t.mark_unread(k), "unread", reload_extras=False)
-        self._close_room()
+    @Slot(str)
+    def markUnread(self, token=""):
+        token = token or self._current
+        if not token or self._talk is None:
+            return
+        self._room_action(lambda t, k: t.mark_unread(k), "unread",
+                          lambda r: r.update({"unreadMessages": max(1, int(r.get("unreadMessages") or 0))}), False, token)
+        self._publish_badge()
+        if token == self._current:
+            self._close_room()
 
     @Slot(int)
     def setLobbyTimer(self, timestamp):
@@ -4124,16 +4630,14 @@ class Library(QObject):
         p = next((p for p in self._participants if int(p.get("attendeeId") or 0) == attendee), None)
         if p is None:
             return
-        self._participants = [x for x in self._participants if x is not p]
-        self.roomChanged.emit()
-        self._act(lambda t, k: t.ban(k, p.get("actorType") or "users", p.get("actorId") or "", note), "ban",
+        back = self._without(attendee)
+        self._act(lambda t, k: t.ban(k, p.get("actorType") or "users", p.get("actorId") or "", note), "ban", undo=back,
                   ok_message=self._t["banned"].replace("%1", p.get("displayName") or ""))
 
     @Slot(int)
     def unban(self, ban_id):
-        self._extras = dict(self._extras, bans=[b for b in self._extras["bans"] if b["id"] != ban_id])
-        self.extrasChanged.emit()
-        self._act(lambda t, k: t.unban(k, ban_id), "unban")
+        undo = self._extra("bans", [b for b in self._extras["bans"] if b["id"] != ban_id])
+        self._act(lambda t, k: t.unban(k, ban_id), "unban", undo=undo)
 
     # scheduled messages
     @Slot(str, int, bool)
@@ -4152,26 +4656,32 @@ class Library(QObject):
         def then(result):
             status = result[0] if isinstance(result, tuple) else 0
             if status not in (200, 201):
-                self._extras = dict(self._extras, scheduled=[m for m in self._extras["scheduled"] if m["id"] != tmp["id"]])
-                self.extrasChanged.emit()
-                self.done.emit("schedule", False, self._t["schedule_failed"])
+                if token == self._current:
+                    self._extra("scheduled", [m for m in self._extras["scheduled"] if m["id"] != tmp["id"]])
+                self.givenBack.emit("schedule", token, {"text": text})
+                self.done.emit("schedule", False, self._t["offline_action"] if status == 0 else self._t["schedule_failed"])
                 return
             self.done.emit("schedule", True, self._t["scheduled"].replace("%1", self.app.when(int(at))))
-            self._reload_room(token)
+            if token == self._current:
+                self._reload_room(token)
         self._bg(lambda: talk.schedule(token, text, at, 0, silent), then)
 
     @Slot(str, str, int)
     def editScheduled(self, message_id, text, at):
+        m = next((m for m in self._extras["scheduled"] if m["id"] == message_id), {})
         items = [dict(m, text=text, at=at) if m["id"] == message_id else m for m in self._extras["scheduled"]]
-        self._extras = dict(self._extras, scheduled=sorted(items, key=lambda m: m["at"]))
-        self.extrasChanged.emit()
-        self._act(lambda t, k: t.edit_scheduled(k, message_id, text, at), "schedule")
+        undo = self._extra("scheduled", sorted(items, key=lambda m: m["at"]))
+        token = self._current
+
+        def back():
+            undo()
+            self.givenBack.emit("scheduled", token, {"id": message_id, "text": text, "at": at})
+        self._act(lambda t, k: t.edit_scheduled(k, message_id, text, at, bool(m.get("silent"))), "schedule", undo=back)
 
     @Slot(str)
     def deleteScheduled(self, message_id):
-        self._extras = dict(self._extras, scheduled=[m for m in self._extras["scheduled"] if m["id"] != message_id])
-        self.extrasChanged.emit()
-        self._act(lambda t, k: t.delete_scheduled(k, message_id), "schedule")
+        undo = self._extra("scheduled", [m for m in self._extras["scheduled"] if m["id"] != message_id])
+        self._act(lambda t, k: t.delete_scheduled(k, message_id), "schedule", undo=undo)
 
     @Slot(str)
     def sendScheduledNow(self, message_id):
@@ -4290,28 +4800,77 @@ class Library(QObject):
     @Slot(int, str)
     def openThread(self, thread_id, title):
         talk, token = self._talk, self._current
-        self._thread = {"id": thread_id, "title": title, "token": token}
+        self._thread = {"id": thread_id, "title": title, "token": token, "loading": bool(talk and thread_id), "failed": False,
+                        "older": False}
         self.thread_model.reset([])
         self.extrasChanged.emit()
+        if talk is not None and thread_id:
+            self._read_thread()
+
+    def _read_thread(self):
+        """The last answers of the open thread (« Réessayer » when they did not come)."""
+        talk, thread = self._talk, self._thread
+        token, thread_id = thread.get("token"), thread.get("id")
         if talk is None or not thread_id:
             return
+        thread.update({"loading": True, "failed": False})
+        self.extrasChanged.emit()
 
         def then(result):
+            if self._thread is not thread:
+                return
             status, messages = result if isinstance(result, tuple) else (0, [])
-            if self._thread.get("id") != thread_id or status != 200:
+            thread.update({"loading": False, "failed": status not in (200, 304), "older": len(messages) >= 100})
+            self.extrasChanged.emit()
+            if thread["failed"]:
                 return
             messages = sorted([m for m in messages if m.get("systemMessage") not in UPDATES], key=lambda m: int(m["id"]))
-            # the thread's first message may be older than the 100 last of the thread: it is in the list anyway
-            first = next((r["_raw"] for r in self.model.rows if r["id"] == thread_id), None)
-            if first and not any(int(m["id"]) == thread_id for m in messages):
-                messages.insert(0, first)
-            rows, previous = [], None
-            for m in messages:
-                row = self._row(m, previous)
-                rows.append(row)
-                previous = row
-            self.thread_model.reset(rows)
+            self._show_thread(token, thread_id, messages)
         self._bg(lambda: talk.messages(token, 0, future=False, limit=100, thread=thread_id), then)
+
+    def _show_thread(self, token, thread_id, messages):
+        # the thread's first message may be older than the 100 last of the thread: it is in the list anyway
+        first = next((r["_raw"] for r in self.model.rows if r["id"] == thread_id), None)
+        if first and not any(int(m["id"]) == thread_id for m in messages):
+            messages.insert(0, first)
+        rows, previous = [], None
+        for m in messages:
+            row = self._row(m, previous)
+            rows.append(row)
+            previous = row
+        for p in self._waiting(token, thread_id):          # ours, still to be sent
+            row = self._pending_row(p, previous)
+            rows.append(row)
+            previous = row
+        self.thread_model.reset(rows)
+
+    @Slot()
+    def retryThread(self):
+        self._read_thread()
+
+    @Slot()
+    def loadOlderThread(self):
+        """The answers before those shown."""
+        talk, thread = self._talk, self._thread
+        token, thread_id = thread.get("token"), thread.get("id")
+        before = min((r["id"] for r in self.thread_model.rows if r["id"] and r["id"] != thread_id), default=0)
+        if talk is None or not before or not thread.get("older") or thread.get("loading"):
+            return
+        thread["loading"] = True
+        self.extrasChanged.emit()
+
+        def then(result):
+            if self._thread is not thread:
+                return
+            status, messages = result if isinstance(result, tuple) else (0, [])
+            thread["loading"] = False
+            if status in (200, 304):
+                thread["older"] = len(messages) >= 100
+                raws = {int(r["_raw"]["id"]): r["_raw"] for r in self.thread_model.rows if r["id"]}
+                raws.update({int(m["id"]): m for m in messages if m.get("systemMessage") not in UPDATES})
+                self._show_thread(token, thread_id, [raws[k] for k in sorted(raws)])
+            self.extrasChanged.emit()
+        self._bg(lambda: talk.messages(token, before, future=False, limit=100, thread=thread_id), then)
 
     @Slot()
     def closeThread(self):
@@ -4320,50 +4879,33 @@ class Library(QObject):
         self.extrasChanged.emit()
 
     @Slot(str)
-    def sendInThread(self, text):
-        talk, token, thread = self._talk, self._current, dict(self._thread)
-        text = text.strip()
-        if not text or talk is None or not thread.get("id"):
+    @Slot(str, int)
+    def sendInThread(self, text, reply_to=0):
+        """An answer in the open thread: shown at once, sent through the outbox like any other message."""
+        thread, text = self._thread, text.strip()
+        token = thread.get("token")
+        if not text or not thread.get("id") or not self._store:
             return
-        me = talk.user
-        fake = {"id": 0, "actorType": "users", "actorId": me, "actorDisplayName": self.app.profile.get("name", me),
-                "timestamp": int(time.time()), "message": text, "messageParameters": {}, "messageType": "comment",
-                "referenceId": uuid.uuid4().hex}
-        row = self._row(fake, self.thread_model.rows[-1] if self.thread_model.rows else None)
-        row.update({"key": "ref:" + fake["referenceId"], "pending": True})
-        self.thread_model.append([row])
-
-        def then(result):
-            status, data = result if isinstance(result, tuple) else (0, None)
-            i = self.thread_model.find(row["key"])
-            if status in (200, 201) and isinstance(data, dict) and i >= 0:
-                self.thread_model.replace(i, self._row(data, self.thread_model.rows[i - 1] if i > 0 else None))
-                if token == self._current:
-                    self._merge(token, [data])
-            elif i >= 0:
-                failed = dict(row, pending=False, failed=True)
-                self.thread_model.replace(i, failed)
-                self.done.emit("send", False, self._t["send_failed"])
-        self._bg(lambda: talk.send(token, text, 0, False, fake["referenceId"], "", thread["id"]), then)
+        ref = self._store.queue(token, text, reply_to, thread=thread["id"])
+        rows = self.thread_model.rows
+        self.thread_model.append([self._pending_row({"ref": ref, "message": text, "replyTo": reply_to, "at": int(time.time())}, rows[-1] if rows else None)])
+        self._send_next(token)
 
     @Slot(str, str)
+    @Slot(str, str, bool)
     def startThread(self, title, text, open_it=False):
-        """A new thread: its first message, with its title (Talk's threadTitle); open_it: shown beside at once."""
-        talk, token = self._talk, self._current
-        if talk is None or not token or not text.strip():
+        """A new thread: its first message, with its title (Talk's threadTitle), shown at once in the chat and sent
+        through the outbox; open_it: the thread opens beside once it is there."""
+        token, text = self._current, text.strip()
+        if not token or not text or not self._store:
             return
-        title = title.strip() or text.strip()[:60]
-
-        def then(result):
-            status, data = result if isinstance(result, tuple) else (0, None)
-            if status in (200, 201) and isinstance(data, dict):
-                self._merge(token, [data])
-                self._load_extras(token)
-                if open_it and token == self._current:
-                    self.openThread(int(data.get("threadId") or data.get("id") or 0), title)
-            else:
-                self.done.emit("send", False, self._t["send_failed"])
-        self._bg(lambda: talk.send(token, text.strip(), 0, False, uuid.uuid4().hex, title), then)
+        if self._detached:
+            self.toLatest()
+        ref = self._store.queue(token, text, title=title.strip() or text[:60])
+        self._open_thread = ref if open_it else ""
+        self.model.append([self._pending_row({"ref": ref, "message": text, "at": int(time.time())},
+                                             self.model.rows[-1] if self.model.rows else None)])
+        self._send_next(token)
 
     @Slot(int, str)
     def threadFrom(self, message_id, title):
@@ -4555,7 +5097,7 @@ class Library(QObject):
         def then(result):
             status, room = result if isinstance(result, tuple) else (0, None)
             if status not in (200, 201) or not isinstance(room, dict):
-                self.done.emit("create", False, self._t["create_failed"])
+                self.done.emit("create", False, self._t["offline_action"] if status == 0 else self._t["create_failed"])
                 return
             if not any(r["token"] == room["token"] for r in self._rooms):
                 self._rooms.insert(0, room)
@@ -4567,8 +5109,10 @@ class Library(QObject):
 
     # ---- voice messages ----------------------------------------------------------------------------------
     @Slot(str)
-    def sendVoice(self, path):
-        self._upload([path], voice=True)
+    @Slot(str, str)
+    def sendVoice(self, path, token=""):
+        """token: the conversation it was recorded in (another one may be open since)."""
+        self._upload([path], voice=True, token=token)
 
 
 def _bots_of(talk, token):

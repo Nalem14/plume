@@ -1,6 +1,7 @@
 """The objects of Meet, made once: for its own window (meet.py) or for its module in Plume. Calls ring and
 messages notify as long as the app (or Plume) runs, window or not."""
 import os
+import threading
 from pathlib import Path
 
 
@@ -10,7 +11,7 @@ from module import Bundle
 from meet_core.app import App
 from meet_core.calls import Calls
 from meet_core.desktop import Count, Notifier, dock_count
-from meet_core.images import Pictures, trim
+from meet_core.images import Pictures, trim, trim_files
 from meet_core.library import Library
 from meet_core.ornis import Ornis
 from meet_core.sounds import Sounds
@@ -26,6 +27,7 @@ def build(qt):
     library = Library(app)
     calls = Calls(app, library, theme)
     trim()
+    threading.Thread(target=trim_files, args=(library.files_waiting(),), daemon=True).start()
 
     notifier = Notifier()
     badge = dock_count()

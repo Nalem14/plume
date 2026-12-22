@@ -1378,6 +1378,7 @@ class Agent:
         self._lock = threading.Lock()
         self._next = 0
         self._waiting: dict[int, list] = {}
+        self._over = False                      # the process ended: its last requests were let go
         self._stderr: list[str] = []
         self.info: dict = {}
         # The process is started by its own reader thread, which lives as long as it: bwrap --die-with-parent
@@ -1415,6 +1416,8 @@ class Agent:
     def call(self, method: str, params: dict, timeout: float = 120) -> dict:
         """A request; returns its result, raises RuntimeError with the agent's message on an error."""
         with self._lock:
+            if self._over:                       # dead since: nobody would answer (it waited an hour for a prompt)
+                raise RuntimeError("exited")
             self._next += 1
             ident = self._next
             slot = [threading.Event(), None]
@@ -1473,10 +1476,13 @@ class Agent:
                     slot[1] = message
                     slot[0].set()
         code = self._proc.wait()
-        for slot in list(self._waiting.values()):
+        with self._lock:
+            self._over = True
+            left = list(self._waiting.values())
+            self._waiting.clear()
+        for slot in left:
             slot[1] = {"error": {"message": "exited"}}
             slot[0].set()
-        self._waiting.clear()
         if self.on_exit:
             try:
                 self.on_exit(code, "".join(self._stderr[-20:]))

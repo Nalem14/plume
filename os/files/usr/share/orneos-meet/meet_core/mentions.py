@@ -9,6 +9,8 @@ import re
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtQuick import QQuickTextDocument
 
+from qtext import units
+
 
 INLINE_CODE = re.compile(r"`[^`\n]+`")
 INLINE = [   # (pattern, width of its mark, style)
@@ -25,6 +27,7 @@ class MentionMarks(QSyntaxHighlighter):
     def __init__(self, document):
         super().__init__(document)
         self._pattern = None
+        self._fields = None
         self._format = QTextCharFormat()
         self._markdown = False
         self._faint = QColor("#7A8699")
@@ -33,8 +36,12 @@ class MentionMarks(QSyntaxHighlighter):
         self._markdown = bool(markdown)
         if faint:
             self._faint = QColor(faint)
+        fields = (tuple(labels), str(fg), str(bg), bool(markdown), str(faint))
+        if fields == self._fields:
+            return                       # the same names and colours: nothing to draw again
+        self._fields = fields
         labels = sorted({str(x) for x in labels if str(x).strip("@ ")}, key=len, reverse=True)
-        self._pattern = re.compile("(?:" + "|".join(re.escape(x) for x in labels) + r")(?![\w-])") if labels else None
+        self._pattern = re.compile("(?:" + "|".join(re.escape(units(x)) for x in labels) + r")(?![\w-])") if labels else None
         fmt = QTextCharFormat()
         fmt.setForeground(QColor(fg))
         fmt.setBackground(QColor(bg))
@@ -86,6 +93,7 @@ class MentionMarks(QSyntaxHighlighter):
                 self._add(line.end(), len(text) - line.end(), head)
 
     def highlightBlock(self, text):  # noqa: N802 - Qt's name
+        text = units(text)               # Qt's positions: an emoji is two (everything after it was off by one)
         if self._markdown:
             self._marks(text)
         if not self._pattern:

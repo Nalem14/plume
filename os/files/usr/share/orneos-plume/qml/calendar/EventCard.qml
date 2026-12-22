@@ -60,14 +60,15 @@ Popup {
         if (!info.start)
             return ""
         const s = new Date(info.start), e = new Date(info.end)
+        const year = s.getFullYear() === new Date().getFullYear() ? "" : " yyyy"      // another year is said
         if (info.allDay) {
             const last = D.addDays(e, -1)
-            return D.sameDay(s, last) || e <= s ? D.capitalize(loc.toString(s, "dddd d MMMM"))
+            return D.sameDay(s, last) || e <= s ? D.capitalize(loc.toString(s, "dddd d MMMM" + year))
                    : D.capitalize(loc.toString(s, "d MMM")) + " – " + loc.toString(last, "d MMM yyyy")
         }
         if (D.sameDay(s, e))
-            return D.capitalize(loc.toString(s, "dddd d MMMM")) + " · " + D.hm(s) + " – " + D.hm(e)
-        return D.capitalize(loc.toString(s, "d MMM HH:mm")) + " – " + loc.toString(e, "d MMM HH:mm")
+            return D.capitalize(loc.toString(s, "dddd d MMMM" + year)) + " · " + D.hm(s) + " – " + D.hm(e)
+        return D.capitalize(loc.toString(s, "d MMM HH:mm")) + " – " + loc.toString(e, "d MMM" + year + " HH:mm")
     }
 
     // keyboard: E or Enter edits, Suppr deletes, D duplicates (the card has the focus while it is open)
@@ -118,6 +119,7 @@ Popup {
                     contentItem: RowLayout {
                         spacing: 4
                         Text {
+                            textFormat: Text.PlainText
                             Layout.maximumWidth: calendarPick.width - 20
                             text: (card.info.calendarName || "") + (card.info.readonly ? " · " + plume.t.readonly : "")
                             font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -143,9 +145,10 @@ Popup {
                         }
                     }
                 }
-                OButton { kind: "quiet"; iconName: "close"; iconSize: 16; height_: 28; implicitWidth: 28; Accessible.name: plume.t.close; onClicked: card.close() }
+                OButton { kind: "quiet"; iconName: "close"; iconSize: 16; height_: 28; implicitWidth: 28; tip: plume.t.close; onClicked: card.close() }
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: card.info.title || plume.t.untitled
                 wrapMode: Text.Wrap
@@ -156,6 +159,7 @@ Popup {
                 spacing: 10
                 Icon { name: "clock"; size: 16; color: card.c.muted }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: card.when() + (card.info.recurring ? "\n" + (R.describe(card.info.repeat, new Date(card.info.start), card.loc, plume.t) || plume.t.recurring) : "")
                     wrapMode: Text.Wrap
@@ -165,6 +169,7 @@ Popup {
             }
             // set in another time zone: its hours there too
             Text {
+                textFormat: Text.PlainText
                 visible: !!card.info.zoneTimes
                 Layout.fillWidth: true
                 Layout.leftMargin: 26
@@ -228,6 +233,7 @@ Popup {
                         spacing: 8
                         Icon { Layout.leftMargin: 10; name: cardLink.modelData.icon; size: 15; color: card.c.accent }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true; Layout.rightMargin: 10
                             text: cardLink.modelData.title
                             elide: Text.ElideRight
@@ -255,6 +261,7 @@ Popup {
                 HoverHandler { cursorShape: description.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor }
             }
             Text {
+                textFormat: Text.PlainText
                 visible: description.visible && description.truncated && !description.more
                 text: plume.t.show_more
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -266,6 +273,7 @@ Popup {
                 Layout.fillWidth: true
                 spacing: 6
                 Text {
+                    textFormat: Text.PlainText
                     visible: !!card.info.organizer
                     text: plume.t.organizer.replace("%1", card.info.organizerName || card.info.organizer || "")
                     font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -286,6 +294,7 @@ Popup {
                             color: card.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: plume.t["status_" + modelData.status] || ""
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12
                             color: modelData.status === "ACCEPTED" ? card.c.ok : modelData.status === "DECLINED" ? card.c.danger : card.c.muted
@@ -293,6 +302,7 @@ Popup {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: !card.allGuests && (card.info.attendees || []).length > 6
                     text: plume.t.more_guests.replace("%1", (card.info.attendees || []).length - 6)
                     font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -316,6 +326,7 @@ Popup {
                 anchors.fill: parent; anchors.leftMargin: 18; anchors.rightMargin: 18; anchors.topMargin: 12; anchors.bottomMargin: 12
                 spacing: 8
                 Text {
+                    textFormat: Text.PlainText
                     text: plume.t.rsvp
                     font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
                     color: card.info.myStatus === "NEEDS-ACTION" ? card.c.saffronInk : card.c.text

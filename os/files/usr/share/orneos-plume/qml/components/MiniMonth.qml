@@ -20,14 +20,15 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.leftMargin: 4
             text: D.capitalize(mini.loc.standaloneMonthName(mini.shown.getMonth())) + " " + mini.shown.getFullYear()
             font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
             color: mini.c.text
         }
-        OButton { kind: "quiet"; iconName: "chevronLeft"; iconSize: 16; height_: 26; implicitWidth: 26; Accessible.name: plume.t.previous; onClicked: mini.shown = D.addMonths(mini.shown, -1) }
-        OButton { kind: "quiet"; iconName: "chevronRight"; iconSize: 16; height_: 26; implicitWidth: 26; Accessible.name: plume.t.next; onClicked: mini.shown = D.addMonths(mini.shown, 1) }
+        OButton { kind: "quiet"; iconName: "chevronLeft"; iconSize: 16; height_: 26; implicitWidth: 26; tip: plume.t.previous; onClicked: mini.shown = D.addMonths(mini.shown, -1) }
+        OButton { kind: "quiet"; iconName: "chevronRight"; iconSize: 16; height_: 26; implicitWidth: 26; tip: plume.t.next; onClicked: mini.shown = D.addMonths(mini.shown, 1) }
     }
     GridLayout {
         Layout.fillWidth: true
@@ -37,6 +38,7 @@ ColumnLayout {
         Repeater {
             model: 7
             Text {
+                textFormat: Text.PlainText
                 required property int index
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
@@ -67,6 +69,7 @@ ColumnLayout {
                     color: cell.today ? mini.c.action : cell.isSelected || cell.inWeek ? mini.c.tint : cell.hovered ? mini.c.hover : "transparent"
                 }
                 contentItem: Text {
+                    textFormat: Text.PlainText
                     text: cell.day.getDate()
                     horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                     font.family: "JetBrains Mono"; font.pixelSize: 12

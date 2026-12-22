@@ -42,8 +42,11 @@ def parse(value):
         secret = _secret(query.get("secret"))
         if not secret:
             return None
-        label = unquote(parts.path.lstrip("/"))
-        issuer, _, account = label.partition(":") if ":" in label else ("", "", label)
+        label = parts.path.lstrip("/")
+        # the ":" between the two, written as it is or %3A: one written %3A beside a plain one belongs to a name
+        mark = ":" if ":" in label else next((m for m in ("%3A", "%3a") if m in label), "")
+        issuer, _, account = label.partition(mark) if mark else ("", "", label)
+        issuer, account = unquote(issuer), unquote(account)
         try:
             digits = int(query.get("digits") or 6)
             period = int(query.get("period") or 30)
@@ -76,7 +79,7 @@ def uri(config, label="", issuer=""):
     """The otpauth:// URI kept in the cloud (and shown as a QR to move the code to another app)."""
     issuer = issuer or config.get("issuer") or ""
     account = config.get("account") or label or "Orneos"
-    name = quote(f"{issuer}:{account}" if issuer else account, safe="@:")
+    name = (quote(issuer, safe="@") + ":" if issuer else "") + quote(account, safe="@")
     params = f"secret={config['secret']}"
     if issuer:
         params += "&issuer=" + quote(issuer, safe="")
@@ -87,6 +90,11 @@ def uri(config, label="", issuer=""):
     if config.get("period", 30) != 30:
         params += f"&period={config['period']}"
     return f"otpauth://totp/{name}?{params}"
+
+
+def same(one, other):
+    """The same code, whatever names are written around it."""
+    return bool(one and other) and all(one[k] == other[k] for k in ("secret", "digits", "period", "algorithm"))
 
 
 def find(fields):

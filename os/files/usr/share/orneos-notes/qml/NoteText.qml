@@ -19,6 +19,7 @@ Flickable {
     property alias text: area.text
     property bool dirty: false
     property bool loading: false
+    property string before: ""              // the text as last read or saved: what a sync brought since is merged with
     property Component header: null
     property Component footer: null
     signal saved()
@@ -47,6 +48,7 @@ Flickable {
     function load(content) {
         loading = true
         area.text = content || ""
+        before = content || ""
         loading = false
         dirty = false
         saveTimer.stop()
@@ -57,7 +59,9 @@ Flickable {
         if (dirty && key !== "") {
             saveTimer.stop()
             dirty = false
-            notes.setContent(key, area.text)
+            const was = before
+            before = area.text
+            notes.setContent(key, area.text, was)
             saved()
         }
     }
@@ -113,8 +117,7 @@ Flickable {
     function replaceAll(text) {
         if (readOnly || !found.length) return 0
         const count = found.length
-        for (let i = found.length - 1; i >= 0; i--)
-            replaceRange(found[i], found[i] + findText.length, text)
+        helper.replaceMany(found.map(p => [p, p + findText.length]), text)
         refind(false)
         return count
     }
@@ -125,12 +128,13 @@ Flickable {
     function lineEnd(pos) { const i = area.text.indexOf("\n", pos); return i < 0 ? area.text.length : i }
     function lineAt(pos) { return area.text.slice(lineStart(pos), lineEnd(pos)) }
     function replaceRange(from, to, text) {
-        area.remove(from, to)
-        area.insert(from, text)
+        helper.replace(from, to, text)           // one step: one Ctrl+Z
     }
     // the lines of the selection (or of the cursor) changed by fn(line, index) → new line
     function mapLines(fn) {
-        const from = lineStart(area.selectionStart), to = lineEnd(area.selectionEnd)
+        // a line chosen with its end (Maj+↓) does not take the next one with it
+        const wholeLines = area.selectionEnd > area.selectionStart && area.text[area.selectionEnd - 1] === "\n"
+        const from = lineStart(area.selectionStart), to = lineEnd(wholeLines ? area.selectionEnd - 1 : area.selectionEnd)
         const lines = area.text.slice(from, to).split("\n")
         const out = lines.map((l, i) => fn(l, i))
         const joined = out.join("\n")
@@ -176,13 +180,11 @@ Flickable {
             return
         }
         if (area.text.slice(s - mark.length, s) === mark && area.text.slice(e, e + closing.length) === closing) {
-            area.remove(e, e + closing.length)
-            area.remove(s - mark.length, s)
+            replaceRange(s - mark.length, e + closing.length, selected)
             area.select(s - mark.length, e - mark.length)
             return
         }
-        area.insert(e, closing)
-        area.insert(s, mark)
+        replaceRange(s, e, mark + selected + closing)
         if (s === e)
             area.cursorPosition = s + mark.length
         else
@@ -245,8 +247,7 @@ Flickable {
             return
         const keep = area.cursorPosition
         const now = area.text[open + 1]
-        area.remove(open + 1, open + 2)
-        area.insert(open + 1, now === " " ? "x" : " ")
+        replaceRange(open + 1, open + 2, now === " " ? "x" : " ")
         area.cursorPosition = keep
     }
 
@@ -403,7 +404,7 @@ Flickable {
             if (/^\s{0,3}(```|~~~)/.test(l)) { inside = !inside; return l }
             return inside ? l : l.replace(/^(\s*[-*+]\s+\[)[xX](\]\s)/, "$1 $2")
         }).join("\n")
-        if (out !== area.text) { replaceRange(0, area.length, out); return true }
+        if (out !== area.text) { const keep = area.cursorPosition; replaceRange(0, area.length, out); area.cursorPosition = keep; return true }
         return false
     }
     // the items checked go to the end of their list, with what is indented under them
@@ -429,7 +430,7 @@ Flickable {
                 lines.splice(i - flat.length, flat.length, ...flat)
             }
         }
-        if (changed) replaceRange(0, area.length, lines.join("\n"))
+        if (changed) { const keep = area.cursorPosition; replaceRange(0, area.length, lines.join("\n")); area.cursorPosition = Math.min(keep, area.length) }
         return changed
     }
 
@@ -650,8 +651,9 @@ Flickable {
                     // a page, a mail, a document: their titles, bold, lists and links come as Markdown
                     const rich = notes.pasteRich()
                     if (rich) {
-                        if (area.selectionStart !== area.selectionEnd) area.remove(area.selectionStart, area.selectionEnd)
-                        area.insert(area.cursorPosition, rich)
+                        const at = area.selectionStart
+                        flick.replaceRange(at, area.selectionEnd, rich)
+                        area.cursorPosition = Math.min(area.length, at + rich.length)
                         event.accepted = true
                     }
                     return
@@ -791,6 +793,7 @@ Flickable {
                     width: tagColumn.width; height: 30; radius: 7
                     color: index === flick.tagPick ? flick.c.tint : (tagHover.hovered ? flick.c.hover : "transparent")
                     Text {
+                        textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
                         x: 10
                         text: "#" + parent.modelData

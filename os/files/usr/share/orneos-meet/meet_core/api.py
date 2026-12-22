@@ -8,9 +8,13 @@ Reference: https://nextcloud-talk.readthedocs.io/en/latest/ (API v4 for conversa
 Each Talk keeps its cookies: Talk finds the conversation session of a request (joining a call, leaving it) in
 the PHP session, not in the request, so the session cookie must follow (the Android app does the same).
 """
+import email.utils
+import http.client
 import http.cookiejar
 import json
 import os
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,6 +57,10 @@ class Talk:
         self._features = None
         self._config = {}
         self._apps = set()               # the cloud's apps that say so in its capabilities (notes, deck…)
+        self._not_before = 0.0
+        self._read_at = 0.0              # when they were read from the cloud (0: known from the last time only)
+        self.on_features = None          # called (in the thread that read them) with what to keep for the next start
+        self.skew = 0.0                  # the cloud's clock less this computer's, in seconds
         self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
     def _call(self, url, method="GET", data=None, headers=None, timeout=20):
@@ -62,11 +70,26 @@ class Talk:
         req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
         try:
             with self._opener.open(req, timeout=timeout) as res:
+                self._clock(res.headers.get("Date"))
                 return res.status, res.read()
         except urllib.error.HTTPError as error:
-            return error.code, error.read()
-        except (urllib.error.URLError, OSError, TimeoutError):
+            return error.code, cloud.error_body(error)
+        except (OSError, http.client.HTTPException):    # no network, or cut in the middle of the answer
             return 0, b""
+
+    def _clock(self, date):
+        """The cloud's hour, from its answers: a computer whose clock is wrong still knows a call just started."""
+        try:
+            self.skew = email.utils.parsedate_to_datetime(date).timestamp() - time.time()
+        except (TypeError, ValueError):
+            pass
+
+    def now(self):
+        """The hour of the cloud (what its messages and calls are dated with)."""
+        return time.time() + self.skew
+
+    def download(self, url, target, timeout=60):
+        return cloud.download(url, self.user, self.password, target, timeout, opener=self._opener)
 
     # ---- plumbing ----------------------------------------------------------------------------------------
     def _req(self, method, path, body=None, query=None, timeout=20, headers=None):
@@ -79,6 +102,8 @@ class Talk:
             data = json.dumps(body).encode()
             hdrs["Content-Type"] = "application/json"
         status, raw = self._call(url, method, data, hdrs, timeout=timeout)
+        if status == 200 and raw.lstrip()[:1] == b"<":
+            return 0, None                    # a page instead of the answer (the sign-in of a public Wi-Fi): no network
         parsed = cloud._parse(raw)
         ocs = parsed.get("ocs") if isinstance(parsed, dict) else None
         if isinstance(ocs, dict):
@@ -89,18 +114,37 @@ class Talk:
         return self._req("GET", path, query=query)
 
     # ---- capabilities ------------------------------------------------------------------------------------
+    FEATURES_AGE = 6 * 3600          # the app runs for days, the cloud is updated meanwhile: read again
+
     def features(self):
-        """The `spreed` features of the server (a set), read once. Empty when offline."""
-        if self._features is None:
+        """The `spreed` features of the server (a set), kept for some hours. Offline: those of the last time. The
+        interface never waits for them: on its thread, only what is known already is given."""
+        if threading.current_thread() is threading.main_thread() and self.on_features is not None:
+            return self._features or set()
+        stale = not self._read_at or time.monotonic() - self._read_at > self.FEATURES_AGE
+        if stale and time.monotonic() > self._not_before:
             status, data = self._req("GET", "/ocs/v2.php/cloud/capabilities")
-            spreed = ((data or {}).get("capabilities") or {}).get("spreed") or {}
-            if status == 200:
+            capabilities = data.get("capabilities") if isinstance(data, dict) else None
+            if status == 200 and isinstance(capabilities, dict):
+                spreed = capabilities.get("spreed") if isinstance(capabilities.get("spreed"), dict) else {}
                 self._features = set(spreed.get("features") or [])
-                self._config = spreed.get("config") or {}
-                self._apps = set(((data or {}).get("capabilities") or {}).keys())
+                self._config = spreed.get("config") if isinstance(spreed.get("config"), dict) else {}
+                self._apps = set(capabilities)
+                self._read_at = time.monotonic() or 1.0
+                if self.on_features is not None:
+                    self.on_features(self.known())
             else:
-                return set()
-        return self._features
+                self._not_before = time.monotonic() + 5      # offline: not one more wait at each question
+        return self._features or set()
+
+    def known(self):
+        """What the cloud can do, to keep on this computer (know() gives it back at the next start)."""
+        return {"features": sorted(self._features or []), "config": self._config, "apps": sorted(self._apps)}
+
+    def know(self, kept):
+        if isinstance(kept, dict) and kept.get("features") and self._features is None:
+            self._features, self._apps = set(kept["features"]), set(kept.get("apps") or [])
+            self._config = kept.get("config") if isinstance(kept.get("config"), dict) else {}
 
     def has(self, feature):
         return feature in self.features()
@@ -112,7 +156,8 @@ class Talk:
 
     def config(self, section, key, default=None):
         self.features()
-        return (self._config.get(section) or {}).get(key, default)
+        part = self._config.get(section)
+        return part.get(key, default) if isinstance(part, dict) else default
 
     # ---- presence ----------------------------------------------------------------------------------------
     def heartbeat(self, status):

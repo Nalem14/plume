@@ -23,6 +23,7 @@ from PySide6.QtQuick import QQuickItem
 
 import module
 import system
+from plume_core.store import fold
 
 # module → (folder in /usr/share, its core package)
 # (in the order of the rail, after Courrier, Agenda, Contacts: Meet first, the people's other app)
@@ -205,6 +206,11 @@ class Suite(QObject):
         built.app.handle_args(list(args), token)
 
     @Slot(str)
+    def newIn(self, kind):
+        """Ctrl+K: « Nouvelle note », « Nouvelle tâche »…: the module in front, a new one started."""
+        self.handle(kind, ["--new"])
+
+    @Slot(str)
     def openElsewhere(self, kind):
         """The app holds its module in its own window: bring that window up."""
         module.hand_over(kind, [])
@@ -273,13 +279,13 @@ class Suite(QObject):
         """Ctrl+K: Ornis's conversations whose title has every word typed (5 at most, newest first; [] before the
         module was ever shown: the palette never starts it)."""
         built = self._bundles.get("ornis")
-        words = [w for w in str(query or "").lower().split() if w]
+        words = fold(query).split()
         if built is None or not words:
             return []
         out = []
         for row in built.context["chat"].allSessions:
             label = str(row.get("label") or "")
-            if all(w in label.lower() for w in words):
+            if all(w in fold(label) for w in words):
                 out.append({"id": str(row.get("id") or ""), "label": label, "when": str(row.get("when") or "")})
                 if len(out) == 5:
                     break

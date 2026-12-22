@@ -14,6 +14,8 @@ Rectangle {
     readonly property var rows: tasks.rows
     property string selected
     property string editing: ""            // the task whose title is being typed in place
+    property string draft: ""              // what is typed so far: its line may move under a sync
+    onEditingChanged: draft = ""
     signal picked(string key)
     signal inspect(string key)
     signal deleteRequested(var keys)
@@ -52,7 +54,7 @@ Rectangle {
         let out
         if (mod === "shift") {
             const from = anchor >= 0 ? anchor : Math.max(0, rows.findIndex(x => x.key === selected))
-            out = rows.slice(Math.min(from, index), Math.max(from, index) + 1).map(x => x.key)
+            out = rows.slice(Math.min(from, index), Math.max(from, index) + 1).filter(x => !x.empty).map(x => x.key)
         } else {
             out = chosen.length ? chosen.slice() : (rows.some(x => x.key === selected) ? [selected] : [])
             const at = out.indexOf(r.key)
@@ -104,12 +106,12 @@ Rectangle {
             readonly property bool today: tasks.view === "today"
             readonly property int done: tasks.counts.done_today || 0
             readonly property int total: done + (tasks.counts.today || 0)
-            readonly property int open: tasks.view === "completed" ? (tasks.counts.completed || 0) : pane.rows.filter(r => !r.done).length
+            readonly property int open: tasks.view === "completed" ? (tasks.counts.completed || 0) : pane.rows.filter(r => !r.done && !r.empty).length
             Layout.fillWidth: true
             Layout.leftMargin: 20; Layout.rightMargin: 20
             Layout.topMargin: 16; Layout.bottomMargin: 10
             tint: pane.tone
-            kicker: today ? new Date().toLocaleDateString(Qt.locale(), "dddd d MMMM")
+            kicker: today ? (pane.rows, new Date()).toLocaleDateString(Qt.locale(), "dddd d MMMM")
                   : pane.h.owner ? app.t.shared_by.replace("%1", pane.h.owner) + (pane.h.readonly ? " · " + app.t.read_only : "")
                   : app.t.app_name
             title: pane.h.title || ""
@@ -138,6 +140,7 @@ Rectangle {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     anchors.centerIn: parent
                     text: hero.today ? hero.done + "/" + hero.total : hero.open
                     font.family: "JetBrains Mono"; font.pixelSize: hero.today ? 16 : 26; font.weight: Font.Medium
@@ -186,7 +189,11 @@ Rectangle {
             Layout.leftMargin: 20; Layout.rightMargin: 20; Layout.bottomMargin: 10
             visible: pane.canAdd
             tone: pane.tone
-            onAdded: key => { pane.picked(key); view.positionViewAtEnd() }
+            onAdded: key => {
+                pane.picked(key)
+                const at = pane.rows.findIndex(r => r.key === key)
+                if (at >= 0) view.positionViewAtIndex(at, ListView.Contain)
+            }
         }
 
         // several tasks chosen: what can be done to all of them
@@ -197,6 +204,7 @@ Rectangle {
             visible: pane.chosen.length > 0
             spacing: 4
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.plural("selected_count", pane.chosen.length)
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -310,7 +318,12 @@ Rectangle {
                 const ctrl = event.modifiers & Qt.ControlModifier, alt = event.modifiers & Qt.AltModifier
                 if (event.key === Qt.Key_A && ctrl) { pane.chosen = pane.rows.filter(r => !r.empty).map(r => r.key); event.accepted = true }
                 else if (!key) return
-                else if (event.key === Qt.Key_Space) { tasks.toggleDone(key); event.accepted = true }
+                else if (event.key === Qt.Key_Space) {
+                    const many = pane.targets()
+                    if (many.length > 1) tasks.setDoneMany(many, pane.rows.some(r => many.indexOf(r.key) >= 0 && !r.done))
+                    else tasks.toggleDone(many[0] || key)
+                    event.accepted = true
+                }
                 else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { pane.editing = key; event.accepted = true }
                 else if (event.key === Qt.Key_Delete) { pane.deleteRequested(pane.targets()); event.accepted = true }
                 else if (event.key === Qt.Key_Tab) { tasks.indent(key); event.accepted = true }
@@ -387,6 +400,7 @@ Rectangle {
                 spacing: 10
                 Icon { Layout.alignment: Qt.AlignHCenter; name: tasks.query !== "" ? "search" : (pane.h.icon || "done"); size: 34; color: pane.c.faint }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap

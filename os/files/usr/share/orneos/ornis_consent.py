@@ -20,6 +20,7 @@ settings window (ornis_computer_ui) shows, with « Annuler » for what can be un
 """
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -361,7 +362,7 @@ def ask(request: dict, words: dict, asker=None) -> dict:
     body = request.get("summary") or ""
     if request.get("command") is not None:
         body += "\n" + request["command"][:300]
-    cmd += [f"--action=deny={words['deny']}", request.get("title") or words["title"], body]
+    cmd += [f"--action=deny={words['deny']}", "--", request.get("title") or words["title"], html.escape(body, quote=False)]
     try:
         answer = subprocess.run(cmd, capture_output=True, text=True, timeout=ASK_SECONDS + 5).stdout.strip()
     except (OSError, subprocess.SubprocessError):
@@ -374,7 +375,8 @@ def tell(title: str, body: str) -> None:
     if system.notify(title, body):
         return
     if shutil.which("notify-send"):
-        subprocess.Popen(["notify-send", "-a", "Ornis", "-i", "eu.orneos.ornis", "-t", "6000", title, body[:300]],
+        subprocess.Popen(["notify-send", "-a", "Ornis", "-i", "eu.orneos.ornis", "-t", "6000", "--", title,
+                          html.escape(body[:300], quote=False)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 

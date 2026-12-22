@@ -7,6 +7,8 @@ import "components"
 import "components/colors.js" as Colors
 
 ODialog {
+    guard: true
+    signal removed(var rule)             // to put it back with « Annuler »
     id: dialog
     readonly property var c: theme.c
     property string sid: ""
@@ -48,6 +50,7 @@ ODialog {
     }
 
     component Label_: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.topMargin: 4
         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -94,7 +97,7 @@ ODialog {
         Layout.fillWidth: true
         Layout.topMargin: 6
         spacing: 10
-        Text { text: app.t.smart_match; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; text: app.t.smart_match; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dialog.c.text }
         OComboBox {
             id: match
             Layout.fillWidth: true
@@ -216,6 +219,7 @@ ODialog {
         }
     }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.smart_lists_hint
         wrapMode: Text.WordWrap
@@ -227,7 +231,12 @@ ODialog {
         OButton {
             visible: dialog.sid !== ""
             kind: "quiet"; danger: true; iconName: "trash"; text: app.t.smart_delete
-            onClicked: { const id = dialog.sid; dialog.close(); tasks.deleteSmartList(id) }
+            onClicked: {
+                const id = dialog.sid, rule = Array.from(tasks.smartLists).find(s => s.id === id)
+                dialog.close()
+                tasks.deleteSmartList(id)
+                if (rule) dialog.removed(rule)
+            }
         },
         Item { Layout.fillWidth: true },
         OButton { text: app.t.cancel; onClicked: dialog.close() },

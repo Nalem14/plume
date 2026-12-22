@@ -45,6 +45,23 @@ Rectangle {
         if (!notes.activeFocus) notes.text = d.notesFull || ""
     }
     onKeyChanged: reload()
+    // a field that keeps what is being typed: a sync does not put the old value back, and what is typed goes to the
+    // task it was typed in
+    component Kept: OTextField {
+        id: kept
+        property string value: ""
+        property string field: ""
+        property string owner: ""
+        Layout.fillWidth: true
+        readOnly: !panel.editable
+        function commit() {
+            if (owner && text !== value) tasks.edit(owner, { [field]: text })
+        }
+        onValueChanged: if (!activeFocus || owner !== panel.key) text = value
+        onActiveFocusChanged: { if (activeFocus) owner = panel.key; else { commit(); owner = ""; text = value } }
+        onAccepted: commit()
+        Component.onCompleted: text = value
+    }
     onVisibleChanged: if (!visible) commitFor(shownKey, d)
     Component.onDestruction: commitFor(shownKey, d)
     Connections { target: tasks; function onChanged() { if (panel.key) panel.reload() } }
@@ -56,6 +73,7 @@ Rectangle {
     Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: panel.c.line }
 
     component Label_: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
         font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
@@ -74,6 +92,7 @@ Rectangle {
         spacing: 10
     }
     component Name: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         font.family: "Schibsted Grotesk"; font.pixelSize: 14
         color: panel.c.text
@@ -89,6 +108,7 @@ Rectangle {
             Layout.leftMargin: 18; Layout.rightMargin: 10
             Layout.preferredHeight: 52
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t.details
                 font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
@@ -213,6 +233,7 @@ Rectangle {
                                 spacing: 8
                                 Icon { Layout.leftMargin: 10; name: linkLine.modelData.icon; size: 16; color: panel.c.accent }
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: linkLine.modelData.title
                                     elide: Text.ElideRight
@@ -220,6 +241,7 @@ Rectangle {
                                     color: panel.c.text
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: app.t["link_kind_" + linkLine.modelData.kind] || ""
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 12
                                     color: panel.c.muted
@@ -239,6 +261,7 @@ Rectangle {
                         }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         visible: (panel.d.links || []).length === 0
                         Layout.fillWidth: true
                         text: app.t.link_hint
@@ -264,6 +287,7 @@ Rectangle {
                             spacing: 0
                             Name { text: app.t.date }
                             Text {
+                                textFormat: Text.PlainText
                                 visible: panel.day !== ""
                                 text: app.dateLabel(panel.day)
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -293,7 +317,10 @@ Rectangle {
                             id: time
                             visible: panel.clock !== ""
                             implicitWidth: 76
-                            text: panel.clock
+                            readonly property string value: panel.clock
+                            onValueChanged: if (!activeFocus) text = value
+                            Component.onCompleted: text = value
+                            readOnly: !panel.editable
                             inputMask: "99:99"
                             horizontalAlignment: Text.AlignHCenter
                             font.family: "Schibsted Grotesk"; font.pixelSize: 14
@@ -301,7 +328,9 @@ Rectangle {
                             background: Rectangle { radius: 6; color: panel.c.field; border.width: 1; border.color: time.activeFocus ? panel.c.action : panel.c.line }
                             onEditingFinished: {
                                 const m = text.match(/^(\d{1,2}):(\d{2})$/)
-                                if (m && +m[1] < 24 && +m[2] < 60) panel.set({ due: panel.day + "T" + m[1].padStart(2, "0") + ":" + m[2] })
+                                const at = m && +m[1] < 24 && +m[2] < 60 ? m[1].padStart(2, "0") + ":" + m[2] : ""
+                                if (at && at !== panel.clock) panel.set({ due: panel.day + "T" + at })
+                                else text = panel.clock         // 25:80 is no time: the one before comes back
                             }
                         }
                         OSwitch {
@@ -319,6 +348,7 @@ Rectangle {
                             spacing: 0
                             Name { text: app.t.reminder }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 visible: panel.d.alarmKey === "custom" && (panel.d.alarmText || "") !== ""
                                 text: panel.d.alarmText || ""
@@ -356,6 +386,7 @@ Rectangle {
                             spacing: 0
                             Name { text: app.t.repeat }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 visible: panel.d.repeatKey === "CUSTOM"
                                 text: panel.d.repeatText || ""
@@ -380,7 +411,7 @@ Rectangle {
                             Connections { target: panel; function onDChanged() { repeatBox.select(panel.d.repeatKey || "") } }
                             onActivated: {
                                 if (currentValue === "choose") { repeatDialog.openFor(panel.key, panel.d.rrule || panel.d.repeatKey || ""); select(panel.d.repeatKey || "") }
-                                else if (currentValue !== "CUSTOM") panel.set(Object.assign({ repeat: currentValue }, panel.day ? {} : { due: new Date().toISOString().slice(0, 10) }))
+                                else if (currentValue !== "CUSTOM") panel.set({ repeat: currentValue })
                             }
                         }
                     }
@@ -426,6 +457,7 @@ Rectangle {
                                     border.width: seg.on && theme.dark ? 1 : 0; border.color: panel.c.line
                                 }
                                 contentItem: Text {
+                                    textFormat: Text.PlainText
                                     text: seg.modelData.t
                                     horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -469,7 +501,7 @@ Rectangle {
                                     id: tagRow
                                     anchors.centerIn: parent
                                     spacing: 5
-                                    Text { text: "#" + tag.modelData; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: panel.c.tintText }
+                                    Text { textFormat: Text.PlainText; text: "#" + tag.modelData; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: panel.c.tintText }
                                     Icon { anchors.verticalCenter: parent.verticalCenter; name: "close"; size: 10; color: panel.c.tintText; opacity: tag.hovered ? 1 : 0.5 }
                                 } }
                             }
@@ -493,24 +525,20 @@ Rectangle {
                     }
 
                     Label_ { text: app.t.link; Layout.topMargin: 6; visible: !panel.d.mail }
-                    OTextField {
-                        Layout.fillWidth: true
+                    Kept {
                         visible: !panel.d.mail
-                        text: panel.d.url || ""
-                        readOnly: !panel.editable
+                        field: "url"
+                        value: panel.d.url || ""
                         placeholderText: "https://"
-                        onEditingFinished: if (text !== (panel.d.url || "")) panel.set({ url: text })
                     }
 
                     Label_ { text: app.t.location; Layout.topMargin: 6; visible: panel.editable || (panel.d.location || "") !== "" }
-                    OTextField {
-                        Layout.fillWidth: true
+                    Kept {
                         visible: panel.editable || (panel.d.location || "") !== ""
                         iconName: "location"
-                        text: panel.d.location || ""
-                        readOnly: !panel.editable
+                        field: "location"
+                        value: panel.d.location || ""
                         placeholderText: app.t.location_placeholder
-                        onEditingFinished: if (text !== (panel.d.location || "")) panel.set({ location: text })
                     }
 
                     RowLayout {
@@ -545,6 +573,7 @@ Rectangle {
                                 }
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: modelData.title
                                 elide: Text.ElideRight
@@ -554,6 +583,7 @@ Rectangle {
                                 TapHandler { onTapped: win.select(modelData.key, true) }
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 visible: (subRow.modelData.due || "") !== ""
                                 text: subRow.modelData.due || ""
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 12
@@ -585,6 +615,7 @@ Rectangle {
                     }
 
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         Layout.topMargin: 14
                         visible: (panel.d.created || 0) > 0

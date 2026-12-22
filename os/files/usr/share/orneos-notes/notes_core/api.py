@@ -41,12 +41,13 @@ class Api:
             self._conn = None
 
     def request(self, method, path, body=None, headers=None):
-        """(status, headers, raw body). Retries once on a dropped keep-alive connection."""
+        """(status, headers, raw body). Once more on a dropped keep-alive connection."""
         all_headers = {"Authorization": self._auth, "User-Agent": "Orneos Notes", "OCS-APIRequest": "true",
                        "Accept": "application/json"}
         all_headers.update(headers or {})
         data = body.encode() if isinstance(body, str) else body
         for attempt in (1, 2):
+            kept = self._conn is not None
             try:
                 if self._conn is None:
                     if self._scheme == "https":
@@ -58,9 +59,12 @@ class Api:
                 res = self._conn.getresponse()
                 raw = res.read()
                 return res.status, {k.lower(): v for k, v in res.getheaders()}, raw
-            except (http.client.HTTPException, ConnectionError, TimeoutError, OSError):
+            except (http.client.HTTPException, ConnectionError, TimeoutError, OSError) as error:
                 self.close()
-                if attempt == 2:
+                # a write is sent again only on a kept connection the server had closed: after a timeout the cloud may
+                # have done it already (a new note would be there twice)
+                again = method in ("GET", "PROPFIND") or kept and not isinstance(error, TimeoutError)
+                if attempt == 2 or not again:
                     raise ApiError(0, "offline")
         raise ApiError(0, "offline")
 

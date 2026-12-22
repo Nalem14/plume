@@ -224,9 +224,9 @@ ODialog {
         Text { Layout.fillWidth: true; textFormat: Text.PlainText; elide: Text.ElideRight; font.pixelSize: 12; color: dialog.c.muted
                text: app.t.st_from.replace("%1", dialog.message.name || "").replace("%2", meet.room.name || "Meet") }
     }
-    Text { text: app.t.st_name; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+    Text { textFormat: Text.PlainText; text: app.t.st_name; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
     OTextField { id: nameField; objectName: "sendName"; Layout.fillWidth: true; maximumLength: 255; Accessible.name: app.t.st_name; onAccepted: dialog.submit() }
-    Text { text: dialog.target === "card" || dialog.target === "event" ? app.t.st_desc : app.t.st_text; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+    Text { textFormat: Text.PlainText; text: dialog.target === "card" || dialog.target === "event" ? app.t.st_desc : app.t.st_text; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
     OTextArea { id: textField; objectName: "sendText"; Layout.fillWidth: true; Layout.preferredHeight: 104; wrapMode: TextEdit.Wrap; Accessible.name: app.t.st_text }
     OButton {
         objectName: "sendOrnis"
@@ -244,11 +244,11 @@ ODialog {
         visible: dialog.target === "task"
         Layout.fillWidth: true
         columns: 2; columnSpacing: 12; rowSpacing: 6
-        Text { Layout.columnSpan: 2; text: app.t.st_list; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; Layout.columnSpan: 2; text: app.t.st_list; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
         OComboBox { id: taskList; objectName: "sendList"; Layout.columnSpan: 2; Layout.fillWidth: true; model: dialog.lists.task || []
                     displayText: dialog.lists.task === undefined ? app.t.st_loading : currentText }
-        Text { text: app.t.st_due; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
-        Text { text: app.t.st_time; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; text: app.t.st_due; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; text: app.t.st_time; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
         OComboBox { id: dueDay; objectName: "sendDue"; Layout.fillWidth: true; model: dialog.days(dialog.extraDue, true)
                     onCurrentValueChanged: if (!currentValue) dueTime.currentIndex = 0 }
         OComboBox { id: dueTime; Layout.preferredWidth: 130; model: dialog.times(true); enabled: !!dueDay.currentValue }
@@ -258,7 +258,7 @@ ODialog {
         visible: dialog.target === "note"
         Layout.fillWidth: true
         spacing: 6
-        Text { text: app.t.st_folder; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; text: app.t.st_folder; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
         OTextField { id: folderField; objectName: "sendFolder"; Layout.fillWidth: true; maximumLength: 100; placeholderText: app.t.st_no_folder }
         Flow {
             Layout.fillWidth: true
@@ -285,28 +285,28 @@ ODialog {
         visible: dialog.target === "card"
         Layout.fillWidth: true
         columns: 2; columnSpacing: 12; rowSpacing: 6
-        Text { text: app.t.st_board; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
-        Text { text: app.t.st_column; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; text: app.t.st_board; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; text: app.t.st_column; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
         OComboBox { id: boardBox; objectName: "sendBoard"; Layout.fillWidth: true; model: dialog.lists.card || []
                     displayText: dialog.lists.card === undefined ? app.t.st_loading : currentText
                     onActivated: { const l = Object.assign({}, dialog.lists); delete l.stacks; dialog.lists = l; meet.sendToStacks(String(currentValue || "")) } }
         OComboBox { id: stackBox; objectName: "sendStack"; Layout.fillWidth: true; model: dialog.lists.stacks || []
                     displayText: dialog.lists.stacks === undefined && dialog.lists.card !== undefined && boardBox.count > 0 ? app.t.st_loading : currentText }
-        Text { Layout.columnSpan: 2; text: app.t.st_due; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; Layout.columnSpan: 2; text: app.t.st_due; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
         OComboBox { id: cardDue; Layout.columnSpan: 2; Layout.fillWidth: true; model: dialog.days(dialog.extraDue, true) }
-        Text { Layout.columnSpan: 2; visible: dialog.lists.card !== undefined && boardBox.count === 0; text: app.t.st_none_card; font.pixelSize: 12; color: dialog.c.danger }
+        Text { textFormat: Text.PlainText; Layout.columnSpan: 2; visible: dialog.lists.card !== undefined && boardBox.count === 0; text: app.t.st_none_card; font.pixelSize: 12; color: dialog.c.danger }
     }
     // an event: calendar, day, start and end (or all day)
     GridLayout {
         visible: dialog.target === "event"
         Layout.fillWidth: true
         columns: 3; columnSpacing: 12; rowSpacing: 6
-        Text { Layout.columnSpan: 3; text: app.t.st_calendar; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; Layout.columnSpan: 3; text: app.t.st_calendar; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
         OComboBox { id: eventCal; objectName: "sendCalendar"; Layout.columnSpan: 3; Layout.fillWidth: true; model: dialog.lists.event || []
                     displayText: dialog.lists.event === undefined ? app.t.st_loading : currentText }
-        Text { text: app.t.st_date; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
-        Text { text: app.t.st_start; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
-        Text { text: app.t.st_end + (!allDay.checked && dialog.minutes(endTime.currentValue) < dialog.minutes(startTime.currentValue) ? " · " + app.t.st_next_day : "")
+        Text { textFormat: Text.PlainText; text: app.t.st_date; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; text: app.t.st_start; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; text: app.t.st_end + (!allDay.checked && dialog.minutes(endTime.currentValue) < dialog.minutes(startTime.currentValue) ? " · " + app.t.st_next_day : "")
                font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
         OComboBox { id: eventDay; objectName: "sendDate"; Layout.fillWidth: true; model: dialog.days(dialog.extraDate, false) }
         OComboBox { id: startTime; objectName: "sendStart"; Layout.preferredWidth: 110; model: dialog.times(false); enabled: !allDay.checked
@@ -314,10 +314,11 @@ ODialog {
         OComboBox { id: endTime; objectName: "sendEnd"; Layout.preferredWidth: 110; model: dialog.times(false); enabled: !allDay.checked
                     onActivated: { const d = dialog.minutes(currentValue) - dialog.minutes(startTime.currentValue); if (d !== 0) dialog.length = d > 0 ? d : d + 1440 } }
         OSwitch { id: allDay; Layout.columnSpan: 3; text: app.t.st_all_day }
-        Text { Layout.columnSpan: 3; visible: !allDay.checked && dialog.minutes(endTime.currentValue) === dialog.minutes(startTime.currentValue)
+        Text { textFormat: Text.PlainText; Layout.columnSpan: 3; visible: !allDay.checked && dialog.minutes(endTime.currentValue) === dialog.minutes(startTime.currentValue)
                text: app.t.st_end_before; font.pixelSize: 12; color: dialog.c.danger }
     }
     Text {
+        textFormat: Text.PlainText
         objectName: "sendError"
         Layout.fillWidth: true
         visible: dialog.error !== ""

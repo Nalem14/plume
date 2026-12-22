@@ -25,6 +25,7 @@ from ornis_core.chat import _when
 
 CACHE = system.DATA / "ornis-projects.json"
 MAX_FILES = 200
+RETRY = 60_000                 # a change made offline is sent again this often (and at the next start)
 
 
 def _host() -> str:
@@ -38,11 +39,21 @@ def _local(raw: str) -> str:
     return QUrl(raw).toLocalFile() if raw.startswith("file://") else raw
 
 
+def _free(folder: Path, name: str) -> Path:
+    """name in folder, or « name (2) »: a file added never replaces another one of the same name."""
+    path, n = folder / name, 2
+    while path.exists():
+        path = folder / f"{Path(name).stem} ({n}){Path(name).suffix}"
+        n += 1
+    return path
+
+
 class Projects(QObject):
     changed = Signal()
     filesChanged = Signal()
     toast = Signal(str)
     _loaded = Signal(object, str)         # data from the cloud (or None), the account it belongs to
+    _pushed = Signal(object, int, str, int)   # what the cloud saved (or None), its code, the account, the change sent
     _listed = Signal(str, object, str)    # project id, files, problem
     _refresh = Signal()
 
@@ -54,11 +65,14 @@ class Projects(QObject):
         self._host = _host()
         self._data = {"projects": [], "sessions": {}, "sections": [], "placed": {}}
         self._account = ""
-        self._dirty = False
+        self._base = None                       # the cloud's list when last read: sent with a change, so it can merge
+        self._dirty = False                     # something to send, kept in the copy too
+        self._sending, self._rev = False, 0
         self._opened = ""
         self._files, self._files_state = [], ""
         self._save = QTimer(self, singleShot=True, interval=400, timeout=self._push)
         self._loaded.connect(self._on_loaded)
+        self._pushed.connect(self._on_pushed)
         self._listed.connect(self._on_listed)
         self._refresh.connect(self.refreshFiles)
         app.accountChanged.connect(self.reload)
@@ -79,10 +93,14 @@ class Projects(QObject):
         key = self._key()
         if key != self._account:                # another account: its own projects, never the previous one's
             self._account, self._opened = key, ""
-            self._data = self._read_cache(key)
+            self._data, self._base, self._dirty = self._read_cache(key)
+            self._rev += 1
             self.changed.emit()
         client = self._client()
         if not client:
+            return
+        if self._dirty:                         # changed offline: sent first (the cloud merges), never overwritten
+            self._push()
             return
 
         def work():
@@ -92,26 +110,40 @@ class Projects(QObject):
                 self._loaded.emit(None, key)
         threading.Thread(target=work, daemon=True).start()
 
-    def _read_cache(self, key):
-        try:
-            data = json.loads(CACHE.read_text(encoding="utf-8")).get(key) or {}
-        except (OSError, ValueError, AttributeError):
-            data = {}
+    @staticmethod
+    def _tidy(data) -> dict:
+        data = data if isinstance(data, dict) else {}
         return {"projects": [p for p in data.get("projects") or [] if isinstance(p, dict)],
                 "sessions": {str(k): str(v) for k, v in (data.get("sessions") or {}).items()},
                 "sections": [s for s in data.get("sections") or [] if isinstance(s, dict) and s.get("id")],
                 "placed": {str(k): str(v) for k, v in (data.get("placed") or {}).items()}}
 
-    def _write_cache(self):
+    def _read_cache(self, key):
+        """(the list, the cloud's when last read, something of it still to send)"""
+        try:
+            data = json.loads(CACHE.read_text(encoding="utf-8")).get(key) or {}
+            mine = self._tidy(data)
+        except (OSError, ValueError, AttributeError):
+            return self._tidy({}), None, False
+        dirty = bool(data.get("dirty"))
+        base = self._tidy(data["base"]) if isinstance(data.get("base"), dict) else None if dirty else json.loads(json.dumps(mine))
+        return mine, base, dirty
+
+    def _write_cache(self, key="", data=None):
         try:
             all_ = json.loads(CACHE.read_text(encoding="utf-8")) if CACHE.exists() else {}
         except (OSError, ValueError):
             all_ = {}
-        all_[self._account] = self._data
+        if not isinstance(all_, dict):
+            all_ = {}
+        if key:
+            all_[key] = data
+        else:
+            all_[self._account] = dict(self._data, dirty=True, base=self._base) if self._dirty else self._data
         try:
             CACHE.parent.mkdir(parents=True, exist_ok=True)
             tmp = CACHE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(all_, ensure_ascii=False))
+            tmp.write_text(json.dumps(all_, ensure_ascii=False), encoding="utf-8")
             tmp.replace(CACHE)
         except OSError:
             pass
@@ -120,10 +152,14 @@ class Projects(QObject):
         if key != self._account:
             return
         if data is not None and not self._dirty:
-            self._data = data
-            self._write_cache()
+            self._take(data)
         self._migrate()
         self.changed.emit()
+
+    def _take(self, data):
+        """What the cloud has now: the list here, and what the next change is compared with."""
+        self._data, self._base, self._dirty = data, json.loads(json.dumps(data)), False
+        self._write_cache()
 
     def _migrate(self):
         """Once: the folders the conversations of this computer were tied to (before projects) become projects."""
@@ -147,27 +183,49 @@ class Projects(QObject):
 
     def _changed_here(self):
         self._dirty = True
+        self._rev += 1
         self._write_cache()
         self.changed.emit()
-        self._save.start()
+        self._save.start(400)
 
     def _push(self):
         client = self._client()
-        if not client:
+        if not client or not self._dirty or self._sending:
             return
-        data, key = json.loads(json.dumps(self._data)), self._account
+        self._sending = True
+        data, base, key, rev = json.loads(json.dumps(self._data)), self._base, self._account, self._rev
 
         def work():
             try:
-                saved = client.set_projects(data["projects"], data["sessions"], data["sections"], data["placed"])
-                self._loaded.emit(saved, key) if data == self._data else None
+                self._pushed.emit(client.set_projects(data["projects"], data["sessions"], data["sections"], data["placed"], base),
+                                  200, key, rev)
             except Error as error:
-                if error.code:                       # offline: sent again at the next change or start
-                    self.toast.emit(self._t["project_save_failed"])
-            finally:
-                if data == self._data:
-                    self._dirty = False
+                self._pushed.emit(None, int(error.code or 0), key, rev)
+            except Exception:  # noqa: BLE001 - always an answer: else nothing would be sent any more
+                self._pushed.emit(None, 0, key, rev)
         threading.Thread(target=work, daemon=True).start()
+
+    def _on_pushed(self, saved, code, key, rev):
+        self._sending = False
+        if key != self._account:                 # another account since: what was sent is safe, its copy says so
+            if saved is not None:
+                self._write_cache(key, saved)
+            self._save.start(400)
+            return
+        if saved is not None:
+            if rev == self._rev:
+                self._take(saved)                # with what another device changed meanwhile
+                self.changed.emit()
+                self._chat.changed.emit()
+            else:
+                self._save.start(400)            # changed again while it was sent: compared with the same base
+        elif 400 <= code < 500 and code not in (401, 408, 423, 429):
+            self.toast.emit(self._t["project_save_failed"])
+            self._dirty = False                  # refused: what the cloud has comes back
+            self._write_cache()
+            self.reload()
+        else:
+            self._save.start(RETRY)              # offline, or the cloud is busy: kept here, sent again
 
     # ---- the list --------------------------------------------------------------------------------------------
     def _find(self, pid):
@@ -472,6 +530,7 @@ class Projects(QObject):
             return
         client = self._client()
         if not client:
+            self._listed.emit(pid, [], "offline")
             return
 
         def work():
@@ -510,14 +569,17 @@ class Projects(QObject):
                 self.toast.emit(self._t["project_other_computer"].replace("%1", folder.get("hostName") or "?"))
                 return
             for src in paths:
+                if src.parent.resolve() == Path(folder["path"]).resolve():
+                    continue                        # dropped from the project's own folder: it is there
                 try:
-                    shutil.copy2(src, Path(folder["path"]) / src.name)
+                    shutil.copy2(src, _free(Path(folder["path"]), src.name))
                 except OSError:
                     self.toast.emit(self._t["project_add_failed"].replace("%1", src.name))
             self.refreshFiles()
             return
         client, base = self._client(), folder["path"].rstrip("/")
         if not client:
+            self.toast.emit(self._t["failed_offline"])
             return
         # shown at once; the Drive follows
         self._files = self._files + [{"name": x.name, "path": base + "/" + x.name, "folder": False, "size": x.stat().st_size,

@@ -18,6 +18,7 @@ ODialog {
     tint: c.famCommunicate
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         visible: !dialog.configured && !dialog.inBreakout
         text: app.t.breakout_lead
@@ -32,7 +33,7 @@ ODialog {
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
-            Text { Layout.fillWidth: true; text: app.t.breakout_amount; font.pixelSize: 14; color: dialog.c.text }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.breakout_amount; font.pixelSize: 14; color: dialog.c.text }
             OComboBox {
                 id: amount
                 Layout.preferredWidth: 110
@@ -66,7 +67,7 @@ ODialog {
                     visible: br.modelData.assistance
                     implicitWidth: help.implicitWidth + 14; implicitHeight: 22; radius: 11
                     color: dialog.c.saffronTint
-                    Text { id: help; anchors.centerIn: parent; text: app.t.needs_help; font.pixelSize: 11; font.weight: Font.DemiBold; color: dialog.c.saffronInk }
+                    Text { id: help; textFormat: Text.PlainText; anchors.centerIn: parent; text: app.t.needs_help; font.pixelSize: 11; font.weight: Font.DemiBold; color: dialog.c.saffronInk }
                 }
                 OButton {
                     visible: dialog.running && (!!dialog.room.moderator || dialog.room.breakoutMode === 3)

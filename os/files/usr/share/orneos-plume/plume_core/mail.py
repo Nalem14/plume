@@ -9,6 +9,8 @@ the calendar: the window changes first, the server follows.
 """
 import base64
 import datetime
+import email.utils
+import hashlib
 from html import escape as html_escape
 import imaplib
 import json
@@ -18,6 +20,7 @@ import shutil
 import smtplib
 import socket
 import ssl
+import sys
 import threading
 import time
 import urllib.parse
@@ -39,7 +42,7 @@ from qmlvalue import js_property
 from plume_core import autoconfig, cloudmail, ical, imap, mailqueue, mime, oauth, richtext, secrets
 from plume_core.habits import Habits
 from plume_core.app import initials
-from plume_core.store import StaleMailAccount
+from plume_core.store import StaleMailAccount, fold
 
 LATEST = 300
 PAGE = 200
@@ -243,9 +246,30 @@ class MessageList(QAbstractListModel):
                     self._rows[i] = row
                     self.dataChanged.emit(self.index(i), self.index(i))
             return
-        self.beginResetModel()
-        self._rows = rows
-        self.endResetModel()
+        # a message came, moved up or left: the other lines stay where they are (a reset would lose the place in a
+        # long list and the line the keyboard is on). Another list altogether: all of it again.
+        wanted, had = {r["messageId"] for r in rows}, {r["messageId"] for r in self._rows}
+        if not had or len(wanted & had) * 2 < max(len(wanted), len(had)):
+            self.beginResetModel()
+            self._rows = list(rows)
+            self.endResetModel()
+            return
+        self.remove(had - wanted)
+        for i, row in enumerate(rows):
+            at = i if i < len(self._rows) and self._rows[i]["messageId"] == row["messageId"] else \
+                self.index_of(row["messageId"]) if row["messageId"] in had else -1
+            if at < 0:
+                self.beginInsertRows(QModelIndex(), i, i)
+                self._rows.insert(i, row)
+                self.endInsertRows()
+                continue
+            if at != i:
+                self.beginMoveRows(QModelIndex(), at, at, QModelIndex(), i)     # always upwards: i < at
+                self._rows.insert(i, self._rows.pop(at))
+                self.endMoveRows()
+            if row != self._rows[i]:
+                self._rows[i] = row
+                self.dataChanged.emit(self.index(i), self.index(i))
 
     def update(self, message_id, **changes):
         for i, row in enumerate(self._rows):
@@ -282,10 +306,12 @@ class Mail(QObject):
     sendQueued = Signal()
     moveQueued = Signal(str, int)                 # what happened (archive, trash, forever, junk, inbox, folder), messages
     cleanupChanged = Signal(str, str)             # Ménage: a sender (address), its unsubscribe state (working, done, none, "")
-    moveCancelled = Signal(int)                   # the line back in the list
+    moveCancelled = Signal(int, bool)             # the line back in the list; it was the message opened
     sendCancelled = Signal("QVariantMap")
+    outboxDiscarded = Signal()                    # a message waiting to leave, deleted: restoreDraft() puts it back
+    draftDiscarded = Signal()                     # the composer's bin: undone by restoreDraft() for a few seconds
     composeRecovered = Signal("QVariantMap")      # a message being written when Plume stopped (crash, power cut)
-    shareLinkReady = Signal(str, str)
+    shareLinkReady = Signal(str, str)             # the file, its link ("": the cloud could not make one)
     invitationArrived = Signal(str)            # the iCalendar text of an invitation (the calendar takes it)
     _run = Signal(object)
 
@@ -336,7 +362,7 @@ class Mail(QObject):
         self._queue_timer.timeout.connect(self._flush_all)
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setInterval(5 * 60 * 1000)
-        self._refresh_timer.timeout.connect(self.refresh)
+        self._refresh_timer.timeout.connect(lambda: self._refresh(quiet=True))
         # IDLE watches the inbox; another folder shown is read again every minute while the window is in front
         self._shown_timer = QTimer(self)
         self._shown_timer.setInterval(60 * 1000)
@@ -1091,7 +1117,7 @@ class Mail(QObject):
 
         def run(conn):
             ran[0] = True
-            synced = set()
+            synced, again = set(), set()
             for op in self._queue.items(box=key, owner=owner):
                 if op["kind"] == "send" and op.get("due", 0) > time.time() + 0.25:
                     continue                    # still in the seconds it can be cancelled (timers may fire a bit early)
@@ -1105,7 +1131,8 @@ class Mail(QObject):
                 except imap.MailError as error:
                     if error.kind != "server":
                         raise                   # no network: everything waits, in its order
-                    self._queue.remove(op["id"])  # refused by the server (gone, not allowed): dropped
+                    self._queue.remove(op["id"])  # refused by the server (gone, not allowed, no room left): dropped
+                    again |= self._refused(box, op)
                 finally:
                     self._running.discard(op["id"])
             if synced:
@@ -1114,6 +1141,13 @@ class Mail(QObject):
                     folder = self._role_folder(role, key)
                     if folder is not None:
                         self._sync_folder(conn, folder["id"])
+            for path in again:
+                for row in self._store.query("SELECT id FROM mail_folders WHERE box = ? AND path = ?", (key, path)):
+                    try:
+                        self._sync_folder(conn, row["id"])
+                    except imap.MailError as error:
+                        if error.kind != "server":
+                            raise
 
         def after():
             self._flushing.discard(key)
@@ -1131,6 +1165,22 @@ class Mail(QObject):
             elif self._queue.items(owner=self._owner()):
                 self._queue_timer.start()
         self._job(run, key, quiet=True, important=important, after=after)
+
+    def _refused(self, box, op):
+        """The server said no for good (the mailbox is full, a folder it does not let write in): what I wrote comes
+        back in a composer, what I moved is shown where it still is. Returns the paths of the folders to read again."""
+        if op["kind"] == "draft" and not op.get("appended") and op.get("fields"):
+            back = dict(op["fields"], draftId=0, drop=self._drop_of(op))
+            self._run.emit(lambda: (self._plume.toast.emit(self._plume.t["draft_refused"]), self.composeRecovered.emit(back)))
+        elif op["kind"] in ("move", "empty"):
+            self._run.emit(lambda: self._plume.toast.emit(self._plume.t["move_refused"]))
+            return set(op.get("by_path") or [op.get("path")])
+        return set()
+
+    @staticmethod
+    def _drop_of(op):
+        """The draft an operation replaces, with its mailbox (« De » may change before it is sent again)."""
+        return dict(op["drop"], box=op["box"]) if op.get("drop") else None
 
     def _apply(self, conn, box, op):
         """One queued operation, on the worker. Returns the roles of the folders to read again. Raises when the
@@ -1218,8 +1268,9 @@ class Mail(QObject):
                 code = getattr(error, "smtp_code", 550)
                 if isinstance(error, PERMANENT_SMTP) or code >= 500:
                     self._queue.remove(op["id"])
-                    back = dict(fields, drop=op.get("drop"))
-                    self._run.emit(lambda: (self._plume.toast.emit(self._plume.t["send_failed"]), self.sendCancelled.emit(back)))
+                    back = dict(fields, drop=self._drop_of(op))
+                    self._run.emit(lambda: (self._plume.toast.emit(self._plume.t["send_failed"]),
+                                            self.sendCancelled.emit(dict(back, followUp=self._take_followup(op["id"])))))
                     return set()
                 self._offline_send(op)
                 raise OSError("SMTP busy") from error
@@ -1259,6 +1310,11 @@ class Mail(QObject):
     # ---- folders ------------------------------------------------------------------------------------
     @Slot()
     def refresh(self):
+        """F5 and its button: without network, it is said."""
+        self._refresh()
+
+    def _refresh(self, quiet=False):
+        """quiet: on its own (every 5 minutes): the header already shows « Hors ligne », nothing more to say."""
         if self._state != "ready" or self._passive:
             return
         self._last_sync = time.monotonic()
@@ -1266,7 +1322,7 @@ class Mail(QObject):
         for box in list(self._boxes.values()):
             if box.password is None:
                 continue
-            self._job(lambda conn, k=box.key: self._sync_folders(conn, k), box.key)
+            self._job(lambda conn, k=box.key: self._sync_folders(conn, k), box.key, quiet=quiet)
             self._sync_shown(box)
             self._job(lambda conn, k=box.key: self._sync_sent(conn, k), box.key, quiet=True)
 
@@ -1276,7 +1332,7 @@ class Mail(QObject):
         inbox = self._inbox_id(box.key)
         self._queue_sync(inbox, box.key, quiet=True)
         if self._folder_id > 0 and self._folder_id != inbox and self._box_key(self._folder_id) == box.key:
-            self._queue_sync(self._folder_id, box.key)
+            self._queue_sync(self._folder_id, box.key, quiet=True)
 
     def _queue_sync(self, folder_id, key, quiet=False):
         """A folder read again on its mailbox's worker, unless that is already waiting there (coming back to the
@@ -1418,11 +1474,13 @@ class Mail(QObject):
                     updates.append(values + (row["id"],))
             if updates:
                 self._store.many("UPDATE messages SET seen = ?, flagged = ?, answered = ?, tags = ? WHERE id = ?", updates)
-        # read here, not yet on the server: the count stays what Plume shows
-        unseen = 0 if (path, "*") in waiting_flags else len(conn.uids("UNSEEN"))
-        if not (gone or fresh or updates) and (len(uids), unseen) == (folder["total"], folder["unseen"]):
+        # read or moved here, not yet on the server: the counts stay what Plume shows
+        away = {u for p, u in moved if p == path}
+        unseen = 0 if (path, "*") in waiting_flags | moved else len([u for u in conn.uids("UNSEEN") if u not in away])
+        total = 0 if (path, "*") in moved else len([u for u in uids if u not in away])
+        if not (gone or fresh or updates) and (total, unseen) == (folder["total"], folder["unseen"]):
             return                      # nothing new (most syncs): the window has nothing to redo
-        self._store.execute("UPDATE mail_folders SET total = ?, unseen = ? WHERE id = ?", (len(uids), unseen, folder_id))
+        self._store.execute("UPDATE mail_folders SET total = ?, unseen = ? WHERE id = ?", (total, unseen, folder_id))
         if folder["role"] == "inbox" and fresh:
             # « Toujours archiver » (Ménage): what such a sender sends goes to the archive as it comes, unnoticed
             ruled = set(self._store.get("mail_always_archive", []) or [])
@@ -1474,6 +1532,14 @@ class Mail(QObject):
               int(h["answered"]), int(h["attachments"]), h["size"], h["in_reply_to"], h["references"],
               h.get("tags", "")) for h in headers])
 
+    def _tell(self, title, body="", mid=""):
+        """A notification; a click brings Courrier forward, on that message when it is about one."""
+        def opened():
+            self._plume.handle_args(["--mail"] + ([f"--message-id={mid}"] if mid else []))
+            self._plume.raiseRequested.emit()
+        cloud.desktop_notify(title, body, icon=QGuiApplication.desktopFileName() or "eu.orneos.plume",
+                             on_click=lambda: self._run.emit(opened))
+
     def _notify_new(self, fresh):
         """New mail while Plume is in the background: a desktop notification per message (3 at most), one round
         note and the taskbar flashing (alerts.py); nothing in the quiet hours (the mails wait in the inbox)."""
@@ -1484,10 +1550,9 @@ class Mail(QObject):
             if QGuiApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
                 return
             for h in fresh[:3]:
-                cloud.desktop_notify(h["from"]["name"] or h["from"]["email"], h["subject"], icon=QGuiApplication.desktopFileName() or "eu.orneos.plume")
+                self._tell(h["from"]["name"] or h["from"]["email"], h["subject"] or self._plume.t["subject_empty"], h["message_id"])
             if len(fresh) > 3:
-                cloud.desktop_notify(self._plume.t["mail_more_new"].replace("%1", str(len(fresh) - 3)), "",
-                                     icon=QGuiApplication.desktopFileName() or "eu.orneos.plume")
+                self._tell(self._plume.t["mail_more_new"].replace("%1", str(len(fresh) - 3)))
             alerts.chime("mail")
         self._run.emit(show)
 
@@ -1513,6 +1578,7 @@ class Mail(QObject):
         labels = {ORNEOS: self._box_label(ORNEOS) if several else ""} \
             | {c["key"]: self._box_label(c["key"]) for c in self._configs()}
         folded = set(self._store.get("mail_folded", []) or []) if several else set()
+        leaving = self._leaving()
         hosts = {c["key"]: ((c.get("imap") or {}).get("host") or "").lower() for c in self._configs()}
 
         def entry(**values):
@@ -1530,8 +1596,8 @@ class Mail(QObject):
                         not in EXCHANGE_HIDDEN or r["role"] in ROLE_ORDER]
             # a role Plume has no place for (Dovecot's virtual "All"): an ordinary folder, under its own name
             entries = [entry(id=r["id"], name=r["name"], full=r["full"], role=r["role"] if r["role"] in ROLE_ORDER else "",
-                             unseen=r["unseen"], emptiable=self._emptiable(r),
-                             total=r["total"], depth=r["full"].count(r["delimiter"]) if r["delimiter"] else 0,
+                             unseen=max(0, r["unseen"] - leaving.get(r["id"], (0, 0))[1]), emptiable=self._emptiable(r),
+                             total=max(0, r["total"] - leaving.get(r["id"], (0, 0))[0]), depth=r["full"].count(r["delimiter"]) if r["delimiter"] else 0,
                              box=key, boxLabel=labels[key], folded=key in folded) for r in rows]
             special = sorted([f for f in entries if f["role"] in ROLE_ORDER], key=lambda f: ROLE_ORDER.index(f["role"]))
             seen_roles, unique = set(), []
@@ -1578,6 +1644,15 @@ class Mail(QObject):
                                  unseen=counts[tag][1]))
         return out
 
+    def _leaving(self):
+        """{folder: (messages, unread)} being moved out of it, in the seconds of « Annuler »: the counts and the
+        badge follow at once, as the list does."""
+        if not self._hidden:
+            return {}
+        ids = ",".join(str(int(i)) for i in self._hidden)
+        return {r["folder_id"]: (r["n"], r["unread"] or 0) for r in self._store.query(
+            f"SELECT folder_id, COUNT(*) AS n, SUM(seen = 0) AS unread FROM messages WHERE id IN ({ids}) GROUP BY folder_id")}
+
     def _box_label(self, key):
         """A mailbox's name in the folder list: the one given to it, else its address (the sender's name, the
         "name" of a mailbox, is another thing)."""
@@ -1616,9 +1691,10 @@ class Mail(QObject):
     @Property(int, notify=changed)
     def inboxUnseen(self):
         keys = [k for k, b in self._boxes.items() if b.password is not None] or [ORNEOS]
-        rows = self._store.query("SELECT SUM(unseen) FROM mail_folders WHERE role = 'inbox' "
+        rows = self._store.query("SELECT id, unseen FROM mail_folders WHERE role = 'inbox' "
                                  f"AND box IN ({','.join('?' * len(keys))})", keys)
-        return int(rows[0][0] or 0)
+        leaving = self._leaving()
+        return sum(max(0, int(r["unseen"] or 0) - leaving.get(r["id"], (0, 0))[1]) for r in rows)
 
     @Property(int, notify=changed)
     def folderId(self):
@@ -1652,19 +1728,30 @@ class Mail(QObject):
             self._emit_changed()
             self._reload_list()
         if folder_id > 0:
-            self._queue_sync(folder_id, self._box_key(folder_id))
+            self._queue_sync(folder_id, self._box_key(folder_id), quiet=True)
         elif folder_id == OUTBOX:
             self._flush_all()
         elif folder_id in (-2, PRIORITY):
             for key in list(self._boxes):
-                self._job(lambda conn, k=key: self._sync_folder(conn, self._inbox_id(k)), key)
+                self._job(lambda conn, k=key: self._sync_folder(conn, self._inbox_id(k)), key, quiet=True)
 
     @Slot()
     def loadMore(self):
-        folder_id = self._folder_id
-        if folder_id > 0:
+        for folder_id in self._deeper():
             self._depth[folder_id] = self._depth.get(folder_id, 0) + PAGE
-            self._job(lambda conn: self._sync_folder(conn, folder_id), self._box_key(folder_id))
+            self._job(lambda conn, i=folder_id: self._sync_folder(conn, i), self._box_key(folder_id))
+
+    def _deeper(self):
+        """The folders shown whose server holds more than the cache: the one opened, or each inbox of the unified
+        ones (« Toutes les boîtes », « Boîte prioritaire »)."""
+        ids = [self._folder_id] if self._folder_id > 0 else \
+            [self._inbox_id(k) for k in self._boxes] if self._folder_id in (-2, PRIORITY) else []
+        out = []
+        for folder in filter(None, (self._folder(i) for i in ids)):
+            here = self._store.query("SELECT COUNT(*) FROM messages WHERE folder_id = ?", (folder["id"],))[0][0]
+            if folder["total"] > here:
+                out.append(folder["id"])
+        return out
 
     # ---- settings of the module -------------------------------------------------------------------------
     def _conversations(self):
@@ -1829,10 +1916,13 @@ class Mail(QObject):
         preview, or found by a server in the body."""
         q = parse_query(self._query)
         sql, args = "", []
+
+        def folded(column):             # « elodie » finds « Élodie », and « 100 % » is not a pattern
+            return "fold_people(m.recipients)" if column == "m.recipients" else f"fold({column})"
         for field, columns in (("from", ("m.from_name", "m.from_email")), ("to", ("m.recipients",)), ("subject", ("m.subject",))):
             for value in q[field]:
-                sql += " AND (" + " OR ".join(f"lower({c}) LIKE ?" for c in columns) + ")"
-                args += ["%" + value.lower() + "%"] * len(columns)
+                sql += " AND (" + " OR ".join(f"instr({folded(c)}, ?) > 0" for c in columns) + ")"
+                args += [fold(value)] * len(columns)
         if q["unread"]:
             sql += " AND m.seen = 0"
         if q["read"]:
@@ -1849,10 +1939,12 @@ class Mail(QObject):
             args.append(int(q["after"]))
         hits = ",".join(str(int(i)) for i in self._server_hits) or "-1"
         for word in q["words"]:
-            sql += (" AND (lower(m.subject) LIKE ? OR lower(m.from_name) LIKE ? OR lower(m.from_email) LIKE ? "
-                    f"OR lower(m.preview) LIKE ? OR lower(m.recipients) LIKE ? OR m.id IN ({hits}))")
-            args += ["%" + word.lower() + "%"] * 5
+            columns = ("m.subject", "m.from_name", "m.from_email", "m.preview", "m.recipients")
+            sql += " AND (" + " OR ".join(f"instr({folded(c)}, ?) > 0" for c in columns) + f" OR m.id IN ({hits}))"
+            args += [fold(word)] * len(columns)
         return sql, args
+
+    _outbox_ids = {}
 
     def _outbox_rows(self):
         """The lines of the outbox: one per message waiting, newest first."""
@@ -1877,7 +1969,7 @@ class Mail(QObject):
 
     def _outbox_take(self, row_id):
         """A message of the outbox back in the composer (to change it, or keep it as a draft)."""
-        op_id = getattr(self, "_outbox_ids", {}).get(row_id)
+        op_id = self._outbox_ids.get(row_id)
         op = self._queue.get(op_id) if op_id else None
         if op is None or op.get("smtp_done") or op_id in self._running:
             return None
@@ -1886,7 +1978,30 @@ class Mail(QObject):
             timer.stop()
         self._queue.remove(op_id)
         self._reload_list()
-        return dict(op.get("fields") or {}, drop=op.get("drop"))
+        return dict(op.get("fields") or {}, drop=self._drop_of(op), followUp=self._take_followup(op_id))
+
+    def _take_followup(self, op_id):
+        """« Me rappeler sans réponse » of a message taken back before it left: its days return to the composer."""
+        items = self._followups()
+        mine = next((f for f in items if f.get("op") == op_id), None)
+        if mine is None:
+            return 0
+        self._save_followups([f for f in items if f is not mine])
+        return max(1, round((mine["due"] - mine["sent"]) / 86400))
+
+    def _outbox_trash(self, row_ids):
+        """Messages of the outbox deleted: they will not leave, unless « Annuler » puts them back as planned."""
+        kept = []
+        for row_id in row_ids:
+            op = self._queue.get(self._outbox_ids.get(row_id) or "")
+            raw = self._queue.raw(op["id"]) if op else None
+            follow = next((f for f in self._followups() if op and f.get("op") == op["id"]), None)
+            if raw is not None and self._outbox_take(row_id) is not None:
+                kept.append((op, raw, follow))
+                self._reload_list()
+        if kept:
+            self._discarded = (kept, None)
+            self.outboxDiscarded.emit()
 
     def _reload_list(self):
         if self._folder_id == OUTBOX:
@@ -2017,10 +2132,8 @@ class Mail(QObject):
 
     @Property(bool, notify=changed)
     def hasMore(self):
-        if self._folder_id <= 0 or self._query or self._unread_only:
-            return False
-        folder = self._folder(self._folder_id)
-        return bool(folder) and folder["total"] > sum(len(m) for m in self._members.values())
+        # « Boîte prioritaire » shows 5 lines a section, then the rest: all of the inboxes, like the unified one
+        return not self._query and not self._unread_only and bool(self._deeper())
 
     @Slot(int, result=int)
     def idAt(self, row):
@@ -2075,6 +2188,7 @@ class Mail(QObject):
             fields = self._outbox_take(message_id)
             self.close()
             if fields is not None:
+                self.keepComposing(fields)          # out of the outbox: never only in the composer's memory
                 self.sendCancelled.emit(fields)
             return
         row = self._message(message_id)
@@ -2549,8 +2663,7 @@ class Mail(QObject):
                 self._reload_list()
         if told and self._store.get("mail_notify", True):
             subjects = list(dict.fromkeys(i["subject"] or self._plume.t["subject_empty"] for i in told))
-            cloud.desktop_notify(self._plume.t["follow_due_title"], " · ".join(subjects[:3]),
-                                 icon=QGuiApplication.desktopFileName() or "eu.orneos.plume")
+            self._tell(self._plume.t["follow_due_title"], " · ".join(subjects[:3]), told[0]["mid"] if len(told) == 1 else "")
 
     @Slot(str, result="QVariantMap")
     def followUp(self, mid):
@@ -2627,8 +2740,7 @@ class Mail(QObject):
             self._enqueue({"box": i["box"], "kind": "unsnooze", "mid": i["mid"]})
         subjects = list(dict.fromkeys(i["subject"] or self._plume.t["subject_empty"] for i in due))
         if self._store.get("mail_notify", True):
-            cloud.desktop_notify(self._plume.t["snooze_back"], " · ".join(subjects[:3]),
-                                 icon=QGuiApplication.desktopFileName() or "eu.orneos.plume")
+            self._tell(self._plume.t["snooze_back"], " · ".join(subjects[:3]), due[0]["mid"] if len(due) == 1 else "")
 
     @Slot(str, result="QVariantList")
     def laterOptions(self, kind):
@@ -2901,11 +3013,55 @@ class Mail(QObject):
                                  "WHERE m.message_id IN (?, ?, ?) ORDER BY CASE f.role WHEN 'inbox' THEN 0 WHEN 'trash' THEN 2 "
                                  "ELSE 1 END, m.date_ts DESC LIMIT 1", (message_id, bare, f"<{bare}>"))
         if not rows:
-            self._plume.toast.emit(self._plume.t["message_not_here"])
-            return False
-        self.selectFolder(rows[0]["folder_id"])
-        self.reveal.emit(rows[0]["id"])
+            return self._find_on_servers(bare)
+        self._reveal(rows[0]["folder_id"], rows[0]["id"])
         return True
+
+    def _reveal(self, folder_id, message_id):
+        self.setUnreadOnly(False)
+        if self._query:
+            self.search("")
+        same = folder_id == self._folder_id
+        self.selectFolder(folder_id)
+        if same and self._model.index_of(message_id) < 0:
+            self._reload_list()                 # just read from the server
+        self.reveal.emit(message_id)
+
+    def _find_on_servers(self, bare):
+        """A message older than what the cache keeps: asked to the servers, then shown (or said not to be there).
+        False when no mailbox can be asked."""
+        keys = [k for k, b in self._boxes.items() if b.password is not None]
+        left, found = set(keys), []
+
+        def look(conn, key):
+            order = "CASE role WHEN 'inbox' THEN 0 WHEN 'archive' THEN 1 WHEN 'sent' THEN 2 WHEN 'trash' THEN 9 ELSE 3 END"
+            for folder in self._store.query(f"SELECT id, path FROM mail_folders WHERE box = ? AND noselect = 0 ORDER BY {order}", (key,)):
+                if found:
+                    return
+                try:
+                    conn.select(folder["path"])
+                    uids = conn.search_criteria([("HEADER Message-ID", f"<{bare}>")])
+                except imap.MailError as error:
+                    if error.kind != "server":
+                        raise
+                    continue
+                if not uids:
+                    continue
+                self._insert_headers(folder["id"], conn.headers(uids[-1:]))
+                for r in self._store.query("SELECT id FROM messages WHERE folder_id = ? AND uid = ?", (folder["id"], uids[-1])):
+                    found.append((folder["id"], r["id"]))
+                    self._run.emit(lambda f=folder["id"], i=r["id"]: self._reveal(f, i))
+                return
+
+        def over(key):
+            left.discard(key)
+            if not left and not found:
+                self._plume.toast.emit(self._plume.t["message_not_here"])
+        for key in keys:
+            self._job(lambda conn, k=key: look(conn, k), key, quiet=True, after=lambda k=key: over(k))
+        if not keys:
+            self._plume.toast.emit(self._plume.t["message_not_here"])
+        return bool(keys)
 
     @staticmethod
     def _emptiable(folder):
@@ -2999,14 +3155,17 @@ class Mail(QObject):
         The list changes at once; the server follows a few seconds later, unless cancelMove() undoes it."""
         outbox = [int(i) for i in ids if int(i) <= OUTBOX_ROW]
         if outbox and role == "trash":
-            taken = [row_id for row_id in outbox if self._outbox_take(row_id) is not None]
-            if taken:
-                self._plume.toast.emit(self._plume.t["outbox_deleted"])
+            self._outbox_trash(outbox)
             return
         rows = self._rows([int(i) for i in ids if int(i) not in self._hidden])
+        # deleted for good only what is all in the bin already: a search everywhere lists the bin with the rest, and
+        # the first line decided for all of them
+        forever = role == "trash" and all(r["role"] == "trash" for r in rows)
+        if not forever:
+            rows = [r for r in rows if r["role"] != role and str(r["folder_id"]) != role]      # there already
         if not rows:
             return
-        forever = role == "trash" and rows[0]["role"] == "trash"
+        opened = self._current.get("messageId") in {r["id"] for r in rows}
         lead = next((l for l, members in self._members.items() if rows[0]["id"] in members), rows[0]["id"])
         self._hidden |= {r["id"] for r in rows}
         self._model.remove([r["id"] for r in rows])
@@ -3016,12 +3175,27 @@ class Mail(QObject):
         self._reload_list()
         timer = QTimer(self)
         timer.setSingleShot(True)
-        entry = {"rows": rows, "role": role, "forever": forever, "lead": lead, "timer": timer}
+        entry = {"rows": rows, "role": role, "forever": forever, "lead": lead, "timer": timer, "opened": opened}
         timer.timeout.connect(lambda: self._commit_move(entry))
         self._moves.append(entry)
         timer.start(UNDO_MS)
         kind = "forever" if forever else role if role in ("archive", "trash", "junk", "inbox", "snoozed") else "folder"
         self.moveQueued.emit(kind, len(rows))
+
+    @Slot("QVariantList", result=bool)
+    def erases(self, leads):
+        """« Supprimer » on these lines deletes them for good (all of it is in the bin already)."""
+        rows = self._rows(self._lines(leads))
+        return bool(rows) and all(r["role"] == "trash" for r in rows)
+
+    @Slot("QVariantList", str, result=bool)
+    def movable(self, leads, role):
+        """Something would change: a line archived again from the archive, dropped on its own folder, stays as it is
+        (and opened, when it is)."""
+        if any(int(i) <= OUTBOX_ROW for i in leads):
+            return role == "trash"
+        rows = self._rows(self._lines(leads))
+        return role == "trash" or any(r["role"] != role and str(r["folder_id"]) != role for r in rows)
 
     def _move_now(self, ids, role):
         """A move with nothing to undo and nothing said (a rule of Ménage): straight to the server."""
@@ -3140,13 +3314,19 @@ class Mail(QObject):
     def cancelMove(self):
         """The last move is undone: its messages come back where they were (nothing reached the server)."""
         entry = next((e for e in reversed(self._moves) if e["timer"].isActive()), None)
-        if entry is None:
-            return
+        if entry is not None:
+            self._undo_move(entry)
+
+    def _undo_move(self, entry):
         entry["timer"].stop()
         self._moves.remove(entry)
         self._hidden -= {r["id"] for r in entry["rows"]}
+        if entry["role"] == "snoozed":
+            # not put away after all: it would be announced « De retour » at that time
+            back = {(r["box"], r["message_id"]) for r in entry["rows"]}
+            self._save_snoozed([i for i in self._snoozed() if (i["box"], i["mid"]) not in back])
         self._reload_list()
-        self.moveCancelled.emit(entry["lead"])
+        self.moveCancelled.emit(entry["lead"], bool(entry.get("opened")))
 
     def _flush_moves(self):
         for entry in list(self._moves):
@@ -3161,13 +3341,20 @@ class Mail(QObject):
         name = {"archive": "Archive", "trash": "Trash", "junk": "Junk", "snoozed": SNOOZE_FOLDER}.get(role, "")
         self._store.many("DELETE FROM messages WHERE id = ?", [(r["id"],) for r in rows])
         self._hidden -= {r["id"] for r in rows}
+        self._store.many("UPDATE mail_folders SET total = MAX(0, total - 1), unseen = MAX(0, unseen - ?) WHERE id = ?",
+                         [(int(not r["seen"]), r["folder_id"]) for r in rows])
         for key, by_path in self._by_box(rows).items():
             target = self._folder(int(role)) if role.isdigit() else self._role_folder(role, key)
             if target is not None and target["box"] != key:
                 continue                    # a folder of another mailbox: never offered
+            if target is not None and not forever:
+                here = [r for r in rows if r["box"] == key]
+                self._store.execute("UPDATE mail_folders SET total = total + ?, unseen = unseen + ? WHERE id = ?",
+                                    (len(here), sum(not r["seen"] for r in here), target["id"]))
             self._enqueue({"box": key, "kind": "move", "by_path": by_path, "forever": bool(forever),
                            "dest": target["path"] if target else None,
                            "create": name if target is None and name and not forever else ""})
+        self._emit_changed()
 
     # ---- attachments and unsubscribing --------------------------------------------------------------
     def _raw_of(self, message_id):
@@ -3183,11 +3370,31 @@ class Mail(QObject):
         name, data = mime.attachment(raw, index)
         if data is None:
             return None
-        DOWNLOADS.mkdir(parents=True, exist_ok=True)
-        safe = "".join(ch for ch in (name or "piece-jointe") if ch not in "/\\\0").strip() or "piece-jointe"
-        path = DOWNLOADS / safe
-        path.write_bytes(data)
-        return path
+        # a folder per content: « facture.pdf » of another message never takes the place of the one still open, and
+        # one changed since (it was opened, edited, saved) keeps what was done to it
+        folder = DOWNLOADS / ("file-" + hashlib.sha256(data).hexdigest()[:12])
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / mime.safe_name(name)
+            if not (path.exists() and path.read_bytes() == data):
+                path = self._free_name(path)
+                path.write_bytes(data)
+            return path
+        except OSError:
+            self._save_failed(name)
+            return None
+
+    @staticmethod
+    def _free_name(path):
+        """This path, or « name (1).ext » when a file is already there."""
+        dest, n = path, 1
+        while dest.exists():
+            dest = path.with_name(f"{path.stem} ({n}){path.suffix}")
+            n += 1
+        return dest
+
+    def _save_failed(self, name):
+        self._plume.toast.emit(self._plume.t["save_failed"].replace("%1", str(name or "")))
 
     @Slot(int)
     @Slot(int, int)
@@ -3202,7 +3409,11 @@ class Mail(QObject):
         path = self._attachment_file(index, message_id)
         if path:
             dest = Path(mime.local_path(target))
-            shutil.copyfile(path, dest)
+            try:
+                shutil.copyfile(path, dest)
+            except OSError:
+                self._save_failed(dest.name)
+                return
             self._plume.toast.emit(self._plume.t["saved_to"].replace("%1", dest.name))
 
     @Slot(int)
@@ -3213,6 +3424,8 @@ class Mail(QObject):
             copied = cloud.copy_to_sync([str(path)])
             if copied:
                 self._plume.toast.emit(self._plume.t["saved_orneos"].replace("%1", copied[0].name))
+            else:
+                self._save_failed(path.name)
 
     @Slot(int, str)
     def saveAllAttachments(self, message_id, target):
@@ -3227,17 +3440,12 @@ class Mail(QObject):
             name, data = mime.attachment(raw, a["index"])
             if data is None:
                 continue
-            safe = "".join(ch for ch in (name or "piece-jointe") if ch not in "/\\\0:").strip() or "piece-jointe"
-            dest, n = folder / safe, 1
-            while dest.exists():
-                stem, dot, ext = safe.rpartition(".")
-                dest = folder / (f"{stem} ({n}).{ext}" if dot else f"{safe} ({n})")
-                n += 1
             try:
-                dest.write_bytes(data)
+                self._free_name(folder / mime.safe_name(name)).write_bytes(data)
                 count += 1
             except OSError:
-                pass
+                self._save_failed(name)
+                return
         if count:
             self._plume.toast.emit(self._plume.t["saved_all"].replace("%1", str(count)).replace("%2", folder.name))
 
@@ -3254,7 +3462,11 @@ class Mail(QObject):
         raw = self._raw_of(message_id)
         if raw:
             dest = Path(mime.local_path(target))
-            dest.write_bytes(raw)
+            try:
+                dest.write_bytes(raw)
+            except OSError:
+                self._save_failed(dest.name)
+                return
             self._plume.toast.emit(self._plume.t["saved_to"].replace("%1", dest.name))
 
     @Slot(int)
@@ -3556,6 +3768,7 @@ class Mail(QObject):
         fields["from"] = sender["email"]
         # the editor shows the signature under what is written, above the quote; it follows the sender
         fields["signature"] = sender.get("signature") or ""
+        fields["fresh"] = True                      # closed as it opened, nothing is kept (Composer.untouched)
         return fields
 
     @Slot(str, str)
@@ -3596,6 +3809,28 @@ class Mail(QObject):
     @Slot(str, result="QVariantList")
     def identities(self, _unused=""):
         return self._identities()
+
+    @Slot(str, result="QVariantMap")
+    def mailtoFields(self, uri):
+        """mailto:a@b.c,d@e.f?subject=…&cc=…&body=… (RFC 6068) as fields for the composer. « + » is a plus sign
+        (alex+shop@…), but many pages write spaces that way: read so in a subject or a text without %20."""
+        head, _, query = re.sub(r"(?i)^mailto:(//)?", "", str(uri or "").strip()).partition("?")
+        out = {"to": [], "cc": [], "bcc": [], "subject": "", "body": ""}
+
+        def people(value):
+            return [a for _, a in email.utils.getaddresses([urllib.parse.unquote(value).replace(";", ",")]) if "@" in a]
+        out["to"] = people(head)
+        for pair in query.replace("&amp;", "&").split("&"):
+            key, _, value = pair.partition("=")
+            key = urllib.parse.unquote(key).lower()
+            if key in ("to", "cc", "bcc"):
+                out[key] += [a for a in people(value) if a not in out[key]]
+            elif key in ("subject", "body"):
+                if "%20" not in value and " " not in value:
+                    value = value.replace("+", " ")
+                text = urllib.parse.unquote(value).replace("\r\n", "\n").replace("\r", "\n")
+                out[key] = mime.one_line(text) if key == "subject" else "\n".join(x for x in (out[key], text) if x)
+        return out
 
     @Slot("QStringList", result="QVariantMap")
     def senderFor(self, addresses):
@@ -3640,31 +3875,43 @@ class Mail(QObject):
         """The draft this message replaces (sent or saved again): taken off the list now, off the server next."""
         kept = fields.get("drop")
         if isinstance(kept, dict) and kept.get("path"):
-            return {"path": kept["path"], "uid": int(kept["uid"])}   # a send cancelled: the draft it replaced
+            # a send cancelled: the draft it replaced
+            return self._drop_here({"path": kept["path"], "uid": int(kept["uid"]), "box": kept.get("box") or box_key}, box_key)
         where, row = self._where(fields.get("draftId"))
-        if where is None or where["box"] != box_key or row["role"] != "drafts":
+        if where is None or row["role"] != "drafts":
             return None
         self._store.execute("DELETE FROM messages WHERE id = ?", (row["id"],))
         if self._current.get("messageId") == row["id"]:
             self._current, self._current_raw, self._current_thread = {}, None, None
             self.currentChanged.emit()
         self._reload_list()
-        return {"path": where["path"], "uid": where["uid"]}
+        return self._drop_here(where, box_key)
 
-    @Slot("QVariantMap")
+    def _drop_here(self, where, box_key):
+        """The draft goes with the operation that replaces it; in another mailbox (« De » was changed), on its own:
+        the same UID there is another message."""
+        if where["box"] == box_key:
+            return {"path": where["path"], "uid": where["uid"]}
+        self._enqueue({"box": where["box"], "kind": "move", "by_path": {where["path"]: [where["uid"]]}, "forever": True, "dest": None})
+        return None
+
+    @Slot("QVariantMap", result=bool)
     def send(self, fields):
         """Written to the outbox at once (nothing is lost if Plume stops), sent once the few seconds that allow
-        cancelling it are over (the toast offers it), or when the network is back. Several can wait together."""
+        cancelling it are over (the toast offers it), or when the network is back. Several can wait together.
+        False: nothing was taken, the composer stays open."""
         fields = self._plain(fields)
         identity = self._identity(fields.get("from") or self._account.get("address", ""))
         key = identity["box"]
-        box = self._boxes.get(key)
-        if box is None:
-            self._plume.toast.emit(self._plume.t["send_failed"])
-            self.sendCancelled.emit(fields)
-            return
+        if self._boxes.get(key) is None or self.missingFiles(fields.get("attachments") or []):
+            return False
         follow = max(0.0, float(fields.pop("followUp", 0) or 0))      # days, « Me rappeler sans réponse »
-        raw, recipients, sent_mid = mime.build(fields, identity.get("name") or self._account.get("name", ""), identity["email"], richtext.PASTED)
+        try:
+            built = mime.build(fields, identity.get("name") or self._account.get("name", ""), identity["email"], richtext.PASTED)
+        except Exception as error:  # noqa: BLE001 - a header or a file Python refuses: the message is kept
+            print("plume: message not built:", type(error).__name__, file=sys.stderr)
+            return False
+        raw, recipients, sent_mid = built
         # « Envoyer plus tard »: it waits in the outbox until then (Plume sends it; if it is closed at that time,
         # at its next start)
         at = float(fields.get("sendAt") or 0)
@@ -3687,7 +3934,9 @@ class Mail(QObject):
             self._queue_timer.start()
             self._plume.toast.emit(self._plume.t["send_scheduled"].replace("%1", self._when(at)))
             self._emit_changed()
-            return
+            if self._folder_id == OUTBOX:
+                self._reload_list()
+            return True
         timer = QTimer(self)
         timer.setSingleShot(True)
         timer.timeout.connect(lambda: (self._send_timers.pop(op["id"], None), self._flush(key)))
@@ -3695,6 +3944,36 @@ class Mail(QObject):
         timer.start(UNDO_MS)
         self.sendQueued.emit()
         self._emit_changed()
+        return True
+
+    @Slot("QVariantList", result="QStringList")
+    def missingFiles(self, paths):
+        """The attachments that cannot be read any more (moved, deleted, a drive unplugged), by name: a message never
+        leaves without one of them unnoticed."""
+        out = []
+        for path in paths:
+            try:
+                with open(mime.local_path(path), "rb"):
+                    pass
+            except OSError:
+                out.append(self.fileInfo(path)["name"])
+        return out
+
+    @Slot(str, result="QVariantMap")
+    def fileInfo(self, path):
+        """A file to attach: its name as the computer shows it (never an encoded URL), its size, whether it is a file
+        that can be read (not a folder)."""
+        local = mime.local_path(path)
+        try:
+            size = os.path.getsize(local)
+            ok = os.path.isfile(local) and os.access(local, os.R_OK)
+        except OSError:
+            size, ok = 0, False
+        return {"path": local, "name": os.path.basename(local.rstrip("/\\")) or local, "size": size, "ok": ok}
+
+    @Slot(float, result=str)
+    def whenLabel(self, stamp):
+        return self._when(stamp)
 
     def _when(self, stamp):
         """« demain 08:00 », « lun. 10/11 08:00 »: a moment to come, short."""
@@ -3718,8 +3997,8 @@ class Mail(QObject):
             if timer is not None:
                 timer.stop()
             self._queue.remove(op["id"])
-            self._save_followups([f for f in self._followups() if f.get("op") != op["id"]])
-            self.sendCancelled.emit(dict(op.get("fields") or {}, drop=op.get("drop")))
+            fields = dict(op.get("fields") or {}, drop=self._drop_of(op), followUp=self._take_followup(op["id"]))
+            self.sendCancelled.emit(fields)
             self._emit_changed()
             return
 
@@ -3755,9 +4034,44 @@ class Mail(QObject):
         raw, _, _ = mime.build(fields, identity.get("name") or self._account.get("name", ""), identity["email"], richtext.PASTED)
         raw = mime.keep_bcc(raw, fields.get("bcc"))
         key = identity["box"]
-        self._enqueue({"box": key, "kind": "draft", "drop": self._draft_target(fields, key)}, raw)
+        self._enqueue({"box": key, "kind": "draft", "drop": self._draft_target(fields, key), "fields": fields}, raw)
         self.clearComposing()
         self._plume.toast.emit(self._plume.t["draft_saved"])
+
+    @Slot("QVariantMap")
+    def discardDraft(self, fields):
+        """The composer's bin: the draft goes to the trash, and what was written stays here for « Annuler »."""
+        fields = self._plain(fields)
+        before = len(self._moves)
+        if fields.get("draftId"):
+            self.moveTo([fields["draftId"]], "trash")
+        self._discarded = (fields, self._moves[-1] if len(self._moves) > before else None)
+        self.clearComposing()
+        self.draftDiscarded.emit()
+
+    @Slot()
+    def restoreDraft(self):
+        """The bin undone: the message is written again where it was, its draft back in its folder."""
+        fields, entry = getattr(self, "_discarded", None) or (None, None)
+        self._discarded = None
+        if fields is None:
+            return
+        if isinstance(fields, list):            # deleted from the outbox: back in it, at the time planned
+            for op, raw, follow in fields:
+                op = {k: v for k, v in op.items() if k not in ("id", "seq", "raw", "told")}
+                new = self._enqueue(op, raw, flush=False)
+                if follow:
+                    self._save_followups(self._followups() + [dict(follow, op=new["id"])])
+            self._flush_all()
+            self._emit_changed()
+            if self._folder_id == OUTBOX:
+                self._reload_list()
+            return
+        if entry in self._moves and entry["timer"].isActive():
+            self._undo_move(entry)
+        else:
+            fields = dict(fields, draftId=0)        # already in the trash: saved again as a new draft
+        self.composeRecovered.emit(fields)
 
     def _keep_files(self, info, raw):
         """The attachments of a message as files (a forward or a draft continued sends them again)."""
@@ -3769,9 +4083,8 @@ class Mail(QObject):
             name, data = mime.attachment(raw, a["index"])
             if data is None:
                 continue
-            safe = "".join(ch for ch in (name or "piece-jointe") if ch not in "/\\\0:").strip() or "piece-jointe"
             folder.mkdir(parents=True, exist_ok=True)
-            path = folder / safe
+            path = self._free_name(folder / mime.safe_name(name))   # two « image.png » are two files
             path.write_bytes(data)
             out.append(str(path))
         return out
@@ -3800,7 +4113,7 @@ class Mail(QObject):
                 "html": written, "signature": signature, "quoteText": "", "quoteHtml": quote,
                 "from": (info.get("from") or {}).get("email", ""), "draftId": info.get("messageId", 0),
                 "attachments": self._keep_files(info, self._current_raw), "inReplyTo": info.get("inReplyTo", ""),
-                "references": info.get("references", ""), "replyTo": 0}
+                "references": info.get("references", ""), "replyTo": 0, "fresh": True}
 
     # ---- the message being written, kept against a crash ---------------------------------------------
     @Slot("QVariantMap")

@@ -29,6 +29,7 @@ ODialog {
     function openFor(id) { ref = id; filter = ""; picked = []; search.text = ""; open(); search.forceActiveFocus() }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.person_merge_pick
         wrapMode: Text.WordWrap
@@ -97,6 +98,7 @@ ODialog {
                             }
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
                             text: (face.modelData.name || app.t.person_unnamed) + "\n" + app.plural("count_photos", face.modelData.count)
@@ -111,6 +113,7 @@ ODialog {
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: dialog.others.length === 0
         Layout.fillWidth: true
         text: app.t.person_merge_none

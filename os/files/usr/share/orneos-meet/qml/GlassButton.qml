@@ -44,6 +44,7 @@ AbstractButton {
         }
         Text {
             id: label
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             visible: !!b.text
             text: b.text

@@ -36,6 +36,8 @@ Rectangle {
         if (key === seen)                    // the same: a password being read stays shown, nothing blinks
             return
         seen = key
+        if (historyOpen && d.id && (now.edited !== d.edited || now.password !== d.password))
+            historyOpen = false              // one more version than the ones listed
         d = now
         otp = d.otp ? vault.code(entryId) : ({})
     }
@@ -46,7 +48,7 @@ Rectangle {
 
     property string lastId: ""
     onEntryIdChanged: {
-        if (vault.real(lastId) !== entryId) { historyOpen = false; history = [] }      // not the same one, now in the cloud
+        if (vault.real(lastId) !== entryId) { historyOpen = false; history = []; passwordRow.revealed = false }      // not the same one, now in the cloud
         lastId = entryId
         reload()
     }
@@ -72,6 +74,7 @@ Rectangle {
         spacing: 10
         Icon { Layout.alignment: Qt.AlignHCenter; name: "key"; size: 36; color: detail.c.faint }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             text: vault.counts.all ? app.t.pick_entry : app.t.first_entry
@@ -115,6 +118,7 @@ Rectangle {
             color: detail.c.text
         }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             text: detail.d.kind === "tag" ? app.t.tag_in_trash : app.t.folder_in_trash
@@ -263,7 +267,7 @@ Rectangle {
                     copyAs: "password"
                     secret: true
                     mono: true
-                    last: !detail.d.otp && !detail.d.link
+                    last: !detail.d.otp && !detail.d.url
                     StrengthMeter {
                         visible: passwordRow.hovered || passwordRow.revealed
                         score: detail.d.strength || 0
@@ -280,7 +284,7 @@ Rectangle {
                     Accessible.name: app.t.code
                     background: Rectangle {
                         color: codeRow.hovered ? detail.c.hover : "transparent"
-                        Rectangle { visible: !!detail.d.link; anchors.bottom: parent.bottom; x: 16; width: parent.width - 32; height: 1; color: detail.c.hairline }
+                        Rectangle { visible: !!detail.d.url; anchors.bottom: parent.bottom; x: 16; width: parent.width - 32; height: 1; color: detail.c.hairline }
                     }
                     contentItem: RowLayout {
                         spacing: 12
@@ -288,8 +292,9 @@ Rectangle {
                             Layout.leftMargin: 16
                             Layout.fillWidth: true
                             spacing: 3
-                            Text { text: app.t.code; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: detail.c.muted }
+                            Text { textFormat: Text.PlainText; text: app.t.code; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: detail.c.muted }
                             Text {
+                                textFormat: Text.PlainText
                                 text: (detail.otp.code || "").replace(/^(\d{3})(\d{3,})$/, "$1 $2")
                                 font.family: "JetBrains Mono"; font.pixelSize: 22; font.weight: Font.Medium; font.letterSpacing: 1
                                 color: (detail.otp.remaining || 30) <= 5 ? detail.c.saffronInk : detail.c.text
@@ -297,6 +302,7 @@ Rectangle {
                         }
                         Item { Layout.fillWidth: true }
                         Text {
+                            textFormat: Text.PlainText
                             text: (detail.otp.remaining || 0) + " s"
                             font.family: "JetBrains Mono"; font.pixelSize: 12
                             color: detail.c.muted
@@ -315,10 +321,10 @@ Rectangle {
                     }
                 }
                 FieldRow {
-                    visible: !!detail.d.link
+                    visible: !!detail.d.url           // an address of an app (android://…) shows too: it just does not open
                     label: app.t.website
                     value: detail.d.url || ""
-                    link: true
+                    link: !!detail.d.link
                     last: true
                     onOpened: app.openUrl(detail.d.link)
                 }
@@ -349,7 +355,7 @@ Rectangle {
                             Layout.fillWidth: true
                             Layout.leftMargin: 16
                             spacing: 3
-                            Text { text: app.t.folder; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: detail.c.muted }
+                            Text { textFormat: Text.PlainText; text: app.t.folder; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: detail.c.muted }
                             RowLayout {
                                 spacing: 7
                                 Icon { visible: !!detail.d.folder; name: "folder"; size: 16; color: detail.c.muted }
@@ -379,7 +385,7 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.leftMargin: 16; Layout.rightMargin: 12; Layout.topMargin: 10; Layout.bottomMargin: 12
                     spacing: 6
-                    Text { text: app.t.tags; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: detail.c.muted }
+                    Text { textFormat: Text.PlainText; text: app.t.tags; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: detail.c.muted }
                     TagPicker {
                         id: tagPicker
                         Layout.fillWidth: true
@@ -431,6 +437,7 @@ Rectangle {
             Card {
                 visible: (detail.d.shares || []).length > 0
                 Text {
+                    textFormat: Text.PlainText
                     Layout.leftMargin: 16; Layout.topMargin: 12
                     text: app.t.shared_with
                     font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -447,6 +454,7 @@ Rectangle {
                         Icon { name: "user"; size: 18; color: detail.c.muted }
                         Rectangle { visible: modelData.pending; implicitWidth: 7; implicitHeight: 7; radius: 3.5; color: detail.c.saffron }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: modelData.name
                             elide: Text.ElideRight
@@ -454,6 +462,7 @@ Rectangle {
                             color: detail.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: [modelData.editable ? app.t.share_can_edit : app.t.share_read_only, modelData.until ? app.t.share_until.replace("%1", modelData.until) : ""].filter(x => x).join(" · ")
                             font.family: "Schibsted Grotesk"; font.pixelSize: 13
                             color: detail.c.muted
@@ -478,6 +487,7 @@ Rectangle {
                 }
                 OrnisThinking { visible: detail.historyOpen && detail.historyLoading; text: app.t.history_loading }
                 Text {
+                    textFormat: Text.PlainText
                     visible: detail.historyOpen && !detail.historyLoading && detail.history.length <= 1
                     text: app.t.history_none
                     font.family: "Schibsted Grotesk"; font.pixelSize: 14
@@ -507,12 +517,14 @@ Rectangle {
             }
 
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 Layout.topMargin: 4
                 text: [detail.d.created ? app.t.created_on.replace("%1", app.ago(detail.d.created)) : "",
-                       detail.d.pending ? app.t.pending_one : ""].filter(x => x).join("  ·  ")
+                       detail.d.refused ? app.t.refused_one : detail.d.pending ? app.t.pending_one : ""].filter(x => x).join("  ·  ")
+                wrapMode: Text.WordWrap
                 font.family: "JetBrains Mono"; font.pixelSize: 12
-                color: detail.c.faint
+                color: detail.d.refused ? detail.c.danger : detail.c.faint
             }
             Item { Layout.preferredHeight: 24 }
         }

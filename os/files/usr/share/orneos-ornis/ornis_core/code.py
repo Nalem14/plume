@@ -5,6 +5,7 @@ cards with their diffs and output, the plan, the permissions to give), the mode 
 """
 import difflib
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -29,6 +30,7 @@ MCP_DOWN = re.compile(r"\s*MCP server '([^'\n]+)' failed to connect:[^\n]*")
 
 INDEX = ornis_code.ROOT / "sessions.json"
 HISTORY = ornis_code.ROOT / "history.json"     # the messages sent, per folder (↑ in the box brings them back)
+DRAFTS = ornis_code.ROOT / "drafts.json"       # what is typed and not sent, per conversation
 PASTED = ornis_code.ROOT / "pasted"            # images pasted in the box, until they are sent
 # put before the message that replaces one taken back to be edited (hidden when replayed)
 RETRACT_NOTE = ("[The user took back their previous message (its file changes, if any, were undone) and replaces it with this one: "
@@ -319,6 +321,15 @@ def diff_lines(path: str, old: str | None, new: str) -> list[dict]:
             out.append({"t": "@", "s": "…"})
             break
     return out
+
+
+_CONV = itertools.count(1)        # an opened conversation's own number: it has one before the agent gives its id
+
+
+class _NoAgent:
+    """An agent start that failed: whose it was (the conversation may be in the background by then)."""
+    def __init__(self, conv: str, bot: str = ""):
+        self.conv, self.bot = conv, bot
 
 
 def _emit_safe(signal, *args):
@@ -645,6 +656,8 @@ class CodeChat(QObject):
     _committed = Signal(str)             # "" or git's problem
     _host_done = Signal(object, object)
     _measured = Signal(str, object)      # session, the parts of its last request as the gateway measured them
+    forgotten = Signal(str)        # a conversation or a folder left the list (its name): « Annuler »
+    draftsChanged = Signal()       # what is kept for the box changed from here (given back, or moved): read it again
     attachmentsChanged = Signal()  # the files joined to the message being written
 
     def __init__(self, app):
@@ -703,6 +716,16 @@ class CodeChat(QObject):
         self._turn_rev = ""                      # the checkpoint taken before the turn running (ornis_code.Checkpoints)
         self._tell_undone = False                # changes undone: the agent hears it with the next message
         self._plan_mode = self._ask_mode = False  # Plan: read only, then « Exécuter le plan » (as in Claude Code)
+        self._conv = ""                          # this opened conversation's number (_CONV), "" when none is open
+        self._after_read = None                  # (conversation, what to do once it is read again)
+        self._removed: dict = {}                 # the last removal of the list, {folder: rows}: « Annuler »
+        self._held: dict[str, list] = {}         # a message that waits -> the files joined to it
+        self._sending_files = None               # the files of the waiting message being sent (_send_waiting)
+        self._drafts = {str(k): str(v) for k, v in system.read_json(DRAFTS, {}).items() if v}
+        self._drafts_due = QTimer(self)
+        self._drafts_due.setSingleShot(True)
+        self._drafts_due.setInterval(800)
+        self._drafts_due.timeout.connect(self._write_drafts)
         self._opening = 0                        # +1 at each opening: late work of a previous one is dropped
         self._continued = 0                      # turns gone on by themselves since my last message
         self._turn_start = 0                     # the row where the turn running began
@@ -1046,8 +1069,7 @@ class CodeChat(QObject):
         except Exception:  # noqa: BLE001
             if external:
                 return False
-            self._later.append(text)             # as before: sent after the turn
-            self.laterChanged.emit()
+            self._wait_turn(text)                # as before: sent after the turn
             return True
         if external:
             self._external_steers[sid] = external
@@ -1158,8 +1180,13 @@ class CodeChat(QObject):
     def _on_question(self, request_id, sid, questions):
         if sid != self._session or self._agent is None:
             bg = next((b for b in self._bg_bots.values() if b.get("session") == sid and b.get("agent") is not None), None)
-            if bg and bg.get("agent"):
+            if bg and bg.get("cron_job"):
                 bg["agent"].answer(request_id, {"action": "decline"})
+            elif bg:                             # it waits for the person there, as an approval does
+                if bg.get("asked"):
+                    bg["agent"].answer(bg["asked"]["id"], {"action": "decline"})
+                bg["asked"] = {"id": request_id, "questions": questions}
+                self._bg_wants(bg)
             return
         if self._cron_job:                       # scheduled task: nobody is watching — decide alone
             self._agent.answer(request_id, {"action": "decline"})
@@ -1257,13 +1284,25 @@ class CodeChat(QObject):
                 out += ["", f"_{t.get('code_files_changed', '%1').split('|')[-1].replace('%1', str(r.get('count', 0)))}_", ""]
         return "\n".join(out).strip() + "\n"
 
+    def _when_read(self, what) -> bool:
+        """« Copier », « Exporter » from the list open the conversation first: done once it is read (it copied an
+        empty page, or the conversation shown before, 22/12). True when it waits."""
+        if self._session and (self._replaying or self._state in ("starting", "installing")):
+            self._after_read = (self._conv, what)
+            return True
+        return False
+
     @Slot()
     def copyConversation(self):
+        if self._when_read(self.copyConversation):
+            return
         self._app.copy(self.markdown())
         self.problem.emit(self._app._t.get("copied", ""))
 
     @Slot(str)
     def exportTo(self, path):
+        if self._when_read(lambda: self.exportTo(path)):
+            return
         try:
             Path(path).write_text(self.markdown(), encoding="utf-8")
             self.problem.emit(self._app._t.get("code_exported", "").replace("%1", Path(path).name))
@@ -1273,10 +1312,20 @@ class CodeChat(QObject):
     @Slot(str)
     def forgetFolder(self, folder):
         """« Retirer de la liste »: the folder and its conversations leave the list (nothing is deleted in the folder)."""
-        if folder == self._folder:
+        self.reloadIndex()
+        for key in [k for k, b in self._bg_bots.items() if b.get("folder") == folder and not b.get("bot")]:
+            self._close_bg_bot(key)              # at work there: it would come back in the list at its end
+        if folder == self._folder and not self._bot:
             self.close()
-        if self._index.pop(folder, None) is not None:
+        for row in self._index.get(folder) or []:
+            self._drafts.pop("s:" + str(row.get("id")), None)
+        self._drafts.pop("n:" + folder, None)
+        self._drafts_due.start()
+        rows = self._index.pop(folder, None)
+        if rows is not None:
+            self._removed = {folder: rows}
             self._save()
+            self.forgotten.emit(self._display_name(folder))
         self.changed.emit()
 
     # ---- files: @ in the message, files dropped or chosen, a terminal --------------------------------------------
@@ -1448,18 +1497,47 @@ class CodeChat(QObject):
 
     def _note(self, text: str) -> str:
         """What goes before the text for the agent (hidden in the bubbles): taken back, undone, Plan."""
+        state = {"retract": self._retract, "tell_undone": self._tell_undone, "plan_mode": self._plan_mode, "ask_mode": self._ask_mode}
+        note = self._turn_note(text, state)
+        self._retract, self._tell_undone = state["retract"], state["tell_undone"]
+        return note
+
+    @staticmethod
+    def _turn_note(text: str, state: dict) -> str:
+        """`state`: this conversation's, or one in the background (_bg_bots); « taken back » and « undone » go once."""
+        if text.startswith("/"):
+            return ""
         note = ""
-        if self._retract and not text.startswith("/"):
-            self._retract = False
+        if state.get("retract"):
+            state["retract"] = False
             note += RETRACT_NOTE
-        if self._tell_undone and not text.startswith("/"):
-            self._tell_undone = False
+        if state.get("tell_undone"):
+            state["tell_undone"] = False
             note += UNDONE_NOTE
-        if self._plan_mode and not text.startswith("/"):
+        if state.get("plan_mode"):
             note += PLAN_NOTE
-        elif self._ask_mode and not text.startswith("/"):
+        elif state.get("ask_mode"):
             note += ASK_NOTE
         return note
+
+    @staticmethod
+    def _file_blocks(text: str, attachments: list, folder: str) -> list[dict]:
+        """The files joined (an image as an image), then those named with @ in the message."""
+        blocks, seen = [], set()
+        for a in attachments:
+            seen.add(a["path"])
+            image = ornis_code.image_block(Path(a["path"])) if not a.get("dir") else None
+            blocks.append(image or ornis_code.file_block(Path(a["path"])))
+        for name in mentioned(text):
+            try:
+                path = (Path(folder) / name).resolve()
+                inside = path.exists() and path.is_relative_to(Path(folder).resolve())
+            except (OSError, ValueError):
+                continue
+            if inside and str(path) not in seen:
+                seen.add(str(path))
+                blocks.append(ornis_code.file_block(path))
+        return blocks
 
     def _blocks(self, text: str, note: str, attachments: list, first: bool, folder: str) -> list[dict]:
         """The message for the agent: the text, then each file joined or named with @ (it reads them; an image is
@@ -1483,17 +1561,8 @@ class CodeChat(QObject):
               and int(self._usage.get("used") or 0) >= ornis_code.compact_at(self._bot) * FLUSH_AT):
             self._flushed = True                 # once until the next summary (lot 2 of the harness plan)
             head += MEMORY_NOTE
-        blocks = [ornis_code.text_block(note + head + text)]
-        seen = set()
-        for a in attachments:
-            seen.add(a["path"])
-            image = ornis_code.image_block(Path(a["path"])) if not a.get("dir") else None
-            blocks.append(image or ornis_code.file_block(Path(a["path"])))
-        for name in mentioned(text):
-            path = (Path(folder) / name).resolve()
-            if path.exists() and path.is_relative_to(Path(folder).resolve()) and str(path) not in seen:
-                seen.add(str(path))
-                blocks.append(ornis_code.file_block(path))
+        blocks = [ornis_code.text_block(note + head + text)] + self._file_blocks(text, attachments, folder)
+        seen = {str(a["path"]) for a in attachments}
         if self._bot and text.startswith("[Meet ·"):     # an image sent in Meet: the model sees it, not only its path
             try:
                 import ornis_gateway  # noqa: PLC0415
@@ -1511,7 +1580,7 @@ class CodeChat(QObject):
         """Keep a busy or queued conversation running in the background when the user switches to another one: a
         bot (key: its id) or an ordinary Code session (key: « s:<session> ») — opening another session used to stop
         the one working (09/11). `next_bot`: the key of what opens next."""
-        key = self._bot or (f"s:{self._session}" if self._session else "")
+        key = self._bot or (f"s:{self._session}" if self._session else self._conv)
         if not key or key == next_bot:
             return
         if not (self._busy or self._queued or self._later):
@@ -1520,7 +1589,8 @@ class CodeChat(QObject):
             return                      # a delegated or compacting turn stays in front (it is stopped as before)
         self._write_text()
         self._bg_bots[key] = {
-            "key": key,
+            "key": key, "conv": self._conv, "held": dict(self._held),
+            "retract": self._retract, "tell_undone": self._tell_undone, "home_bot": self._home_bot,
             "mode": self._mode, "plan_mode": self._plan_mode, "ask_mode": self._ask_mode,
             "bot": self._bot,
             "folder": self._folder,
@@ -1547,11 +1617,12 @@ class CodeChat(QObject):
             "turn_rev": self._turn_rev, "continued": getattr(self, "_continued", 0),
             "activity": float(getattr(self, "_activity_at", 0) or 0) or time.time(),
         }
+        self._conv = ""
         self._agent = None
         self._busy = False
         self._replaying = False
         self._queued = ""
-        self._later = []
+        self._later, self._held = [], {}
         self._steers, self._external_steers, self._anchor_next = {}, {}, False
         self._asked = None
         self._cron_job = None
@@ -1618,6 +1689,11 @@ class CodeChat(QObject):
             old_agent, self._agent = self._agent, None
             threading.Thread(target=old_agent.close, daemon=True).start()
         self._opening += 1
+        self._conv = str(bg.get("conv") or "") or f"n:{next(_CONV)}"
+        self._held = dict(bg.get("held") or {})
+        self._retract, self._tell_undone = bool(bg.get("retract")), bool(bg.get("tell_undone"))
+        self._home_bot = str(bg.get("home_bot") or "")
+        self._forced = None
         self._bot = bg["bot"]
         self._bot_brief = bool(bg.get("bot_brief"))
         self._folder = bg["folder"]
@@ -1657,10 +1733,12 @@ class CodeChat(QObject):
             self._items.reset(rows)
         if self._agent is None and self._state not in ("starting", "installing"):
             # no agent and none coming (it failed or was closed while away): open it again, what waited is kept
-            queued, later = self._queued or (self._later[0] if self._later else ""), self._later[1:]
+            wait = ([self._queued] if self._queued else []) + self._later
+            queued, later, held = (wait or [""])[0], wait[1:], self._held
             self._busy = self._replaying = False
+            self._queued, self._later, self._held = "", [], {}
             self._open(self._folder, self._session)
-            self._queued, self._later = queued, later
+            self._queued, self._later, self._held = queued, later, held
             self.laterChanged.emit()
             self.changed.emit()
             return True
@@ -1702,7 +1780,7 @@ class CodeChat(QObject):
         if bg is None or bg.get("agent") is None:
             return False
         self._bind(bg["agent"])
-        worker._handed[bg["session"]] = self          # its prompt thread still reports there: passed on (_on_done)
+        worker._handed[bg["session"]] = worker._handed[bg.get("conv") or ""] = self          # its prompt thread still reports there: passed on (_on_done)
         worker._bot, worker._bot_brief, worker._session, worker._title = "", False, "", ""
         worker._state = "idle"
         worker._items.reset()
@@ -1798,9 +1876,22 @@ class CodeChat(QObject):
             agent = bg["agent"]
             threading.Thread(target=agent.close, daemon=True).start()
 
+    def _folder_ok(self, folder) -> bool:
+        """Said, and nothing touched, when the folder is gone (deleted, a disk unplugged): the conversation shown was
+        set aside or renamed after the one asked before the folder was looked at (22/12)."""
+        try:
+            if str(folder or "") and Path(str(folder)).expanduser().is_dir():
+                return True
+        except (OSError, RuntimeError):
+            pass
+        self.problem.emit(self._app._t.get("code_folder_missing", ""))
+        return False
+
     @Slot(str)
     def newIn(self, folder):
         """A new conversation in a folder (the agent starts if it is not running there)."""
+        if not self._folder_ok(folder):
+            return
         self._stash_bot("")
         self._bot, self._bot_brief = "", False
         self._open(str(folder), "")
@@ -1814,6 +1905,8 @@ class CodeChat(QObject):
             self.openBot(profile["id"], ornis_bots.working_folder(profile["id"]), session_id)
             return
         key = f"s:{session_id}" if session_id else ""
+        if key not in self._bg_bots and not self._folder_ok(folder):
+            return
         self._stash_bot(key)
         if key and key in self._bg_bots:              # it went on working in the background: back to it, live
             self._restore_bot(key)
@@ -1824,6 +1917,7 @@ class CodeChat(QObject):
     @Slot(str, str, str)
     def openBot(self, bot_id, folder, session_id):
         """Open a bot's durable chat (one conversation forever; /new becomes /compact)."""
+        import ornis_bots  # noqa: PLC0415
         bot_id = str(bot_id or "").strip()
         cron = getattr(self, "_bot_cron", None)
         workers = getattr(self, "_bot_peer_workers", None) or [w for w in [getattr(self, "_bot_peer_worker", None)] if w]
@@ -1836,12 +1930,20 @@ class CodeChat(QObject):
             QTimer.singleShot(500, lambda: self.openBot(bot_id, folder, session_id)
                               if self._opening == opening else None)
             return
+        folder = str(folder or "").strip()
+        session_id = str(session_id or "").strip()
+        if bot_id not in self._bg_bots:
+            if bot_id and not folder:
+                try:
+                    folder = str(ornis_bots.working_folder(bot_id) or "")
+                except Exception:  # noqa: BLE001
+                    pass
+            if not self._folder_ok(folder):
+                return
         self._stash_bot(bot_id)
         if bot_id and bot_id in self._bg_bots:
             self._restore_bot(bot_id)
             return
-        folder = str(folder or "").strip()
-        session_id = str(session_id or "").strip()
         self._bot = bot_id
         self._bot_brief = True
         self._mode = "auto"                        # bots: Autonome, Agent classique (no Plan)
@@ -1871,9 +1973,19 @@ class CodeChat(QObject):
 
     @Slot()
     def clearBot(self):
-        self.shutdown()
+        """The bot shown is gone (removed, or its thread moves): its agent stops. The conversations at work in the
+        background go on: they used to be stopped with it (22/12)."""
+        self._cancel_host()
+        if self._cron_job:
+            self._finish_cron("error", self._app._t.get("code_stopped", "Arrêté"), self._session)
+        if self._agent is not None:
+            agent, self._agent = self._agent, None
+            threading.Thread(target=agent.close, daemon=True).start()
         self._starts = getattr(self, "_starts", 0) + 1
-        self._busy, self._queued, self._state = False, "", "idle"
+        self._opening += 1
+        self._items.thaw()
+        self._reset_turn()
+        self._state = "idle"
         self._bot, self._bot_brief = "", False
         self._session, self._title, self._folder = "", "", ""
         pref = self._app.pref("code_mode")
@@ -1937,7 +2049,7 @@ class CodeChat(QObject):
         """What runScheduled left waiting, sent on the conversation the agent already has (no replay)."""
         if self._queued and not self._busy and self._agent is not None:
             text, self._queued = self._queued, ""
-            self.send(text)
+            self._send_waiting(text)
         elif self._queued and not self._busy:
             self._attach()
 
@@ -1990,18 +2102,19 @@ class CodeChat(QObject):
         if session_id and self._busy and session_id == self._session:
             self.changed.emit()
             return
+        if not self._folder_ok(folder):
+            return
         self._cancel_host()
         self._handed.pop(session_id, None)           # its own again (a turn handed to the window has ended)
         self._opening += 1
         self._items.thaw()
-        if not folder or not Path(folder).is_dir():
-            self.problem.emit(self._app._t.get("code_folder_missing", ""))
-            return
+        self._put_back()                             # what waited in the conversation left goes back to its box
         if self._busy and self._agent and self._session:
             # Interrupting a live cron run (user opened something else): close the task as stopped
             if self._cron_job and self._session and session_id != self._session:
                 self._finish_cron("error", self._app._t.get("code_stopped", "Arrêté"), self._session)
             self._agent.cancel(self._session)
+        self._conv = f"n:{next(_CONV)}"
         self._items.reset(shown or ())
         self._unread_mark, self._unread_keep, self._mark_emit = 0, 0, False
         self._parts_epoch += 1
@@ -2030,8 +2143,8 @@ class CodeChat(QObject):
         same = (self._agent is not None and self._agent.alive() and self._folder == folder
                 and getattr(self._agent, "bot", "") == (self._bot or self._home_bot))
         self._folder = folder
-        self._later, self._retract, self._git, self._forced = [], False, {}, None
-        self.laterChanged.emit()
+        self._reset_turn(keep=True)
+        self._git = {}
         self._refresh_git()
         self._warm_files()
         self._app.useWorkspace(folder) if hasattr(self._app, "useWorkspace") else None
@@ -2043,34 +2156,226 @@ class CodeChat(QObject):
 
     @Slot()
     def close(self):
-        """Back to no conversation (the agent stays, for the next one of this folder)."""
+        """Back to no conversation (the agent stays, for the next one of this folder). A turn under way stops."""
         self._cancel_host()
+        self._put_back()
+        if self._cron_job:
+            self._finish_cron("error", self._app._t.get("code_stopped", "Arrêté"), self._session)
+        if self._busy and self._agent and self._session:
+            self._agent.cancel(self._session)
         self._opening += 1
         self._items.thaw()
+        self._reset_turn()
+        self._conv = f"n:{next(_CONV)}" if self._folder else ""     # the box writes a new one in this folder
+        if self._agent is None and self._state in ("starting", "installing"):
+            self._state = "idle"
         self._session, self._title = "", ""
         self._items.reset()
+        self.planChanged.emit()
+        self.usageChanged.emit()
         self.changed.emit()
+
+    def _reset_turn(self, keep: bool = False):
+        """Nothing under way nor waiting any more. `keep`: _open set the turn itself (busy, queued…)."""
+        self._later, self._held, self._retract, self._forced, self._asked = [], {}, False, None, None
+        self._steers, self._external_steers, self._anchor_next = {}, {}, False
+        self._tell_undone, self._turn_rev, self._looped = False, "", False
+        self._sending_files = None
+        if not keep:
+            self._busy = self._replaying = self._compacting = False
+            self._queued = ""
+            self._pending_text.clear()
+            self._tools.clear()
+            self._plan, self._usage, self._parts = [], {}, {}
+        self.laterChanged.emit()
+
+    # ---- what is typed, per conversation (as in the Discussion mode) -----------------------------------------------
+    def _draft_key(self) -> str:
+        return ("b:" + self._bot if self._bot else "s:" + self._session if self._session
+                else "n:" + self._folder if self._folder else "")
+
+    @Property(str, notify=changed)
+    def draftKey(self):
+        """Whose box is shown: a bot, a conversation, or a new one in this folder."""
+        return self._draft_key()
+
+    @Slot(str, result=str)
+    def draft(self, key):
+        return self._drafts.get(str(key or ""), "")
+
+    @Slot(str, str)
+    def keepDraft(self, key, text):
+        key, text = str(key or ""), str(text or "")
+        if not key or self._drafts.get(key, "") == text:
+            return
+        self._drafts.pop(key, None)
+        if text.strip():
+            self._drafts[key] = text
+            while len(self._drafts) > 100:
+                self._drafts.pop(next(iter(self._drafts)))
+        self._drafts_due.start()
+
+    def _write_drafts(self):
+        self._drafts_due.stop()
+        if getattr(self, "_background", False):      # a worker (Bots, Cron): the window keeps them
+            return
+        try:
+            DRAFTS.parent.mkdir(parents=True, exist_ok=True)
+            system.private_write(DRAFTS, json.dumps(self._drafts, ensure_ascii=False))
+        except OSError:
+            pass
+
+    def _give_back(self, key: str, texts: list, front: bool = True):
+        """Messages that will not go: back in the box of their conversation, before what is typed there."""
+        text = "\n\n".join(t for t in texts if t and not str(t).startswith("["))     # never a routine's or a bot's
+        if not text or not key:
+            return
+        if front and key == self._draft_key():
+            self.laterReturned.emit(text)
+            return
+        now = self._drafts.get(key, "")
+        self.keepDraft(key, text + ("\n\n" + now if now.strip() else ""))
+        self.draftsChanged.emit()
+
+    def _put_back(self):
+        """What waited in the conversation shown, when it is left without going on in the background."""
+        texts = ([] if self._cron_job else [self._queued]) + [t for t, _at in self._steers.values()] + self._later
+        self._queued, self._later = "", []
+        self._steers.clear()
+        self._give_back(self._draft_key(), texts, front=False)
+        self.laterChanged.emit()
+
+    def _wait_turn(self, text: str, first: bool = False):
+        """A message that goes after the turn, with the files joined to it."""
+        self._hold(text)
+        self._later.insert(0, text) if first else self._later.append(text)
+        self.laterChanged.emit()
+
+    def _hold(self, text: str):
+        files = self._sending_files if self._sending_files is not None else self._attachments
+        if files:
+            self._held[text] = list(files)
+        if self._sending_files is None and self._attachments:
+            self._attachments = []
+            self.attachmentsChanged.emit()
+
+    def _unhold(self, text: str):
+        """A waiting message goes back to the box: so do its files."""
+        files = self._held.pop(text, [])
+        if files:
+            known = {a["path"] for a in self._attachments}
+            self._attachments = [f for f in files if f["path"] not in known] + self._attachments
+            self.attachmentsChanged.emit()
+
+    def _send_waiting(self, text: str):
+        """A message that waited, sent with its own files (never those joined since to the one being written)."""
+        self._sending_files = self._held.pop(text, [])
+        try:
+            self.send(text)
+        finally:
+            self._sending_files = None
+
+    def _send_soon(self, text: str):
+        """…once this event is over, if its conversation is still the one shown (else it goes on in its own)."""
+        conv = self._conv
+
+        def go():
+            if conv == self._conv:
+                self._send_waiting(text)
+                return
+            bg = self._bg_of(conv)
+            if bg is not None and bg.get("agent") is not None and not bg.get("busy"):
+                self._bg_send(bg, text)
+        QTimer.singleShot(0, go)
+
+    def _bg_of(self, conv: str):
+        return next((b for b in self._bg_bots.values() if conv and b.get("conv") == conv), None)
+
+    def _bg_wants(self, bg: dict):
+        """A conversation in the background waits for the person: said, wherever they are."""
+        name = str(bg.get("title") or Path(bg.get("folder") or "").name)
+        if bg.get("bot"):
+            self.changed.emit()                      # its dot in the list (Bots)
+            return
+        self.problem.emit(name + " : " + self._app._t.get("code_permission_wanted", "") if self._app.lang == "fr"
+                          else name + ": " + self._app._t.get("code_permission_wanted", ""))
+        if hasattr(self._app, "notify") and QGuiApplication.focusWindow() is None:
+            try:
+                self._app.notify(name, self._app._t.get("code_permission_wanted", ""), "")
+            except Exception:  # noqa: BLE001
+                pass
+        self.changed.emit()
+
+    @Property("QVariantList", notify=changed)
+    def working(self):
+        """The Code conversations at work, shown or not (« Activité »): {session, folder, title, folderName, asks}."""
+        rows = [{"session": b["session"], "folder": b["folder"], "title": str(b.get("title") or "")}
+                for b in self._bg_bots.values() if b.get("session") and not b.get("bot")]
+        if self._session and not self._bot and self._busy:
+            rows.insert(0, {"session": self._session, "folder": self._folder, "title": self._title})
+        doing = self._doing()
+        return [dict(r, folderName=self._display_name(r["folder"]), asks=doing.get(r["session"]) == "asks") for r in rows]
+
+    @Property("QVariantMap", notify=changed)
+    def activity(self):
+        return self._doing()
+
+    def _doing(self) -> dict:
+        """The conversations at work or waiting for the person, shown or not: {session: "busy" | "asks"}."""
+        out = {}
+        for bg in self._bg_bots.values():
+            if bg.get("session") and not bg.get("bot"):
+                asks = bg.get("asked") or any(r.get("permission") for r in bg.get("rows") or [])
+                out[bg["session"]] = "asks" if asks else "busy"
+        if self._session and not self._bot and self._busy and not self._replaying:
+            out[self._session] = "asks" if self.waiting else "busy"
+        return out
 
     @Slot(str, str)
     def forget(self, folder, session_id):
         """Removes a conversation from the list (its history stays in the agent's home until it is cleaned)."""
+        self.reloadIndex()
+        self._close_bg_bot(f"s:{session_id}")        # at work: it would come back in the list at its end
+        gone = [s for s in self._index.get(folder, []) if s.get("id") == session_id]
         rows = [s for s in self._index.get(folder, []) if s.get("id") != session_id]
+        if gone:
+            self._removed = {folder: gone}
+            self.forgotten.emit(str(gone[0].get("title") or ""))
         if rows:
             self._index[folder] = rows
         else:
             self._index.pop(folder, None)
         self._save()
-        if session_id == self._session:
+        if session_id and session_id == self._session:
             self.close()
+        self._drafts.pop("s:" + session_id, None)
+        self._drafts_due.start()
+        self.changed.emit()
+
+    @Slot()
+    def undoForget(self):
+        """« Annuler » after a removal: back in the list, as it was."""
+        removed, self._removed = self._removed, {}
+        if not removed:
+            return
+        self.reloadIndex()
+        for folder, rows in removed.items():
+            have = {s.get("id") for s in self._index.get(folder, [])}
+            self._index.setdefault(folder, []).extend(s for s in rows if s.get("id") not in have)
+        self._save()
         self.changed.emit()
 
     @Slot(str, str, str)
     def rename(self, folder, session_id, title):
+        self.reloadIndex()
         for s in self._index.get(folder, []):
             if s.get("id") == session_id:
                 s["title"], s["renamed"] = title.strip() or s.get("title", ""), True
         if session_id == self._session:
             self._title = title.strip() or self._title
+        bg = self._bg_bots.get(f"s:{session_id}")
+        if bg is not None and title.strip():
+            bg["title"] = title.strip()
         self._save()
         self.changed.emit()
 
@@ -2089,14 +2394,15 @@ class CodeChat(QObject):
         self._state = "installing" if ornis_code.binary() is None else "starting"
         self._error, self._progress_pc = "", -1
         self.changed.emit()
-        folder, bot = self._folder, self._bot
+        folder, bot, conv = self._folder, self._bot, self._conv
         home_bot = bot or getattr(self, "_home_bot", "")
         # one agent at a time: a start overtaken by another (two conversations opened quickly) is closed when ready;
         # two agents on the same conversation each wrote the answer, mixed in one bubble (« Je reprends… » twice, 05/11)
         self._starts = getattr(self, "_starts", 0) + 1
         start = self._starts
-        if bot:
-            self._bot_starts[bot] = start         # this bot's latest start, wherever it is shown when ready
+        key = bot or conv
+        if key:
+            self._bot_starts[key] = start         # its latest start, wherever it is shown when ready
         holder = []
 
         def work():
@@ -2115,19 +2421,22 @@ class CodeChat(QObject):
                                          on_question=lambda rid, sid, qs: self._question.emit(rid, sid, qs),
                                          gateway_url=str(creds.get("url") or ""), bot=home_bot)
                 holder.append(agent)
+                agent.conv = conv
                 agent.start()
                 # Overtaken by another start: closed — unless it is still the latest start of its bot. That bot may
                 # have been put in the background and brought back meanwhile (09/11: the agent was closed, the bot
                 # stayed « travaille… » for ever with its message waiting); _on_ready places it or closes it.
-                if not self._start_current(start, bot):
+                if not self._start_current(start, key):
                     agent.close()
                     return
                 self._ready.emit(agent, "")
             except ornis_code.Unavailable as error:
-                self._ready.emit(None, f"code_{error.args[0] if error.args else 'failed'}")
+                self._ready.emit(_NoAgent(conv, bot), f"code_{error.args[0] if error.args else 'failed'}")
             except Exception as error:  # noqa: BLE001
                 print("Ornis Code:", type(error).__name__, error)
-                self._ready.emit(None, "code_failed")
+                if holder:                            # it started but never answered: not left running
+                    threading.Thread(target=holder[0].close, daemon=True).start()
+                self._ready.emit(_NoAgent(conv, bot), "code_failed")
         threading.Thread(target=work, daemon=True, name="ornis-code-start").start()
 
     def _on_progress(self, pc):
@@ -2136,14 +2445,29 @@ class CodeChat(QObject):
             self.changed.emit()
 
     def _start_current(self, start: int, bot: str = "") -> bool:
-        """Whether an agent start is still wanted: the latest one, or the latest one of its bot."""
+        """Whether an agent start is still wanted: the latest one, or the latest one of its bot or conversation."""
         return start == self._starts or bool(bot and self._bot_starts.get(bot) == start)
 
     def _on_ready(self, agent, problem):
-        if agent is None:
-            self._fail(problem)
+        if agent is None or isinstance(agent, _NoAgent):
+            bg = self._bg_of(agent.conv) if agent is not None else None
+            if bg is not None:                   # its conversation is in the background: what waits there stays
+                bg["state"] = "error"
+                self._bg_finish_cron(bg, "error", self._app._t.get(problem) or self._app._t.get("cron_failed", "Échec"))
+                self.changed.emit()
+            elif agent is None or agent.conv == self._conv:
+                self._fail(problem)
             return
         bot = getattr(agent, "bot", "") or ""
+        waiting = None if bot and bot == self._bot else self._bg_of(getattr(agent, "conv", ""))
+        if waiting is not None and not waiting.get("bot"):   # a Code conversation left while its agent started
+            if waiting.get("agent") is not None:
+                threading.Thread(target=agent.close, daemon=True).start()
+                return
+            waiting["agent"], waiting["state"] = agent, "ready"
+            self._bg_attach(waiting)
+            self.changed.emit()
+            return
         if bot and bot in self._bg_bots and self._bot != bot and bot != self._home_bot:
             bg = self._bg_bots[bot]
             if bg.get("agent") is not None and bg["agent"] is not agent:    # it has one already: never two
@@ -2155,6 +2479,7 @@ class CodeChat(QObject):
             self.changed.emit()
             return
         if (self._folder != str(agent.folder) or bot != (self._bot or self._home_bot)
+                or getattr(agent, "conv", self._conv) != self._conv and not bot
                 or self._agent is not None):   # another folder, or another agent, meanwhile
             if agent is not self._agent:
                 threading.Thread(target=agent.close, daemon=True).start()
@@ -2164,7 +2489,8 @@ class CodeChat(QObject):
         self.changed.emit()
 
     def _bg_attach(self, bg: dict):
-        agent, sid, bot = bg.get("agent"), bg.get("session") or "", bg.get("bot") or ""
+        agent, sid, bot, conv = bg.get("agent"), bg.get("session") or "", bg.get("bot") or "", bg.get("conv") or ""
+        mode = "auto" if bot else bg.get("mode") or "ask"
         if not agent:
             return
         if not sid:
@@ -2181,10 +2507,10 @@ class CodeChat(QObject):
         def work():
             try:
                 agent.load_session(sid)
-                agent.set_mode(sid, "auto")
-                self._done.emit(sid, {"loaded": True, "_bot": bot})
+                agent.set_mode(sid, mode)
+                self._done.emit(sid, {"loaded": True, "_bot": bot, "_conv": conv})
             except Exception as error:  # noqa: BLE001
-                self._done.emit(sid, {"error": str(error), "loaded": True, "_bot": bot})
+                self._done.emit(sid, {"error": str(error), "loaded": True, "_bot": bot, "_conv": conv})
         threading.Thread(target=work, daemon=True).start()
 
     def _bg_send(self, bg: dict, shown: str):
@@ -2194,14 +2520,22 @@ class CodeChat(QObject):
         sid = str(bg.get("session") or "")
         if not agent or not shown:
             return
-        text = shown
+        text = self._expand(shown, bot, folder)
+        conv = str(bg.get("conv") or "")
+        mode = "auto" if bot else bg.get("mode") or "ask"
+        note = "" if bot else self._turn_note(text, bg)      # Plan and Ask hold in the background too
+        files = (bg.get("held") or {}).pop(shown, [])
         rows = bg.setdefault("rows", [])
         if not (rows and rows[-1].get("kind") == "user" and rows[-1].get("content") == shown):
             row = {"kind": "user", "role": "human", "content": shown, "id": f"local-{time.time()}"}
             if bot:
                 self._clean_row_text(row, True)     # a Meet turn, a routine, a group: as in front, never its notes
             rows.append(row)
+        if files:
+            rows[-1]["files"] = [{"name": a["name"], "path": a["path"], "kind": "file"} for a in files]
+        rows[-1]["ask"] = True
         bg["busy"] = True
+        bg["turn_rev"] = ""
         bg["asked_raw"] = shown
         first = not sid and not text.startswith("/")
         brief = bool(bg.get("bot_brief"))
@@ -2211,6 +2545,10 @@ class CodeChat(QObject):
             session = sid
             if first:
                 ornis_code.prepare_project(folder, getattr(self._app, "_lang", "fr"))
+            try:                              # « Annuler » brings the folder back after this turn too
+                self._checked.emit(conv or sid, ornis_code.Checkpoints(folder).snapshot(text[:120]))
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 head = ""
                 if first:
@@ -2224,29 +2562,29 @@ class CodeChat(QObject):
                         pass
                 if bot and not text.startswith("/"):
                     head += _bot_turn_note(bot) + _bot_posts(bot)
-                blocks = [ornis_code.text_block(head + text)]
+                blocks = [ornis_code.text_block(note + head + text)] + self._file_blocks(text, files, folder)
                 if not session:
                     created = agent.new_session()
                     session = created.get("sessionId", "")
-                    self._done.emit(session, {"created": True, "_bot": bot})
-                    agent.set_mode(session, "auto")
+                    self._done.emit(session, {"created": True, "_bot": bot, "_conv": conv})
+                    agent.set_mode(session, mode)
                 result = agent.prompt(session, blocks)
-                self._done.emit(session, dict(result or {}, _bot=bot))
+                self._done.emit(session, dict(result or {}, _bot=bot, _conv=conv))
             except Exception as error:  # noqa: BLE001
-                self._done.emit(session, {"error": str(error), "_bot": bot})
+                self._done.emit(session, {"error": str(error), "_bot": bot, "_conv": conv})
         threading.Thread(target=work, daemon=True, name="ornis-code-bg-prompt").start()
 
     def _attach(self):
         """Opens the conversation on the agent: an existing one (replayed) or a new one when the first message goes."""
-        agent, sid, bot = self._agent, self._session, self._bot
+        agent, sid, bot, conv = self._agent, self._session, self._bot, self._conv
         if not sid:
             if self._queued:
                 text, self._queued = self._queued, ""
-                self.send(text)
+                self._send_waiting(text)
             elif self._later:
                 text = self._later.pop(0)
                 self.laterChanged.emit()
-                self.send(text)
+                self._send_waiting(text)
             return
         self._busy = True
         self._replaying = True
@@ -2258,9 +2596,9 @@ class CodeChat(QObject):
             try:
                 agent.load_session(sid)
                 agent.set_mode(sid, "auto" if bot else self._mode)
-                self._done.emit(sid, {"loaded": True, "_bot": bot})
+                self._done.emit(sid, {"loaded": True, "_bot": bot, "_conv": conv})
             except Exception as error:  # noqa: BLE001
-                self._done.emit(sid, {"error": str(error), "loaded": True, "_bot": bot})
+                self._done.emit(sid, {"error": str(error), "loaded": True, "_bot": bot, "_conv": conv})
         threading.Thread(target=work, daemon=True).start()
 
     def _fail(self, problem):
@@ -2275,15 +2613,33 @@ class CodeChat(QObject):
         if self._agent is not None and not self._agent.alive():
             self._cancel_host()
             self._agent = None
-            if self._busy:
-                self._add_error("code_crashed")
-            self._busy = False
             self._state = "idle"
+            if self._busy and not self._replaying:   # (read again: its own end says it, _on_done « loaded »)
+                self._crashed()
+            self._busy = False
             if self._cron_job:
                 self._queued = ""
                 self._finish_cron("error", self._app._t.get("code_crashed") or self._app._t.get("cron_failed", "Échec"),
                                   self._session)
             self.changed.emit()
+
+    def _crashed(self):
+        """The agent died under a turn: said once, and what waited after it goes back to the box."""
+        self._write_text()
+        self._add_error("code_crashed")
+        self._busy, self._compacting, self._asked = False, False, None
+        for row in self._items.rows:                 # nobody to answer any more
+            if not (row.get("permission") or {}).get("external"):
+                row.pop("permission", None)
+        texts = ([] if self._cron_job else [self._queued]) + ([self._forced] if self._forced else [])
+        texts += [t for t, _at in self._steers.values()] + self._later
+        self._drop_steer_rows()
+        self._queued, self._forced, self._later = "", None, []
+        self._steers.clear()
+        for text in texts:
+            self._unhold(text)
+        self.laterChanged.emit()
+        self._give_back(self._draft_key(), texts)
 
     @Slot()
     def retry(self):
@@ -2306,13 +2662,27 @@ class CodeChat(QObject):
             threading.Thread(target=agent.close, daemon=True).start()
         for bid in list(self._bg_bots):
             self._close_bg_bot(bid)
+        self._starts = getattr(self, "_starts", 0) + 1      # an agent starting for the last account: not taken
+        self._opening += 1
+        self._bot_starts.clear()
+        self._items.thaw()
+        self._reset_turn()
+        self._bot, self._bot_brief, self._home_bot, self._conv, self._title = "", False, "", "", ""
+        self._git, self._error, self._gateway = {}, "", None
+        if self._attachments:
+            self._attachments = []
+            self.attachmentsChanged.emit()
         self._state, self._session, self._folder = "idle", "", ""
         self._items.reset()
+        self.planChanged.emit()
+        self.usageChanged.emit()
         self.changed.emit()
 
     # ---- sending -------------------------------------------------------------------------------------------------------
-    def _expand(self, text: str) -> str:
+    def _expand(self, text: str, bot: str | None = None, folder: str | None = None) -> str:
         """/retenir … and the project's commands (.ornis/commands): the text the agent receives instead."""
+        bot = self._bot if bot is None else bot
+        folder = self._folder if folder is None else folder
         if not text.startswith("/") or len(text) < 2:
             return text
         word, _, args = text[1:].partition(" ")
@@ -2320,15 +2690,15 @@ class CodeChat(QObject):
         t = self._app._t
         if word in ("remember", str(t.get("code_remember_cmd", "remember")).lower()):
             what = args.strip()
-            if self._bot:
+            if bot:
                 import ornis_bots
-                return (f"Update your own memory under {ornis_bots.bot_dir(self._bot) / 'memory'}: "
+                return (f"Update your own memory under {ornis_bots.bot_dir(bot) / 'memory'}: "
                         + (what or "save the useful lessons of this conversation, never secrets."))
             if not what:                          # alone: what this conversation taught, as Claude Code's memory
                 return str(t.get("code_remember_all_text", "Save in the project's memory (.ornis/memory) what matters from this conversation."))
             return str(t.get("code_remember_text", "Remember this in the project's memory (.ornis/memory): %1")).replace("%1", what)
-        if self._folder:                          # the project's own command wins over the agent's of that name
-            return ornis_code.expand_command(self._folder, word, args) or text
+        if folder:                          # the project's own command wins over the agent's of that name
+            return ornis_code.expand_command(folder, word, args) or text
         return text
 
     @Slot(str)
@@ -2351,14 +2721,14 @@ class CodeChat(QObject):
         # a bot, in its own turn for the person: in the thread now, read at its next action. Never into a turn for a
         # group, a bot or a routine: its answer goes elsewhere (the room), the private message waits for its end
         if (self._busy and not self._replaying and self._bot and self._session and not shown.startswith("/")
-                and self._host is None and not self._compacting and not self._cron_job):
+                and self._host is None and not self._compacting and not self._cron_job
+                and not self._attachments and not self._sending_files):     # (its files go with it, after the turn)
             self._steer(shown)
             self._remember_prompt(shown)
             return
         if (self._busy and not self._replaying) and (not shown.startswith("/") or text != shown):
-            self._later.append(shown)                # sent after this turn, as in Claude Code (shown above the box)
+            self._wait_turn(shown)                   # sent after this turn, as in Claude Code (shown above the box)
             self._remember_prompt(shown)
-            self.laterChanged.emit()
             return
         if text.lower() in ("/undo", "/" + str(self._app._t.get("code_undo_cmd", "undo")).lower()):
             self.undoLast()                      # ours, not the agent's
@@ -2371,14 +2741,14 @@ class CodeChat(QObject):
         if text.lower() == retry or text.lower().startswith(retry + " "):
             text = "/retry" + text[len(retry):]  # Vibe's command, under our name
         if self._state != "ready" or self._agent is None or self._replaying:
-            if self._replaying and self._queued:
-                self._later.append(shown)
-                self.laterChanged.emit()
+            if self._queued:                         # a second one before the agent is there took the first one's place
+                self._wait_turn(shown)
             else:
+                self._hold(shown)
                 self._queued = shown                 # sent as soon as the agent is there (after a replay, if any)
             if not text.startswith("/") or text != shown:
                 self._remember_prompt(shown)
-            if not self._session:
+            if not self._session and self._queued == shown:
                 self._items.append({"kind": "user", "role": "human", "content": shown, "id": f"local-{time.time()}"})
             elif self._bot and self._queued == shown and not shown.startswith("/"):
                 # a bot's thread still being read again: my message shows at once (it goes once the agent has it)
@@ -2441,12 +2811,13 @@ class CodeChat(QObject):
             self._plan = []                      # a finished to-do list is the last turn's, not this one's
             self.planChanged.emit()
         self.changed.emit()
-        sid = self._session
+        sid, conv = self._session, self._conv
         mode = "auto" if self._bot else self._mode
         note = self._note(text)
-        attachments = list(self._attachments)
+        own = self._sending_files is not None     # it waited: its own files, not those of the message being written
+        attachments = list(self._sending_files if own else self._attachments)
         first = not self._session and not text.startswith("/")
-        files = [{"name": a["name"], "path": a["path"], "kind": "file"} for a in self._attachments]
+        files = [{"name": a["name"], "path": a["path"], "kind": "file"} for a in attachments]
         for name in mentioned(text):          # the files named with @ show on the message too
             try:
                 path = (Path(self._folder) / name).resolve()
@@ -2457,8 +2828,9 @@ class CodeChat(QObject):
         if files:                             # a click opens it in the panel on the right (CodeView.openInBench)
             self._items.rows[-1]["files"] = files
             self._items.touch(len(self._items.rows) - 1)
-        self._attachments = []
-        self.attachmentsChanged.emit()
+        if not own:
+            self._attachments = []
+            self.attachmentsChanged.emit()
 
         folder = self._folder
         bot = self._bot
@@ -2473,7 +2845,7 @@ class CodeChat(QObject):
                 ornis_code.prepare_project(folder, getattr(self._app, "_lang", "fr"))   # before the checkpoint
             try:                              # the folder as it is now: « Annuler » brings it back after the turn
                 rev = ornis_code.Checkpoints(folder).snapshot(text[:120])
-                self._checked.emit(sid, rev)
+                self._checked.emit(conv or sid, rev)
             except Exception:  # noqa: BLE001 - a turn without checkpoint is still a turn
                 pass
             try:
@@ -2481,37 +2853,46 @@ class CodeChat(QObject):
                 if not session:
                     created = agent.new_session()
                     session = created.get("sessionId", "")
-                    self._done.emit(session, {"created": True, "_bot": bot})
+                    self._done.emit(session, {"created": True, "_bot": bot, "_conv": conv})
                     agent.set_mode(session, mode)
                 _said(bot, session)
                 result = agent.prompt(session, blocks)
-                self._done.emit(session, dict(result or {}, _bot=bot))
+                self._done.emit(session, dict(result or {}, _bot=bot, _conv=conv))
             except Exception as error:  # noqa: BLE001
-                self._done.emit(session, {"error": str(error), "_bot": bot})
+                self._done.emit(session, {"error": str(error), "_bot": bot, "_conv": conv})
         threading.Thread(target=work, daemon=True, name="ornis-code-prompt").start()
 
     def _on_done(self, session, result):
         result = result if isinstance(result, dict) else {}
-        target = self._passed_on(session)
+        conv = str(result.get("_conv") or "")
+        target = self._passed_on(session) or (self._handed.get(conv) if conv and conv != self._conv else None)
         if target is not None:                       # a turn handed to the window (adopt): its end goes there
             if not result.get("created") and not result.get("loaded"):
                 self._handed.pop(session, None)
             target._on_done(session, result)
             return
         bot_id = str(result.get("_bot") or "")
-        bg = self._bg_bots.get(bot_id) if (bot_id and bot_id != self._bot) else None
-        if bg is None and session != self._session:
+        bg = self._bg_of(conv)
+        if bg is None and conv and conv != self._conv:
+            return                                   # its conversation was closed, or opened anew since: not this one's
+        if bg is None and not conv:
+            bg = self._bg_bots.get(bot_id) if (bot_id and bot_id != self._bot) else None
+        if bg is None and not conv and session != self._session:
             bg = next((b for b in self._bg_bots.values() if b.get("session") == session), None)
         if bg is not None:
             if result.get("created"):
                 bg["session"] = session
+                old = str(bg.get("key") or "")
+                if not bg["bot"] and self._bg_bots.get(old) is bg:      # it has its id: found by it in the list
+                    bg["key"] = f"s:{session}"
+                    self._bg_bots[bg["key"]] = self._bg_bots.pop(old)
                 self._remember_for(bg["folder"], session, bg.get("title") or "", bg["bot"], touch=True)
                 self.changed.emit()
                 return
             if result.get("loaded"):
                 bg["replaying"] = False
                 bg["busy"] = False
-                if result.get("error") and bg.get("bot") and _fresh_bot_thread(bg["bot"]):
+                if (result.get("error") and result["error"] != "exited" and bg.get("bot") and _fresh_bot_thread(bg["bot"])):
                     bg["session"], bg["bot_brief"] = "", True        # its turn goes on, on a new thread
                     result = dict(result, error="")
                 if not result.get("error") and (bg.get("queued") or bg.get("later")):
@@ -2520,6 +2901,7 @@ class CodeChat(QObject):
                     self._bg_send(bg, text)
                 else:
                     self._bg_finish_cron(bg, "error", self._app._t.get("code_lost", "") or "error", session)
+                    self._bg_give_back(bg, result.get("error"))
                     self._close_bg_bot(bg.get("key") or bg["bot"])
                 self.changed.emit()
                 return
@@ -2535,8 +2917,18 @@ class CodeChat(QObject):
                 asked = str(bg.pop("asked_raw", "") or (rows[ask_at].get("content") if ask_at >= 0 else "") or "")
                 _bot_record(bg["bot"], asked, answer, float(rows[ask_at].get("at") or 0) if ask_at >= 0 else 0)
             left = self._settle_steers(bg["bot"], bg.get("session") or session, bg)
-            if left and not result.get("error"):
-                bg.setdefault("later", []).append(left)      # not read in that turn: its next message
+            if left:
+                bg.setdefault("later", []).insert(0, left)      # not read in that turn: its next message
+            elif not bg["bot"] and not result.get("error") and not stopped:
+                rows = bg.get("rows") or []
+                asked = str(bg.pop("asked_raw", "") or bg.get("turn_asked") or "")
+                answer = next((str(r.get("content") or "") for r in reversed(rows)
+                               if r.get("kind") == "agent" and str(r.get("content") or "").strip()), "")
+                if asked:                            # as in front (ornis_code.record_history)
+                    threading.Thread(target=ornis_code.record_history, args=(
+                        bg["folder"], bg.get("session") or session, str(bg.get("title") or ""), asked, answer),
+                        daemon=True, name="ornis-code-history").start()
+            self._keep_rev(bg["folder"], bg.get("session") or session, str(bg.get("turn_rev") or ""))
             # a scheduled turn (a bot's message, a group turn, a routine) that went on in the background ends here:
             # its group answer is posted and its routine marked, as in front (else it stayed « écrit… » for ever)
             if bg.get("cron_job"):
@@ -2553,6 +2945,7 @@ class CodeChat(QObject):
                 text = bg["later"].pop(0)
                 self._bg_send(bg, text)
             else:
+                self._bg_give_back(bg, result.get("error"))
                 self._close_bg_bot(bg.get("key") or bg["bot"])
                 if not bg["bot"] and not result.get("error"):     # a session that finished while you were elsewhere
                     self.problem.emit(self._app._t.get("code_bg_done", "« %1 » a fini").replace(
@@ -2560,7 +2953,11 @@ class CodeChat(QObject):
             self.changed.emit()
             return
         if result.get("created"):
+            before = self._draft_key()
             self._session = session
+            typed = self._drafts.pop(before, "") if not self._bot else ""
+            if typed:                                # what is typed since follows it
+                self.keepDraft(self._draft_key(), typed)
             title = self._title or ""
             self._remember(session, title)
             if self._cron_job:
@@ -2568,6 +2965,12 @@ class CodeChat(QObject):
             self.changed.emit()
             return
         if session != self._session:
+            return
+        exited = result.get("error") == "exited"     # the agent died: said by whichever comes first (_on_exit)
+        if exited and not result.get("loaded"):
+            if self._busy:
+                self._crashed()
+                self.changed.emit()
             return
         if result.get("loaded"):
             self._replaying = False
@@ -2592,25 +2995,37 @@ class CodeChat(QObject):
                     self.unreadMarkAt.emit(at)
             if self._bot and not result.get("error"):
                 save_view(self._bot, self._session, self._items.rows)
-            if result.get("error") and self._bot and _fresh_bot_thread(self._bot):
+            if result.get("error") and not exited and self._bot and _fresh_bot_thread(self._bot):
                 self._add_error("bots_session_lost")             # a new thread: what waited goes on there
                 self._session, self._bot_brief = "", True
                 result = dict(result, error="")
             if result.get("error"):
-                self._add_error("code_lost")
+                if exited:                           # nothing wrong with the conversation: the next message opens it
+                    self._crashed()
+                else:
+                    self._add_error("code_lost")
+                    texts = ([] if self._cron_job else [self._queued]) + self._later
+                    for text in texts:
+                        self._unhold(text)
+                    self._later = []
+                    self.laterChanged.emit()
+                    self._give_back(self._draft_key(), texts)
                 self._queued = ""
                 if self._cron_job:
                     self._finish_cron("error", self._app._t.get("code_lost", ""), self._session)
+            after, self._after_read = self._after_read, None
+            if after and after[0] == self._conv and not result.get("error"):
+                after[1]()
             if self._cron_job and not result.get("error"):
                 self.cronSession.emit(str(self._cron_job.get("task_id") or ""), self._folder, session)
             self.changed.emit()
             if self._queued:
                 text, self._queued = self._queued, ""
-                self.send(text)
+                self._send_waiting(text)
             elif self._later:
                 text = self._later.pop(0)
                 self.laterChanged.emit()
-                self.send(text)
+                self._send_waiting(text)
             return
         if self._host is not None:
             self._host["drained"] = True
@@ -2701,6 +3116,9 @@ class CodeChat(QObject):
         self.changed.emit()
         self._turn_changes()
         self._refresh_git()
+        # « Arrêter »: what waited comes back to the box, it was still sent (22/12). Not a scheduled turn's stop: what
+        # the person wrote meanwhile is not about it, it goes
+        halted = bool(error) or (stopped and self._forced is None and not self._cron_job and not self._looped)
         # a scheduled turn (routine, a message from a bot, a group turn) ends here, BEFORE what the person wrote
         # meanwhile goes: otherwise its job stayed open and the answer to that private message was taken as the
         # group's answer (09/11)
@@ -2716,29 +3134,52 @@ class CodeChat(QObject):
                 return                           # else: what waits goes now, or back into the box on an error
         if self._forced is not None:             # « Envoyer maintenant »: the turn was stopped for it
             text, self._forced = self._forced, None
-            QTimer.singleShot(0, lambda: self.send(text))
+            self._send_soon(text)
             return
-        if self._steers and not error:           # a bot: what it did not read goes now, as one message
+        if self._steers and not halted:           # a bot: what it did not read goes now, as one message
             text = "\n\n".join(t for t, _at in self._steers.values())
             self._steers.clear()
             self._anchor_next = True
-            QTimer.singleShot(0, lambda: self.send(text))
+            self._send_soon(text)
             return
         if self._steers:                         # stopped: its bubbles leave the thread, the text goes back to the box
             self._drop_steer_rows()
             self._later = [t for t, _at in self._steers.values()] + self._later
             self._steers.clear()
-        if self._later and not error:            # what was written meanwhile goes now
+        if self._later and not halted:           # what was written meanwhile goes now
             text = self._later.pop(0)
             self.laterChanged.emit()
-            QTimer.singleShot(0, lambda: self.send(text))
+            self._send_soon(text)
             return
-        if error and self._later:                # stopped or refused: what waited goes back into the box, not sent
-            text, self._later = "\n\n".join(self._later), []
+        if halted and self._later:               # stopped or refused: what waited goes back into the box, not sent
+            texts, self._later = self._later, []
+            for text in texts:
+                self._unhold(text)
             self.laterChanged.emit()
-            self.laterReturned.emit(text)
+            self.laterReturned.emit("\n\n".join(texts))
         if not error:
             self.finished.emit(self._title or self.folderName)
+
+    def _bg_give_back(self, bg: dict, error):
+        """A conversation of the background that ends on an error: said, and what waited there kept for its box."""
+        if not error:
+            return
+        texts = ([] if bg.get("cron_job") else [str(bg.get("queued") or "")]) + list(bg.get("later") or [])
+        bg["queued"], bg["later"] = "", []
+        self._give_back("b:" + bg["bot"] if bg.get("bot") else "s:" + str(bg.get("session") or ""), texts, front=False)
+        if not bg.get("bot"):
+            self.problem.emit(self._app._t.get("code_bg_failed", "« %1 » s’est arrêté").replace(
+                "%1", str(bg.get("title") or Path(bg["folder"]).name)))
+
+    def _keep_rev(self, folder: str, session: str, rev: str):
+        """The turn's checkpoint with its conversation (« /annuler » after it is opened again)."""
+        if not rev:
+            return
+        self.reloadIndex()                           # (another worker, a routine may have written it since)
+        found = next((s for s in self._index.get(folder, []) if s.get("id") == session), None)
+        if found is not None:
+            found["checkpoints"] = (found.get("checkpoints") or [])[-49:] + [rev]
+            self._save()
 
     def _why_continue(self, error, result) -> str:
         """Why the turn should go on by itself ('' when it is really over)."""
@@ -2791,15 +3232,15 @@ class CodeChat(QObject):
             self._items.append({"kind": "notice", "key": "code_continued_" + why, "id": f"notice-{time.time()}"})
         self._busy = True
         self.changed.emit()
-        agent, sid, bot = self._agent, self._session, self._bot
+        agent, sid, bot, conv = self._agent, self._session, self._bot, self._conv
 
         def work():
             try:
                 note = CONTINUE_TEXT[why].format(files=getattr(self, "_verify_files", "")) if why == "verify" else CONTINUE_TEXT[why]
                 res = agent.prompt(sid, [{"type": "text", "text": CONTINUE_NOTE + note}])
-                self._done.emit(sid, dict(res or {}, _bot=bot))
+                self._done.emit(sid, dict(res or {}, _bot=bot, _conv=conv))
             except Exception as error:  # noqa: BLE001
-                self._done.emit(sid, {"error": str(error), "_bot": bot})
+                self._done.emit(sid, {"error": str(error), "_bot": bot, "_conv": conv})
         threading.Thread(target=work, daemon=True, name="ornis-code-continue").start()
 
     @Slot()
@@ -2821,7 +3262,7 @@ class CodeChat(QObject):
     @Slot(int)
     def dropLater(self, index):
         if 0 <= index < len(self._later):
-            del self._later[index]
+            self._held.pop(self._later.pop(index), None)
             self.laterChanged.emit()
 
     @Slot(int)
@@ -2829,6 +3270,7 @@ class CodeChat(QObject):
         """« Modifier »: out of the queue, back into the box."""
         if 0 <= index < len(self._later):
             text = self._later.pop(index)
+            self._unhold(text)
             self.laterChanged.emit()
             self.laterReturned.emit(text)
 
@@ -2843,7 +3285,7 @@ class CodeChat(QObject):
             self._forced = text
             self.stop()
         else:
-            self.send(text)
+            self._send_waiting(text)
 
     @Slot(str)
     def setMode(self, mode):
@@ -3657,7 +4099,10 @@ class CodeChat(QObject):
                         "title": row.get("title") or (tool or {}).get("title"),
                         "locations": [*((tool or {}).get("locations") or []), *([{"path": row["path"]}] if row.get("path") else [])],
                         "content": (tool or {}).get("content") or []}
-                verdict = ornis_code.decide(bg.get("mode") or "auto", call, sandboxed=bool(ornis_code.sandbox_kind()),
+                # Plan and Ask hold there too: a conversation in Plan sent to the background ran its commands and
+                # wrote its files on a yes nobody gave (22/12)
+                aside = "plan" if (bg.get("plan_mode") or bg.get("ask_mode")) and not bg.get("bot") else bg.get("mode") or "auto"
+                verdict = ornis_code.decide(aside, call, sandboxed=bool(ornis_code.sandbox_kind()),
                                             folder=bg["folder"], bot=bg["bot"])
                 if bg.get("cron_job") and verdict == "ask":
                     verdict = "reject"
@@ -3674,6 +4119,7 @@ class CodeChat(QObject):
                     reject = next((o.get("optionId") for o in opts if o.get("kind") == "reject_once"), None)
                     row["permission"] = {"request": request_id, "options": choices, "host": False, "reject": reject,
                                          "title": "", "key": ornis_code.approval_key(call, bg["folder"])}
+                    self._bg_wants(bg)
                 return
         if tid and sid == self._session:
             self._tool(dict(tool, toolCallId=tid))
@@ -3744,11 +4190,14 @@ class CodeChat(QObject):
 
     # ---- checkpoints: what a turn changed, and « Annuler ces modifications » (as /rewind in Claude Code) ---------------
     def _on_checked(self, session, rev):
-        target = self._passed_on(session)
+        target = self._passed_on(session) if session != self._conv else None
         if target is not None:
             target._on_checked(session, rev)
             return
-        if session == self._session or not session:
+        bg = self._bg_of(session)
+        if bg is not None:
+            bg["turn_rev"] = rev
+        elif session in (self._session, self._conv) or not session:
             self._turn_rev = rev
 
     def _turn_changes(self):
@@ -3756,10 +4205,7 @@ class CodeChat(QObject):
         self._turn_rev = ""
         if not rev or not folder:
             return
-        found = next((s for s in self._index.get(folder, []) if s.get("id") == session), None)
-        if found is not None:
-            found["checkpoints"] = (found.get("checkpoints") or [])[-49:] + [rev]
-            self._save()
+        self._keep_rev(folder, session, rev)
 
         def work():
             try:
@@ -4007,6 +4453,7 @@ class CodeChat(QObject):
 
     @Slot(str, str, bool)
     def pin(self, folder, session, on):
+        self.reloadIndex()
         found = next((s for s in self._index.get(folder, []) if s.get("id") == session), None)
         if found is not None:
             found["pinned"] = bool(on)
@@ -4076,6 +4523,8 @@ class CodeChat(QObject):
             pass
 
     def shutdown(self):
+        self._put_back()
+        self._write_drafts()
         self._cancel_host()
         if self._cron_job:
             self._finish_cron("error", self._app._t.get("code_stopped", "Arrêté"), self._session)

@@ -50,6 +50,7 @@ Popup {
             Layout.topMargin: 4
             OButton { kind: "quiet"; implicitWidth: 30; height_: 30; iconName: "chevronLeft"; tip: app.t.previous; onClicked: picker.shown = new Date(picker.shown.getFullYear(), picker.shown.getMonth() - 1, 1) }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
                 text: app.t.months_long.split(",")[picker.shown.getMonth()] + " " + picker.shown.getFullYear()
@@ -62,6 +63,7 @@ Popup {
             Layout.fillWidth: true
             locale: Qt.locale(app.lang)
             delegate: Text {
+                textFormat: Text.PlainText
                 required property string shortName
                 text: shortName.slice(0, 2)
                 horizontalAlignment: Text.AlignHCenter
@@ -91,6 +93,7 @@ Popup {
                     border.color: picker.c.accent
                 }
                 contentItem: Text {
+                    textFormat: Text.PlainText
                     text: cell.model.day
                     horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                     font.family: "Schibsted Grotesk"; font.pixelSize: 13

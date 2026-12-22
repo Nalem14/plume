@@ -20,7 +20,7 @@ Rectangle {
     readonly property var roster: visible ? bots.room : []
     readonly property var asking: roster.filter(b => b.asking)
     readonly property var days: String(app.t.atelier_days || "").split(",")
-    readonly property int today: (new Date().getDay() + 6) % 7            // 0 = Monday, as the post-its' days
+    readonly property int today: { visible; cron.botWeek; return (new Date().getDay() + 6) % 7 }            // 0 = Monday, as the post-its' days
     property string picked: ""                  // a post-it touched: the next day touched receives it
     color: c.bg
 
@@ -48,11 +48,13 @@ Rectangle {
                 Layout.leftMargin: 6
                 spacing: 1
                 Text {
+                    textFormat: Text.PlainText
                     text: app.t.atelier_title
                     font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
                     color: board.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: app.t.atelier_room_sub
                     elide: Text.ElideRight
@@ -84,6 +86,7 @@ Rectangle {
                         spacing: 6
                         Icon { name: tabButton.modelData.icon; size: 15; color: tabButton.on ? board.c.text : board.c.muted }
                         Text {
+                            textFormat: Text.PlainText
                             text: tabButton.modelData.label
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12
                             font.weight: tabButton.on ? Font.DemiBold : Font.Medium
@@ -136,6 +139,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 2
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: ask.modelData.title
                             elide: Text.ElideRight
@@ -143,6 +147,7 @@ Rectangle {
                             color: board.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: ask.modelData.askText || app.t.atelier_asks_question
                             wrapMode: Text.Wrap
@@ -159,6 +164,7 @@ Rectangle {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 visible: asks.count === 0
                 anchors.centerIn: parent
                 width: parent.width - 48
@@ -188,6 +194,7 @@ Rectangle {
                 width: week.width - 24
                 spacing: 6
                 Text {
+                    textFormat: Text.PlainText
                     width: parent.width
                     visible: cron.botWeek.length > 0
                     text: app.t.atelier_week_hint
@@ -197,6 +204,7 @@ Rectangle {
                     bottomPadding: 4
                 }
                 Text {
+                    textFormat: Text.PlainText
                     width: parent.width
                     visible: cron.botWeek.length === 0
                     topPadding: 40
@@ -230,6 +238,7 @@ Rectangle {
                         }
                         Text {
                             id: dayName
+                            textFormat: Text.PlainText
                             x: 10; y: 14
                             width: dayRow.day >= 0 ? 34 : 96
                             text: dayRow.day >= 0 ? (board.days[dayRow.day] || "") : dayRow.day === -1 ? app.t.atelier_week_daily
@@ -268,6 +277,7 @@ Rectangle {
                                         width: note.width - 20
                                         spacing: 1
                                         Text {
+                                            textFormat: Text.PlainText
                                             width: parent.width
                                             text: note.modelData.title
                                             elide: Text.ElideRight
@@ -275,6 +285,7 @@ Rectangle {
                                             color: board.c.text
                                         }
                                         Text {
+                                            textFormat: Text.PlainText
                                             width: parent.width
                                             text: (note.owner ? note.owner.title : "") + (note.modelData.time ? " · " + note.modelData.time
                                                   : note.modelData.scheduleLabel ? " · " + note.modelData.scheduleLabel : "")
@@ -304,6 +315,9 @@ Rectangle {
                                             if (ghost.noteId === "") ghost.begin(note, p)
                                             ghost.follow(p)
                                         }
+                                        // the week read again while one was held: nothing stays in the air
+                                        Component.onDestruction: if (ghost.noteId === note.modelData.id) ghost.end()
+                                        onCanceled: ghost.end()
                                         onReleased: {
                                             if (ghost.noteId === "") return
                                             const day = ghost.over, id = ghost.noteId
@@ -338,6 +352,7 @@ Rectangle {
         rotation: -3
         Text {
             id: ghostText
+            textFormat: Text.PlainText
             anchors { fill: parent; leftMargin: 10; rightMargin: 8; topMargin: 7 }
             elide: Text.ElideRight
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold

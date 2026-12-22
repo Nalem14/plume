@@ -16,7 +16,8 @@ from PySide6.QtCore import QCoreApplication, QObject, QTimer, Property, Signal, 
 
 import cloud
 import system
-from plume_core import ical
+from plume_core import ical, mime
+from plume_core.store import fold
 
 FALLBACK_COLORS = ["#002FA7", "#2F7D6D", "#F0A202", "#1A5F7A", "#C8381E", "#6B7A93"]
 UNDO_MS = 6000          # a deleted event can come back this long; the cloud only hears of it after
@@ -35,6 +36,7 @@ class Agenda(QObject):
     def __init__(self, store, sync, plume):
         super().__init__()
         self._store, self._sync, self._plume = store, sync, plume
+        store.function("search_text", 1, ical.search_text)
         self._revision = 0
         self._hidden = {}               # deletions waiting for their « Annuler »: token → (event, rid, scope, from ts)
         self._snapshots = {}            # undo / redo: token → {(calendar, href): ics} (this session only)
@@ -279,7 +281,7 @@ class Agenda(QObject):
 
     @Slot(result="QVariantList")
     def openTasks(self):
-        """Open tasks from Tâches for the Time-Blocking sidebar: [{uid, title, listName, color, due, priority, url}]."""
+        """Open tasks from Tâches for the Time-Blocking sidebar: [{uid, title, listName, color, due, marks, rank, url}]."""
         path = system.DATA / "tasks.db"
         if not path.exists():
             return []
@@ -288,7 +290,7 @@ class Agenda(QObject):
             db.row_factory = sqlite3.Row
             try:
                 rows = db.execute("SELECT t.uid, t.href, t.data, l.name, l.color FROM tasks t "
-                                  "LEFT JOIN lists l ON l.href = t.list WHERE t.deleted = 0 ORDER BY t.rowid DESC LIMIT 200").fetchall()
+                                  "LEFT JOIN lists l ON l.href = t.list WHERE t.deleted = 0 ORDER BY t.rowid DESC").fetchall()
             finally:
                 db.close()
         except sqlite3.Error:
@@ -319,10 +321,11 @@ class Agenda(QObject):
                 "color": row["color"] if row["color"] and len(row["color"]) >= 7 else "#002FA7",
                 "due": due_label,
                 "dueTs": int(due or 0),
-                "priority": int(data.get("priority") or 0),
+                "marks": ical.priority_marks(data.get("priority")),
+                "rank": int(data.get("priority") or 0) or 10,
                 "url": _links.task_url(server, row["href"], row["uid"]),
             })
-        out.sort(key=lambda t: (-t["priority"], t["dueTs"] or 9999999999, t["title"].lower()))
+        out.sort(key=lambda t: (t["rank"], t["dueTs"] or 9999999999, t["title"].lower()))
         return out[:40]
 
     @Slot(str, str, str, str, result=int)
@@ -344,23 +347,24 @@ class Agenda(QObject):
     def search(self, text):
         """Events whose title, place, notes or guests hold every word: a year back, two years ahead, the next
         ones first then the past ones (most recent first)."""
-        words = [w for w in text.lower().split() if w]
+        words = fold(text).split()
         if not words:
             return []
         tz = ical.local_zone()
         now = datetime.now(tz)
         start, end = now - timedelta(days=365), now + timedelta(days=730)
-        where = " AND ".join(["lower(e.ics) LIKE ?"] * len(words))
+        where = " AND ".join(["instr(e.text, ?)"] * len(words))
         rows = self._store.query(
-            "SELECT e.id, e.ics, e.collection_id, c.color, c.readonly, c.id AS cid FROM events e "
-            f"JOIN collections c ON c.id = e.collection_id WHERE c.enabled = 1 AND {where} LIMIT 300",
-            tuple(f"%{w}%" for w in words))
+            "SELECT e.id, e.ics, e.collection_id, c.color, c.readonly, c.id AS cid "
+            "FROM (SELECT *, search_text(ics) AS text FROM events) e "
+            f"JOIN collections c ON c.id = e.collection_id WHERE c.enabled = 1 AND {where} "
+            "ORDER BY e.recurring DESC, e.start_ts DESC LIMIT 300", tuple(words))
         found = []
         for row in rows:
             color = self._color({"color": row["color"], "id": row["cid"]})
             info = ical.details(row["ics"], "", self._sync.addresses)
-            haystack = " ".join([info.get("title", ""), info.get("location", ""), info.get("description", "")]
-                                + [a.get("name", "") + " " + a["email"] for a in info.get("attendees", [])]).lower()
+            haystack = fold(" ".join([info.get("title", ""), info.get("location", ""), info.get("description", "")]
+                                     + [a.get("name", "") + " " + a["email"] for a in info.get("attendees", [])]))
             if not all(w in haystack for w in words):
                 continue
             for item in ical.occurrences(row["ics"], start, end, self._sync.addresses)[:60]:
@@ -536,17 +540,17 @@ class Agenda(QObject):
     def suggestions(self, text):
         """What I already wrote that starts like this title (the quick creation offers it): each title once, the
         most recent first, with its calendar, length, all day or not, place and reminders."""
-        words = text.strip().lower()
+        words = fold(text).strip()
         if len(words) < 2:
             return []
         rows = self._store.query(
             "SELECT e.id, e.title, e.ics, e.collection_id, e.start_ts, e.end_ts FROM events e "
-            "JOIN collections c ON c.id = e.collection_id WHERE c.readonly = 0 AND lower(e.title) LIKE ? "
-            "AND e.pending = 0 ORDER BY e.start_ts DESC LIMIT 80", (f"%{words}%",))
+            "JOIN collections c ON c.id = e.collection_id WHERE c.readonly = 0 AND instr(fold(e.title), ?) "
+            "AND e.pending = 0 ORDER BY e.start_ts DESC LIMIT 80", (words,))
         seen, found = set(), []
         for row in rows:
             title = (row["title"] or "").strip()
-            key = title.lower()
+            key = fold(title)
             if not title or key in seen or key == words:
                 continue
             seen.add(key)
@@ -1054,7 +1058,11 @@ class Agenda(QObject):
         now = datetime.now(tz)
         stamp = now.timestamp()
         due = []
-        for occ in self.occurrences((now - timedelta(days=1)).date().isoformat(), 9):
+        # a week ahead each time; every five minutes, the reminders set up to a month before
+        far = stamp - getattr(self, "_far_at", 0) > 300
+        if far:
+            self._far_at = stamp
+        for occ in self.occurrences((now - timedelta(days=1)).date().isoformat(), 33 if far else 9):
             if occ.get("myStatus") == "DECLINED":
                 continue
             for minutes in occ.get("alarms") or []:
@@ -1087,7 +1095,7 @@ class Agenda(QObject):
         else:
             when = t["day_at"].replace("%1", day).replace("%2", start.strftime("%H:%M"))
         body = " · ".join(x for x in (when, occ.get("location") or "", occ.get("meetName") and t["join_on"].replace("%1", occ["meetName"]) or "") if x)
-        value = f"{occ['eventId']}|{occ['start']}"
+        value = f"{occ['eventId']}|{occ['start']}|{occ['rid']}"
         system.notify(occ["title"] or t["untitled"], body,
                       lambda: (self._plume.handle_args(["--calendar", "--event=" + value]), self._plume.raiseRequested.emit()))
 
@@ -1098,8 +1106,7 @@ class Agenda(QObject):
         if target is None:
             return 0
         try:
-            local = urllib.parse.unquote(path[7:]) if path.startswith("file://") else path
-            text = Path(local).read_text(encoding="utf-8", errors="replace")
+            text = Path(mime.local_path(path)).read_text(encoding="utf-8", errors="replace")
         except OSError:
             return 0
         cal = ical.parse(text)

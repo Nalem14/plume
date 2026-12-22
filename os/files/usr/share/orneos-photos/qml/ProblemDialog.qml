@@ -11,6 +11,7 @@ ODialog {
     title: app.t.problem_title
     function tell(text) { message = text; open() }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: dialog.message
         wrapMode: Text.WordWrap

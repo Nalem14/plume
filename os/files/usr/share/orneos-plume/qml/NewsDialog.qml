@@ -132,7 +132,7 @@ Popup {
                         onClicked: dialog.close()
                         Accessible.name: plume.t.close
                         background: Rectangle { radius: 16; color: parent.hovered ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.12) }
-                        contentItem: Text { text: "×"; color: "white"; font.pixelSize: 20; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        contentItem: Text { textFormat: Text.PlainText; text: "×"; color: "white"; font.pixelSize: 20; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                     }
                 }
                 Text {

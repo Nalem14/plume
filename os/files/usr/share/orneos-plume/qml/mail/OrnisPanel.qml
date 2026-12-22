@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "../components"
+import "../components/safe.js" as Safe
 
 Rectangle {
     id: panel
@@ -76,9 +77,12 @@ Rectangle {
     }
     function when(e) {
         const s = new Date(e.start)
+        const year = s.getFullYear() === new Date().getFullYear() ? "" : " yyyy"
         if (e.allDay)
-            return loc.toString(s, "dddd d MMMM")
-        return loc.toString(s, "dddd d MMMM · HH:mm") + (e.end && e.end !== e.start ? " – " + loc.toString(new Date(e.end), "HH:mm") : "")
+            return loc.toString(s, "dddd d MMMM" + year)
+        const end = new Date(e.end || e.start)
+        return loc.toString(s, "dddd d MMMM" + year + " · HH:mm")
+               + (+end <= +s ? "" : " – " + loc.toString(end, end.toDateString() === s.toDateString() ? "HH:mm" : "d MMM HH:mm"))
     }
 
     Connections {
@@ -106,6 +110,7 @@ Rectangle {
             spacing: 8
             Icon { name: "ornis"; size: 18; color: panel.c.accent }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: panel.mode === "summary" ? plume.t.ornis_summary : panel.mode === "replies" ? plume.t.ornis_replies_title
                     : panel.mode === "mailEvent" ? plume.t.ornis_event_title : panel.mode === "translate" ? plume.t.ornis_translation : plume.t.ornis_answer
@@ -113,6 +118,7 @@ Rectangle {
                 color: panel.c.accent
             }
             Text {
+                textFormat: Text.PlainText
                 visible: (ornis.quota.percent || 0) >= 50
                 text: plume.t.ornis_quota_use.replace("%1", ornis.quota.percent || 0)
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12
@@ -128,7 +134,7 @@ Rectangle {
                     panel.reset()
                 }
             }
-            OButton { kind: "quiet"; height_: 26; implicitWidth: 26; iconName: "close"; iconSize: 12; Accessible.name: plume.t.close; onClicked: panel.reset() }
+            OButton { kind: "quiet"; height_: 26; implicitWidth: 26; iconName: "close"; iconSize: 12; tip: plume.t.close; onClicked: panel.reset() }
         }
 
         // the question about the message
@@ -149,6 +155,7 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 10
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: panel.error
                 wrapMode: Text.Wrap
@@ -164,7 +171,7 @@ Rectangle {
             TextEdit {
                 visible: !panel.loading && typeof panel.result === "string"
                 Layout.fillWidth: true
-                text: typeof panel.result === "string" ? panel.result : ""
+                text: typeof panel.result === "string" ? Safe.noPictures(panel.result).replace(/^[ \t]*•[ \t]+/gm, "- ") : ""
                 textFormat: TextEdit.MarkdownText
                 readOnly: true
                 selectByMouse: true
@@ -201,6 +208,7 @@ Rectangle {
         OrnisAnswer {
             visible: !panel.loading && panel.mode === "mailEvent" && !!panel.result && !!panel.result.none
             Text {
+                textFormat: Text.PlainText
                 visible: !panel.loading && panel.mode === "mailEvent" && !!panel.result && !!panel.result.none
                 Layout.fillWidth: true
                 text: plume.t.ornis_no_event
@@ -222,12 +230,14 @@ Rectangle {
                     Column {
                         anchors.centerIn: parent
                         Text {
+                            textFormat: Text.PlainText
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: panel.result && panel.result.start ? panel.loc.toString(new Date(panel.result.start), "MMM").toUpperCase().replace(".", "") : ""
                             font.family: "Schibsted Grotesk"; font.pixelSize: 10; font.weight: Font.Bold
                             color: panel.c.danger
                         }
                         Text {
+                            textFormat: Text.PlainText
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: panel.result && panel.result.start ? new Date(panel.result.start).getDate() : ""
                             font.family: "Schibsted Grotesk"; font.pixelSize: 19; font.weight: Font.DemiBold
@@ -239,6 +249,7 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: 2
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: panel.result ? panel.result.title || "" : ""
                         elide: Text.ElideRight
@@ -246,6 +257,7 @@ Rectangle {
                         color: panel.c.text
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: panel.result && panel.result.start ? panel.when(panel.result) + (panel.result.location ? "  ·  " + panel.result.location : "") : ""
                         elide: Text.ElideRight

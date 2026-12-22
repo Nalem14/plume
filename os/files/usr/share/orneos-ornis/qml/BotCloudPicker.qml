@@ -30,6 +30,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.bots_cloud_sub
         wrapMode: Text.Wrap
@@ -51,22 +52,24 @@ ODialog {
                 spacing: 10
                 Icon { Layout.leftMargin: 8; name: "cloud"; size: 16; color: theme.c.muted }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: row.modelData.name
                     elide: Text.ElideMiddle
                     font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: theme.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.rightMargin: 8
                     text: picker.fetching === row.modelData.path ? "…"
-                        : row.modelData.size >= 1048576 ? Math.round(row.modelData.size / 1048576) + " Mo"
-                        : Math.max(1, Math.round(row.modelData.size / 1024)) + " ko"
+                        : app.sizeText(row.modelData.size)
                     font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted
                 }
             }
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: !picker.loading && picker.rows.length === 0
         Layout.fillWidth: true
         Layout.topMargin: 8; Layout.bottomMargin: 8

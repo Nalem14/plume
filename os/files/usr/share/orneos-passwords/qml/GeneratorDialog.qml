@@ -23,6 +23,7 @@ ODialog {
         border.width: 1; border.color: theme.c.line
         Text {
             id: shown
+            textFormat: Text.PlainText
             anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
             anchors.margins: 16
             text: dialog.value
@@ -32,7 +33,7 @@ ODialog {
             color: theme.c.text
         }
     }
-    StrengthMeter { Layout.alignment: Qt.AlignHCenter; score: vault.strength(dialog.value, "", "") }
+    StrengthMeter { Layout.alignment: Qt.AlignHCenter; score: vault.strength(dialog.value, "", "", "") }
 
     OComboBox {
         Layout.fillWidth: true
@@ -44,14 +45,14 @@ ODialog {
     RowLayout {
         visible: dialog.style === "random"
         spacing: 12
-        Text { text: app.t.length; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: theme.c.muted }
+        Text { textFormat: Text.PlainText; text: app.t.length; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: theme.c.muted }
         Slider {
             id: length
             Layout.fillWidth: true
             from: 12; to: 64; stepSize: 1; value: 24
             onMoved: dialog.make()
         }
-        Text { text: length.value; font.family: "JetBrains Mono"; font.pixelSize: 14; color: theme.c.text }
+        Text { textFormat: Text.PlainText; text: length.value; font.family: "JetBrains Mono"; font.pixelSize: 14; color: theme.c.text }
     }
     OSwitch {
         id: symbols
@@ -63,16 +64,17 @@ ODialog {
     RowLayout {
         visible: dialog.style === "words"
         spacing: 12
-        Text { text: app.t.words; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: theme.c.muted }
+        Text { textFormat: Text.PlainText; text: app.t.words; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: theme.c.muted }
         Slider {
             id: words
             Layout.fillWidth: true
             from: 4; to: 8; stepSize: 1; value: 5
             onMoved: dialog.make()
         }
-        Text { text: words.value; font.family: "JetBrains Mono"; font.pixelSize: 14; color: theme.c.text }
+        Text { textFormat: Text.PlainText; text: words.value; font.family: "JetBrains Mono"; font.pixelSize: 14; color: theme.c.text }
     }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t["style_" + dialog.style + "_hint"]
         wrapMode: Text.WordWrap

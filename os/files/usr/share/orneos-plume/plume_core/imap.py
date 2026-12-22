@@ -12,6 +12,7 @@ import re
 import socket
 import ssl
 import sys
+import time
 from email import policy
 from email.utils import getaddresses, parsedate_to_datetime
 
@@ -381,7 +382,7 @@ class Connection:
         if not uids:
             return []
         preview = "PREVIEW" in self.caps
-        items = f"(UID FLAGS RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS ({HEADERS})]{' PREVIEW' if preview else ''})"
+        items = f"(UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS ({HEADERS})]{' PREVIEW' if preview else ''})"
         out = []
         for chunk in range(0, len(uids), 200):
             ids = ",".join(str(u) for u in uids[chunk:chunk + 200])
@@ -395,8 +396,8 @@ class Connection:
                 flags = [f.lower() for f in (rec.get("FLAGS") or []) if isinstance(f, str)]
                 try:
                     stamp = int(parsedate_to_datetime(str(msg.get("Date", ""))).timestamp())
-                except (TypeError, ValueError, IndexError):
-                    stamp = 0
+                except (TypeError, ValueError, IndexError, OverflowError):
+                    stamp = arrived(rec.get("INTERNALDATE"))    # no Date (or an unreadable one): when it came
                 sender = addresses(str(msg.get("From", "")))
                 item = {
                     "uid": int(rec.get("UID") or 0),
@@ -551,23 +552,29 @@ class Connection:
 
     def search_criteria(self, criteria):
         """UIDs of the selected folder matching every criterion: [("TEXT", "devis"), ("FROM", "iris"),
-        ("UNSEEN", None), ("SINCE", "01-Nov-2026")…]. Text in ASCII is quoted; the first one that is not goes as
-        the one literal imaplib can send (more would need several, which it cannot: they are left out)."""
-        args, literal, literal_key = [], None, ""
+        ("UNSEEN", None), ("SINCE", "01-Nov-2026")…]. Text in ASCII is quoted; the one that is not goes as a
+        literal, and imaplib sends one per command: one search for each, what they all found is kept."""
+        args, literals = [], []
         for key, value in criteria:
             if value is None:
                 args.append(key)
             elif all(32 <= ord(ch) < 127 for ch in value):
                 args += [key, quote(value)]
-            elif literal is None:
-                literal, literal_key = value.encode("utf-8"), key
-        if literal is not None:
+            else:
+                literals.append((key, value.encode("utf-8")))
+        found = None
+        for key, value in literals:
             # imaplib sends its literal after the last argument: its criterion comes last
-            self.imap.literal = literal
-            data = self._ok(self.imap.uid("SEARCH", "CHARSET", "UTF-8", *args, literal_key), "SEARCH")
-        else:
+            self.imap.literal = value
+            data = self._ok(self.imap.uid("SEARCH", "CHARSET", "UTF-8", *args, key), "SEARCH")
+            uids = {int(x) for x in (data[0] or b"").split()}
+            found = sorted(uids if found is None else uids & set(found))
+            if not found:
+                return []
+        if found is None:
             data = self._ok(self.imap.uid("SEARCH", *(args or ["ALL"])), "SEARCH")
-        return [int(x) for x in (data[0] or b"").split()]
+            found = [int(x) for x in (data[0] or b"").split()]
+        return found
 
     def idle(self, seconds=600):
         """Wait for the server to report a change in the selected folder (True), or the timeout (False)."""
@@ -579,6 +586,13 @@ class Connection:
         except (imaplib.IMAP4.error, OSError) as error:
             raise MailError("offline", type(error).__name__) from error
         return False
+
+
+def arrived(value):
+    """INTERNALDATE ("17-Jul-1996 02:44:25 -0700") as a timestamp, 0 when it is missing."""
+    text = value.decode("ascii", "replace") if isinstance(value, bytes) else str(value or "")
+    found = imaplib.Internaldate2tuple(b'INTERNALDATE "' + text.strip().rjust(26).encode() + b'"')
+    return int(time.mktime(found)) if found else 0
 
 
 def quote(path):

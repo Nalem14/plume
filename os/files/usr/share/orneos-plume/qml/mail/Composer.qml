@@ -20,12 +20,18 @@ Window {
     property bool done: false
     property string error
     property string heavy                 // a big file waiting for the "send a link" answer
+    property bool heavyAnswered           // the answer was « no »: not asked again before another file comes
+    property string linking               // the file whose link is being made
+    // « Envoyer plus tard » picked before, the message taken from the outbox: closed, it goes back there
+    readonly property real planned: base.scheduled && base.scheduled * 1000 > Date.now() + 30000 ? base.scheduled : 0
     property string signature             // HTML, from the cloud's Mail app; follows the sender
     property bool signatureOff
     property string quoteText
     property string quoteHtml
     property bool quoteOpen
     property bool loading
+    // what it opened with (a reply not started, a draft only read): closed the same, nothing is kept
+    property string opened
     // « De » chosen from my habits with these recipients (habits.py) until I pick one myself
     property bool fromTouched
     property var autoFrom: ({})           // {email, who, reason, previous}: the line that says so, with « Revenir »
@@ -67,18 +73,29 @@ Window {
     }
     // « Proposer des créneaux »: free moments of the agenda, put in at the cursor as links that answer
     function proposeSlots() { slotsDialog.ask(sender.currentValue || "", subject.text) }
+    // what I can change in it, as text
+    function state() {
+        const written = editor.exported()
+        return JSON.stringify([to.addresses.concat(to.pending()), cc.addresses.concat(cc.pending()), bcc.addresses.concat(bcc.pending()),
+                               subject.text, written.html, attachments.map(a => a.path), signatureOff, quoteText, quoteHtml,
+                               fromTouched ? sender.currentValue : "", base.followUp || 0])
+    }
+    function untouched() { return opened !== "" && opened === state() }
     function hasContent() {
         return to.addresses.length + cc.addresses.length + bcc.addresses.length + attachments.length > 0
             || subject.text.trim() !== "" || !editor.isEmpty()
     }
     function openWith(f) {
-        if (visible && !done && !loading && hasContent())
+        if (visible && !done && !loading && hasContent() && !untouched())
             mail.saveDraft(fields())
         keeper.last = ""
-        base = f || {}
+        const fresh = !!(f && f.fresh)
+        base = Object.assign({}, f)
+        delete base.fresh
         done = false
         error = ""
-        heavy = ""
+        heavyAnswered = false
+        linking = ""
         writer.close()
         loading = true
         sender.select(f.from || "")
@@ -100,7 +117,15 @@ Window {
         showBcc = bcc.addresses.length > 0
         subject.text = f.subject || ""
         editor.load(f.html || (f.body ? htmlOf(f.body) : ""))
-        attachments = (f.attachments || []).map(p => ({ path: p, name: String(p).split("/").pop(), size: mail.attachmentSize(p) }))
+        attachments = (f.attachments || []).map(p => mail.fileInfo(String(p)))
+        weigh()
+        opened = fresh ? state() : ""
+        // the size it was last given, where it fits
+        const size = Array.from(plume.prefs.composer_size || [])
+        if (!visible && size.length === 2) {
+            width = Math.max(minimumWidth, Math.min(size[0], Screen.desktopAvailableWidth))
+            height = Math.max(minimumHeight, Math.min(size[1], Screen.desktopAvailableHeight))
+        }
         show()
         raise()
         requestActivate()
@@ -135,6 +160,26 @@ Window {
         composer.base = Object.assign({}, composer.base, { sendAt: at })
         send()
     }
+    // « Envoyer » and its keys: now, even after a time was picked and the message kept open
+    function sendNow() {
+        composer.base = Object.assign({}, composer.base, { sendAt: 0 })
+        send()
+    }
+    // the bin: gone at once, back with « Annuler » in the main window (the draft too)
+    function discard() {
+        const written = hasContent() && !untouched()
+        const f = written || base.draftId ? fields() : null
+        done = true
+        if (f)
+            mail.discardDraft(f)
+        close()
+    }
+    function openCopy(which) {
+        const box = which === "bcc" ? bcc : cc
+        if (which === "bcc") showBcc = true
+        else showCc = true
+        box.takeFocus()
+    }
     // the recipients changed: the address I usually write to them from, and what to say under them
     function recipientsChanged() {
         if (loading)
@@ -162,16 +207,26 @@ Window {
         recipientsChanged()
     }
 
-    // force: true once every question is answered, "from" once the address is (the attachment may still ask)
+    // force: true once every question is answered, "from" once the address is, "subject" once the subject is too
+    // (the ones after may still ask)
     function send(force) {
         const f = fields()
+        // a name half typed is not a recipient: said, rather than sent without them
+        for (const box of [to, cc, bcc]) {
+            const typed = box.pending()
+            if (typed.length) {
+                error = plume.t.bad_address.replace("%1", typed[0])
+                box.takeFocus()
+                return
+            }
+        }
         if (f.to.length + f.cc.length + f.bcc.length === 0) {
             error = plume.t.no_recipient
-            to.forceActiveFocus()
+            to.takeFocus()
             return
         }
         // never from the wrong address: several messages say these people get mine from another one
-        if (force !== true && force !== "from" && plume.prefs.mail_smart_from !== false) {
+        if (force !== true && force !== "from" && force !== "subject" && plume.prefs.mail_smart_from !== false) {
             const usual = mail.senderFor(f.to.concat(f.cc))
             if (usual.email && usual.strong && usual.email.toLowerCase() !== String(f.from).toLowerCase()) {
                 const who = usual.reason === "domain" ? usual.who : (usual.who || f.to[0])
@@ -191,37 +246,88 @@ Window {
                 return
             }
         }
+        if (force !== true && force !== "subject" && !subject.text.trim()) {
+            ask.ask(plume.t.no_subject_title, plume.t.no_subject_text,
+                    [{ id: "add", text: plume.t.no_subject_add }, { id: "send", text: plume.t.send_anyway, kind: "primary" }],
+                    choice => { if (choice === "send") composer.send("subject"); else subject.forceActiveFocus() })
+            return
+        }
         if (force !== true && forgotAttachment(f)) {
             ask.ask(plume.t.attach_forgot_title, plume.t.attach_forgot_text,
                     [{ id: "attach", text: plume.t.attach }, { id: "send", text: plume.t.send_anyway, kind: "primary" }],
                     choice => { if (choice === "send") composer.send(true); else picker.open() })
             return
         }
+        // a file moved or deleted since: never a message without it, sent as if nothing happened
+        const lost = Array.from(mail.missingFiles(f.attachments))
+        if (lost.length) {
+            error = plume.t.attach_missing.replace("%1", lost.join(", "))
+            return
+        }
+        if (mail.send(f) === false) {
+            error = plume.t.send_not_taken
+            return
+        }
         done = true
-        mail.send(f)
         close()
     }
+    // closed without a word: back in the outbox, for the same time (with what was changed)
+    function planAgain() {
+        const f = fields()
+        if (!planned || to.pending().length + cc.pending().length + bcc.pending().length > 0 || f.to.length + f.cc.length + f.bcc.length === 0)
+            return false
+        return mail.send(Object.assign(f, { sendAt: planned })) !== false
+    }
 
+    function sizeOf(bytes) {
+        return bytes >= 1048576 ? (bytes / 1048576).toLocaleString(Qt.locale(plume.locale), "f", 1) + " " + plume.t.unit_mb
+                                : Math.max(1, Math.round(bytes / 1024)) + " " + plume.t.unit_kb
+    }
     function attach(urls) {
         let list = attachments.slice()
+        const refused = []
         for (const u of urls) {
             const path = String(u)
-            if (path.indexOf("file:") !== 0 && path.indexOf("/") !== 0)
+            if (/^[a-z][a-z0-9+.-]+:/i.test(path) && !/^file:/i.test(path))
                 continue                  // a picture dragged from a web page: not a file of this computer
-            const size = mail.attachmentSize(path)
-            list.push({ path: path, name: path.split("/").pop(), size: size })
-            if (size > heavyBytes)
-                heavy = path
+            const file = mail.fileInfo(path)
+            if (!file.ok)
+                refused.push(file.name)   // a folder, a file that cannot be read
+            else if (!list.some(a => a.path === file.path))
+                list.push(file)
         }
+        if (list.length > attachments.length)
+            heavyAnswered = false
         attachments = list
+        weigh()
+        error = refused.length ? plume.t.attach_refused.replace("%1", refused.join(", ")) : ""
+    }
+    // too much for many mailboxes, one file or all of them together: the biggest one can go as a link
+    function weigh() {
+        const total = attachments.reduce((n, a) => n + a.size, 0)
+        const biggest = attachments.reduce((most, a) => !most || a.size > most.size ? a : most, null)
+        heavy = !heavyAnswered && biggest && total > heavyBytes ? biggest.path : ""
+    }
+    function detach(index) {
+        const l = attachments.slice()
+        l.splice(index, 1)
+        attachments = l
+        error = ""
+        weigh()
     }
 
     onClosing: {
         keeper.stop()
-        if (!done)
-            mail.saveDraft(fields())
-        else
+        if (visibility === Window.Windowed && (width !== plume.prefs.composer_size[0] || height !== plume.prefs.composer_size[1]))
+            plume.setPref("composer_size", [width, height])
+        if (done)
             mail.clearComposing()
+        else if (planAgain())
+            done = true
+        else if (untouched())
+            mail.clearComposing()
+        else
+            mail.saveDraft(fields())
     }
 
     // what is written is kept on this computer every few seconds (Plume stopping, a power cut: it comes back)
@@ -231,7 +337,7 @@ Window {
         interval: 4000; repeat: true
         running: composer.visible && !composer.done
         onTriggered: {
-            if (!composer.hasContent())
+            if (!composer.hasContent() || composer.untouched())
                 return
             const written = editor.exported()
             const f = Object.assign({}, composer.base, {
@@ -252,18 +358,30 @@ Window {
         target: mail
         // (a message cancelled or refused comes back in a composer: MailView picks which)
         function onShareLinkReady(path, url) {
-            if (!url || !composer.attachments.some(a => a.path === path))
+            if (composer.linking !== path)
+                return                      // another composer's
+            composer.linking = ""
+            const file = composer.attachments.find(a => a.path === path)
+            if (!file)
                 return
+            if (!url) {
+                composer.error = plume.t.link_failed.replace("%1", file.name)
+                return
+            }
             composer.attachments = composer.attachments.filter(a => a.path !== path)
-            editor.area.insert(editor.area.cursorPosition, '<br><a href="' + url + '">' + url + "</a><br>")
-            composer.heavy = ""
+            composer.weigh()
+            editor.area.insert(editor.area.cursorPosition, '<br><a href="' + url + '">' + composer.htmlOf(file.name) + "</a> ("
+                               + composer.sizeOf(file.size) + ")<br>")
         }
     }
 
-    Shortcut { sequences: ["Ctrl+Return", "Ctrl+Enter"]; onActivated: composer.send() }
+    Shortcut { sequences: ["Ctrl+Return", "Ctrl+Enter"]; onActivated: composer.sendNow() }
+    Shortcut { sequence: "Ctrl+Shift+C"; onActivated: composer.openCopy("cc") }
+    Shortcut { sequence: "Ctrl+Shift+B"; onActivated: composer.openCopy("bcc") }
     Shortcut { sequence: "Escape"; onActivated: composer.close() }
 
     component Label_: Text {
+        textFormat: Text.PlainText
         Layout.preferredWidth: 56
         font.family: "Schibsted Grotesk"; font.pixelSize: 14
         color: composer.c.muted
@@ -284,18 +402,22 @@ Window {
         Icon { name: hint.icon; size: 15; color: hint.tone === "warning" ? composer.c.saffronInk : composer.c.muted }
         Text {
             id: hintText
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             font.family: "Schibsted Grotesk"; font.pixelSize: 13
             color: hint.tone === "warning" ? composer.c.saffronInk : composer.c.muted
         }
         OButton { visible: hint.action !== ""; kind: "quiet"; height_: 26; text: hint.action; onClicked: hint.act() }
-        OButton { kind: "quiet"; height_: 26; implicitWidth: 26; iconName: "close"; iconSize: 11; Accessible.name: plume.t.close; onClicked: hint.closed() }
+        OButton { kind: "quiet"; height_: 26; implicitWidth: 26; iconName: "close"; iconSize: 11; tip: plume.t.close; onClicked: hint.closed() }
     }
     Timer { id: hintTimer; interval: 250; onTriggered: composer.recipientsChanged() }
 
     DropArea {
+        id: drops
+        property bool link: false            // something of Plume, put in as a link
         anchors.fill: parent
+        onEntered: drag => link = drag.formats.indexOf("application/x-orneos-link") >= 0
         keys: ["application/x-orneos-link", "text/uri-list"]
         onDropped: drop => {
             if (drop.formats.indexOf("application/x-orneos-link") >= 0) {
@@ -338,6 +460,7 @@ Window {
                     Layout.fillWidth: true
                     model: (mail.account.identities || []).map(i => ({ text: (i.name ? i.name + "  <" + i.email + ">" : i.email), value: i.email }))
                     background: Item {}
+                    leftPadding: -10                 // its text in line with the addresses and the subject
                     onCurrentValueChanged: if (!composer.loading) composer.signature = composer.identity(currentValue).signature || ""
                     onActivated: { composer.fromTouched = true; composer.autoFrom = ({}); composer.recipientsChanged() }
                 }
@@ -348,11 +471,47 @@ Window {
                 Layout.minimumHeight: 46
                 spacing: 12
                 Label_ { text: plume.t.to_label }
-                RecipientField { id: to; Layout.fillWidth: true; placeholder: plume.t.guests_ph; onAddressesChanged: hintTimer.restart() }
-                OButton { visible: !composer.showCc; kind: "quiet"; height_: 28; text: plume.t.cc_label; onClicked: { composer.showCc = true; cc.forceActiveFocus() } }
-                OButton { visible: !composer.showBcc; kind: "quiet"; height_: 28; text: plume.t.bcc_label; onClicked: { composer.showBcc = true; bcc.forceActiveFocus() } }
+                RecipientField { id: to; Layout.fillWidth: true; label: plume.t.to_label; placeholder: plume.t.guests_ph; onTypedChanged: composer.error = ""; onAddressesChanged: { composer.error = ""; hintTimer.restart() } }
+                OButton { visible: !composer.showCc; kind: "quiet"; height_: 28; focusPolicy: Qt.NoFocus; text: plume.t.cc_label; ToolTip.text: plume.k("Ctrl+Maj+C"); onClicked: composer.openCopy("cc") }
+                OButton { visible: !composer.showBcc; kind: "quiet"; height_: 28; focusPolicy: Qt.NoFocus; text: plume.t.bcc_label; ToolTip.text: plume.k("Ctrl+Maj+B"); onClicked: composer.openCopy("bcc") }
             }
             Line_ {}
+            // why it was not sent, right under the field to correct
+            RowLayout {
+                visible: composer.error !== ""
+                Layout.fillWidth: true
+                Layout.topMargin: 6; Layout.bottomMargin: 6
+                spacing: 8
+                Icon { name: "warning"; size: 15; color: composer.c.danger }
+                Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: composer.error
+                    wrapMode: Text.Wrap
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
+                    color: composer.c.danger
+                    Accessible.role: Accessible.AlertMessage
+                    Accessible.name: text
+                }
+            }
+            // taken from the outbox: when it will leave, and how to keep it so
+            RowLayout {
+                objectName: "plannedLine"
+                visible: composer.planned > 0
+                Layout.fillWidth: true
+                Layout.topMargin: 6; Layout.bottomMargin: 6
+                spacing: 8
+                Icon { name: "clock"; size: 15; color: composer.c.accent }
+                Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: composer.planned > 0 ? plume.t.planned_line.replace("%1", mail.whenLabel(composer.planned)) : ""
+                    wrapMode: Text.Wrap
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 13
+                    color: composer.c.muted
+                }
+                OButton { kind: "quiet"; height_: 26; text: plume.t.planned_keep; onClicked: composer.sendAt(composer.planned) }
+            }
             // a no-reply address: the answer will not be read (as Orneos Mail in the browser: inbox-compose.js)
             RowLayout {
                 visible: to.addresses.some(a => /no-?reply|ne-?pas-?repondre|do-?not-?reply/i.test(String(a)))
@@ -361,6 +520,7 @@ Window {
                 spacing: 8
                 Icon { name: "warning"; size: 15; color: composer.c.saffronInk }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: plume.t.noreply_warning
                     wrapMode: Text.Wrap
@@ -374,7 +534,7 @@ Window {
                 Layout.minimumHeight: 46
                 spacing: 12
                 Label_ { text: plume.t.cc_label }
-                RecipientField { id: cc; Layout.fillWidth: true; onAddressesChanged: hintTimer.restart() }
+                RecipientField { id: cc; Layout.fillWidth: true; label: plume.t.cc_label; onTypedChanged: composer.error = ""; onAddressesChanged: { composer.error = ""; hintTimer.restart() } }
             }
             Line_ { visible: composer.showCc }
             RowLayout {
@@ -383,7 +543,7 @@ Window {
                 Layout.minimumHeight: 46
                 spacing: 12
                 Label_ { text: plume.t.bcc_label }
-                RecipientField { id: bcc; Layout.fillWidth: true; onAddressesChanged: hintTimer.restart() }
+                RecipientField { id: bcc; Layout.fillWidth: true; label: plume.t.bcc_label; onTypedChanged: composer.error = ""; onAddressesChanged: { composer.error = ""; hintTimer.restart() } }
             }
             Line_ { visible: composer.showBcc }
             // what my habits say: the address chosen for me, a domain mistyped, someone usually in copy, a
@@ -446,6 +606,7 @@ Window {
                     Layout.fillWidth: true
                     background: null
                     leftPadding: 2
+                    Accessible.name: plume.t.subject_label
                     color: composer.c.text
                     font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.Medium
                     selectByMouse: true
@@ -537,7 +698,7 @@ Window {
                         }
                         OButton {
                             kind: "quiet"; height_: 28; implicitWidth: 28; iconName: "close"; iconSize: 13
-                            ToolTip.text: plume.t.quote_remove
+                            tip: plume.t.quote_remove
                             onClicked: { composer.quoteText = ""; composer.quoteHtml = "" }
                         }
                     }
@@ -587,14 +748,16 @@ Window {
                     spacing: 10
                     Icon { name: "cloud"; size: 18; color: composer.c.saffronInk }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
-                        text: plume.t.big_attachment
+                        text: composer.linking !== "" ? plume.t.link_making
+                              : composer.attachments.length > 1 ? plume.t.big_attachments.replace("%1", mail.fileInfo(composer.heavy).name) : plume.t.big_attachment
                         elide: Text.ElideRight
                         font.family: "Schibsted Grotesk"; font.pixelSize: 14
                         color: composer.c.saffronInk
                     }
-                    OButton { height_: 30; kind: "primary"; text: plume.t.send_link; onClicked: mail.requestShareLink(composer.heavy) }
-                    OButton { height_: 30; kind: "quiet"; iconName: "close"; implicitWidth: 30; Accessible.name: plume.t.close; onClicked: composer.heavy = "" }
+                    OButton { height_: 30; kind: "primary"; text: plume.t.send_link; visible: composer.linking === ""; onClicked: { composer.error = ""; composer.linking = composer.heavy; mail.requestShareLink(composer.heavy) } }
+                    OButton { height_: 30; kind: "quiet"; iconName: "close"; implicitWidth: 30; tip: plume.t.close; visible: composer.linking === ""; onClicked: { composer.heavyAnswered = true; composer.weigh() } }
                 }
             }
             Flow {
@@ -614,17 +777,18 @@ Window {
                             anchors.centerIn: parent
                             spacing: 8
                             Icon { anchors.verticalCenter: parent.verticalCenter; name: "clip"; size: 15; color: composer.c.muted }
-                            Text { anchors.verticalCenter: parent.verticalCenter; text: modelData.name; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: composer.c.text }
+                            Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: modelData.name; width: Math.min(implicitWidth, 300); elide: Text.ElideMiddle; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: composer.c.text }
                             Text {
+                                textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: modelData.size >= 1048576 ? (modelData.size / 1048576).toFixed(1) + " Mo" : Math.max(1, Math.round(modelData.size / 1024)) + " Ko"
-                                font.family: "JetBrains Mono"; font.pixelSize: 11; color: composer.c.muted
+                                text: composer.sizeOf(modelData.size)
+                                font.family: "JetBrains Mono"; font.pixelSize: 12; color: composer.c.muted
                             }
                             OButton {
                                 anchors.verticalCenter: parent.verticalCenter
                                 kind: "quiet"; iconName: "close"; iconSize: 11; height_: 20; implicitWidth: 20
-                                Accessible.name: plume.t.delete
-                                onClicked: { const l = composer.attachments.slice(); l.splice(index, 1); composer.attachments = l }
+                                tip: plume.t.delete
+                                onClicked: composer.detach(index)
                             }
                         }
                     }
@@ -632,12 +796,21 @@ Window {
             }
         }
 
+        Text {
+            textFormat: Text.PlainText
+            visible: composer.attachments.length > 1
+            Layout.leftMargin: 24; Layout.bottomMargin: 8
+            text: plume.t.attached_total.replace("%1", composer.attachments.length)
+                  .replace("%2", composer.sizeOf(composer.attachments.reduce((n, a) => n + a.size, 0)))
+            font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: composer.c.muted
+        }
         Line_ {}
         RowLayout {
+            id: actions
             Layout.fillWidth: true
             Layout.margins: 12; Layout.leftMargin: 24; Layout.rightMargin: 16
             spacing: 8
-            OButton { kind: "primary"; height_: 38; iconName: "send"; text: plume.t.send; onClicked: { composer.base.sendAt = 0; composer.send() } }
+            OButton { kind: "primary"; height_: 38; iconName: "send"; text: plume.t.send; onClicked: composer.sendNow() }
             // « Envoyer plus tard »: tomorrow morning, Monday, or a day and a time
             OButton {
                 id: laterButton
@@ -665,7 +838,7 @@ Window {
             OButton {
                 id: followButton
                 readonly property real days: composer.base.followUp || 0
-                height_: 38; implicitWidth: days ? implicitWidth : 38
+                height_: 38; Layout.preferredWidth: days ? -1 : 38
                 iconName: "bell"
                 kind: days ? "accent" : "secondary"
                 text: days ? plume.t.follow_short.replace("%1", days) : ""
@@ -693,7 +866,7 @@ Window {
                 }
             }
             OButton { height_: 38; implicitWidth: 38; iconName: "calendar"; tip: plume.t.slots_title; onClicked: composer.proposeSlots() }
-            OButton { height_: 38; iconName: "clip"; text: plume.t.attach; onClicked: picker.open() }
+            OButton { height_: 38; iconName: "clip"; text: composer.width < 780 ? "" : plume.t.attach; tip: plume.t.attach; Layout.preferredWidth: text ? -1 : 38; onClicked: picker.open() }
             // templates: an answer written once, put in at the cursor (its subject too, when there is none yet)
             OButton {
                 id: templateButton
@@ -720,14 +893,19 @@ Window {
                         OMenuItem {
                             required property var modelData
                             text: plume.t.template_delete.replace("%1", modelData.name); iconName: "trash"; danger: true
-                            onTriggered: mail.deleteTemplate(modelData.name)
+                            onTriggered: {
+                                const name = modelData.name
+                                ask.ask(plume.t.template_delete_title.replace("%1", name), plume.t.template_delete_text,
+                                        [{ id: "cancel", text: plume.t.cancel }, { id: "go", text: plume.t.delete, kind: "danger" }],
+                                        () => mail.deleteTemplate(name))
+                            }
                         }
                     }
                 }
             }
             OButton {
                 id: ornisButton
-                kind: "accent"; height_: 38; iconName: "ornis"; text: plume.t.ornis
+                kind: "accent"; height_: 38; iconName: "ornis"; text: composer.width < 640 ? "" : plume.t.ornis; tip: plume.t.ornis
                 onClicked: { ornis.loadQuota(); ornisMenu.open() }
                 OMenu {
                     id: ornisMenu
@@ -758,7 +936,7 @@ Window {
             OButton {
                 id: signatureButton
                 height_: 38; implicitWidth: 38; iconName: "signature"
-                ToolTip.text: plume.t.signature
+                tip: plume.t.signature
                 onClicked: signatureMenu.open()
                 OMenu {
                     id: signatureMenu
@@ -772,25 +950,30 @@ Window {
                     }
                 }
             }
-            Text {
-                visible: composer.error !== ""
-                text: composer.error
-                font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
-                color: composer.c.danger
-            }
             Item { Layout.fillWidth: true }
-            Text { text: plume.t.send_keys; font.family: "JetBrains Mono"; font.pixelSize: 12; color: composer.c.muted }
+            Text { textFormat: Text.PlainText; visible: composer.width >= (followButton.days ? 900 : 760); text: plume.k(plume.t.send_keys); font.family: "JetBrains Mono"; font.pixelSize: 12; color: composer.c.muted }
             OButton {
                 kind: "quiet"; iconName: "trash"; implicitWidth: 36
-                Accessible.name: plume.t.discard
-                onClicked: {
-                    composer.done = true
-                    if (composer.base.draftId)
-                        mail.moveTo([composer.base.draftId], "trash")
-                    mail.clearComposing()
-                    composer.close()
-                }
+                tip: plume.t.discard
+                onClicked: composer.discard()
             }
+        }
+    }
+
+    // files held over the window: where they go
+    Rectangle {
+        anchors.fill: parent; anchors.margins: 8
+        visible: opacity > 0
+        opacity: drops.containsDrag ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 120 } }
+        radius: 12
+        color: Qt.alpha(composer.c.tint, 0.94)
+        border.width: 2; border.color: composer.c.accent
+        Column {
+            anchors.centerIn: parent
+            spacing: 10
+            Icon { anchors.horizontalCenter: parent.horizontalCenter; name: drops.link ? "link" : "clip"; size: 28; color: composer.c.tintText }
+            Text { textFormat: Text.PlainText; text: drops.link ? plume.t.drop_link : plume.t.drop_attach; font.family: "Schibsted Grotesk"; font.pixelSize: 17; font.weight: Font.DemiBold; color: composer.c.tintText }
         }
     }
 

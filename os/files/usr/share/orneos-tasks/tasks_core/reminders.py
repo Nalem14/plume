@@ -10,6 +10,7 @@ prints the action chosen), the badge through the Unity launcher API that Plasma'
 (application://eu.orneos.tasks.desktop). In Plume (Windows, macOS), its tray shows them and a click opens
 the task; the count goes to the tray and the app's icon (badgeChanged).
 """
+import html
 import subprocess
 import threading
 import time
@@ -44,6 +45,7 @@ class Reminders(QObject):
         self._app = app
         self._library = library
         self._open_task = open_task            # callback: show a task in the window
+        self._shown = {}                       # task uid → its date when the notification came
         self._bus = QDBusConnection.sessionBus() if QDBusConnection is not None else None
         self._chosen.connect(self.onAction)
         self._timer = QTimer(self)
@@ -71,11 +73,12 @@ class Reminders(QObject):
         t = self._app.t
         when = ""
         if task.get("due_ts") and not task.get("all_day"):
-            when = t["due_at"].replace("%1", datetime.fromtimestamp(task["due_ts"]).strftime("%H:%M"))
+            when = t["due_at"].replace("%1", self._app.clock(task["due_ts"]))
         if at and now - at > 15 * 60:
             when = t["reminder_missed"].replace("%1", self._app.long(at)) + (" · " + when if when else "")
         body = "\n".join(x for x in (when, (task.get("notes") or "").split("\n")[0][:120]) if x)
         uid = task.get("uid", "")
+        self._shown[uid] = task.get("due_ts", 0)
         if not system.has_notify_send():
             system.notify(task.get("title") or t["app_name"], body, lambda: self._chosen.emit(uid, "default"))
             return
@@ -83,9 +86,9 @@ class Reminders(QObject):
                "-h", "string:desktop-entry:eu.orneos.tasks", "-h", "string:category:x-orneos.reminder",
                f"--action=default={t['open']}", f"--action=done={t['mark_done']}",
                f"--action=later={t['later_hour']}", f"--action=tomorrow={t['later_tomorrow']}",
-               task.get("title") or t["app_name"]]
+               "--", task.get("title") or t["app_name"]]
         if body:
-            cmd.append(body)
+            cmd.append(html.escape(body, quote=False))
 
         def wait():
             try:
@@ -103,7 +106,10 @@ class Reminders(QObject):
         if not key or store is None:
             return
         if action == "done":
-            self._library.toggleDone(key)
+            # the notification stays for hours: done meanwhile (or, for a repeat, gone on to its next date), nothing
+            task = self._library.tasks_now().get(key) or {}
+            if not task.get("done") and self._shown.get(uid, task.get("due_ts", 0)) == task.get("due_ts", 0):
+                self._library.toggleDone(key)
         elif action == "later":
             store.snooze(uid, time.time() + SNOOZE_HOUR)
         elif action == "tomorrow":

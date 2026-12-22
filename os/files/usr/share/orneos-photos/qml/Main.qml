@@ -5,6 +5,8 @@ import QtQuick.Window
 
 ApplicationWindow {
     id: window
+    // the tooltips are one shared text: plain, like every other (a name or a subject with HTML would load its pictures)
+    Item { Component.onCompleted: ToolTip.toolTip.contentItem.textFormat = Text.PlainText }
     width: app.windowSize.width
     height: app.windowSize.height
     minimumWidth: 800
@@ -16,6 +18,7 @@ ApplicationWindow {
     font.pixelSize: 14
 
     onClosing: {
+        view.flush()
         app.saveWindow(width, height)
         if (!photos.leave()) Qt.quit()
     }

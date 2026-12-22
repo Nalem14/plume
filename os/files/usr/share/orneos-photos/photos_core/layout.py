@@ -56,6 +56,8 @@ class Words:
     def span(self, first, last):
         """« 12–15 août 2025 », « 30 juil. – 2 août 2025 »."""
         m1, m2 = self.months[first.month - 1], self.months[last.month - 1]
+        if first.year != last.year:              # « 30 décembre 2025 – 2 janvier 2026 »
+            return f"{self.span(first, first)} – {self.span(last, last)}"
         if first == last:                        # « 12 août 2025 », « 12. August 2025 », « August 12, 2025 »
             if self.lang == "en":
                 return f"{m1} {first.day}, {first.year}"

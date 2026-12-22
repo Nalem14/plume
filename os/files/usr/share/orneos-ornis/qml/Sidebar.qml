@@ -7,6 +7,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "components"
+import "components/keys.js" as KeyNames
 
 Rectangle {
     id: side
@@ -87,16 +88,16 @@ Rectangle {
             status: j.status, unread: j.unread, section: app.t.jobs_section }))
         const scheduled = chat.scheduled.filter(t => match(t.prompt + " " + t.repeat)).map(t => Object.assign({ kind: "task", section: app.t.scheduled_section }, t))
         // Code working in a folder of this computer (its session goes on while another conversation is open)
-        const coding = code.busy && code.session && match((code.title || "") + " " + (code.folderName || ""))
-            ? [{ kind: "code", id: "code:" + code.session, session: code.session, folder: code.folder, prompt: code.title || app.t.code_new,
-                 repeat: app.t.mode_code + " · " + (code.folderName || ""), status: "running", unread: 0, section: app.t.jobs_section }] : []
+        const coding = code.working.filter(w => match(w.title + " " + w.folderName)).map(w => (
+            { kind: "code", id: "code:" + w.session, session: w.session, folder: w.folder, prompt: w.title || app.t.code_new,
+              repeat: (w.asks ? app.t.atelier_asking : app.t.mode_code) + " · " + w.folderName, status: "running", unread: 0, section: app.t.jobs_section }))
         return coding.concat(jobs).concat(scheduled)
     }
     readonly property bool chatsUnread: chat.sessions.some(s => s.unread > 0)
     // bots waiting for the person (an approval, a question), from wherever they were asked: a saffron dot on « Bots »
     readonly property int botsAsking: bots.list.filter(b => b.asking && !b.paused).length
     // what works in the background now (goals, research, Code): counted beside « Activité »
-    readonly property int running: chat.jobs.filter(j => j.status === "running").length + (code.busy ? 1 : 0)
+    readonly property int running: chat.jobs.filter(j => j.status === "running").length + Math.max(code.working.length, code.busy ? 1 : 0)
     readonly property bool tasksUnread: chat.scheduled.some(t => t.unread > 0) || chat.jobs.some(j => j.unread > 0)
     readonly property var shownList: listMode === "projects" ? projectList : list
 
@@ -113,6 +114,7 @@ Rectangle {
             spacing: 2
             Icon { Layout.leftMargin: 2; name: "ornis-mascot"; size: 24 }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 Layout.leftMargin: 6
                 text: app.t.app_name
@@ -173,6 +175,7 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 6
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 Layout.leftMargin: 4
                 text: [chat.listFilter !== "all" ? app.t["filter_" + chat.listFilter] : "",
@@ -250,6 +253,7 @@ Rectangle {
                                        color: seg.on ? side.c.famCommunicate : side.c.muted
                                        Behavior on color { ColorAnimation { duration: 160 } } }
                                 Text {
+                                    textFormat: Text.PlainText
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: seg.modelData.label
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -304,6 +308,7 @@ Rectangle {
                         Icon { anchors.centerIn: parent; name: "plus"; size: 14; color: "white" }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: newRow.label
                         elide: Text.ElideRight
@@ -311,9 +316,10 @@ Rectangle {
                         color: side.c.text
                     }
                     Text {
+                        textFormat: Text.PlainText
                         visible: newRow.hovered
                         Layout.rightMargin: 8
-                        text: "Ctrl+N"
+                        text: KeyNames.keys("Ctrl+N")
                         font.family: "JetBrains Mono"; font.pixelSize: 11
                         color: side.c.muted
                     }
@@ -328,7 +334,7 @@ Rectangle {
                 onClicked: side.modeChosen("tasks")
                 Accessible.name: app.t.mode_tasks + (side.running > 0 ? ", " + app.plural("running_count", side.running) : "")
                                  + (side.tasksUnread ? ", " + app.t.unread : "")
-                ToolTip.text: app.t.mode_tasks + "  (Ctrl+Shift+S)"; ToolTip.delay: 600; ToolTip.visible: hovered
+                ToolTip.text: KeyNames.tip(app.t.mode_tasks + "  (Ctrl+Shift+S)"); ToolTip.delay: 600; ToolTip.visible: hovered
                 background: Rectangle {
                     radius: 8
                     color: activityRow.on ? side.c.card : activityRow.hovered ? side.c.hover : "transparent"
@@ -350,6 +356,7 @@ Rectangle {
                         Icon { anchors.centerIn: parent; name: "repeat"; size: 16; color: activityRow.on ? side.c.famCommunicate : side.c.muted }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: app.t.mode_tasks
                         elide: Text.ElideRight
@@ -379,6 +386,7 @@ Rectangle {
                                 }
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: app.plural("running_count", side.running)
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -433,6 +441,7 @@ Rectangle {
                 property bool showAll: false
                 readonly property var shown: projects.items.slice(0, showAll ? 50 : 5)
                 Text {
+                    textFormat: Text.PlainText
                     topPadding: 8; bottomPadding: 4; leftPadding: 10
                     text: app.t.projects_section
                     font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -450,7 +459,7 @@ Rectangle {
                         spacing: 9
                         Item { implicitWidth: 2 }
                         Icon { name: "folderPlus"; size: 16; color: side.c.muted }
-                        Text { Layout.fillWidth: true; text: app.t.project_new; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: side.c.text }
+                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.project_new; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: side.c.text }
                     }
                 }
                 Repeater {
@@ -479,9 +488,10 @@ Rectangle {
                             Rectangle {
                                 implicitWidth: 20; implicitHeight: 20; radius: 6
                                 color: projRow.tones[projRow.modelData.tone || 0]
-                                Text { anchors.centerIn: parent; text: projRow.modelData.initial; font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.Bold; color: "white" }
+                                Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: projRow.modelData.initial; font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.Bold; color: "white" }
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: projRow.modelData.name
                                 elide: Text.ElideRight
@@ -490,6 +500,7 @@ Rectangle {
                                 color: side.c.text
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 visible: projRow.modelData.count > 0
                                 rightPadding: 8
                                 text: projRow.modelData.count
@@ -506,6 +517,7 @@ Rectangle {
                     onClicked: parent.showAll = !parent.showAll
                     background: null
                     contentItem: Text {
+                        textFormat: Text.PlainText
                         leftPadding: 39
                         text: parent.parent.showAll ? app.t.project_show_less : app.t.project_show_more.replace("%1", projects.items.length - 5)
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -520,6 +532,7 @@ Rectangle {
                     Layout.topMargin: 6
                     spacing: 4
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         topPadding: 6; bottomPadding: 4; leftPadding: 10
                         text: app.t.sections_title
@@ -577,6 +590,7 @@ Rectangle {
                                     Behavior on rotation { enabled: Qt.styleHints.reduceMotion !== true; NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: secBlock.modelData.name
                                     elide: Text.ElideRight
@@ -589,6 +603,7 @@ Rectangle {
                                     color: side.c.action
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     visible: secBlock.modelData.count > 0 && !secHead.hovered && !secMenu.opened
                                     rightPadding: 8
                                     text: secBlock.modelData.count
@@ -636,6 +651,7 @@ Rectangle {
                             onClicked: secBlock.showAll = !secBlock.showAll
                             background: null
                             contentItem: Text {
+                                textFormat: Text.PlainText
                                 leftPadding: 39
                                 text: secBlock.showAll ? app.t.project_show_less : app.t.project_show_more.replace("%1", secBlock.modelData.count - 8)
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -643,6 +659,7 @@ Rectangle {
                             }
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: !secBlock.modelData.folded && secBlock.modelData.count === 0
                             Layout.fillWidth: true
                             leftPadding: 39; rightPadding: 8; topPadding: 2; bottomPadding: 6
@@ -657,6 +674,7 @@ Rectangle {
 
             section.property: "group"
             section.delegate: Text {
+                textFormat: Text.PlainText
                 required property string section
                 width: ListView.view.width
                 topPadding: 12; bottomPadding: 6; leftPadding: 10
@@ -691,6 +709,7 @@ Rectangle {
                 spacing: 10
                 visible: list.count === 0 && chat.count > 0 && (side.query || viewButton.custom)
                 Text {
+                    textFormat: Text.PlainText
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
@@ -748,6 +767,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 2
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: app.t.atelier_title
                             elide: Text.ElideRight
@@ -756,6 +776,7 @@ Rectangle {
                             color: side.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: app.t.atelier_sub
                             elide: Text.ElideRight
@@ -780,6 +801,7 @@ Rectangle {
                 Layout.fillWidth: true
                 visible: bots.groups.length > 0 || bots.list.length + bots.hidden.length >= 2
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: app.t.groups_title
                     font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -835,6 +857,7 @@ Rectangle {
                             RowLayout {
                                 Layout.fillWidth: true
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: gRow.modelData.title
                                     elide: Text.ElideRight
@@ -842,11 +865,12 @@ Rectangle {
                                     font.weight: gRow.modelData.unread ? Font.DemiBold : Font.Medium
                                     color: side.c.text
                                 }
-                                Text { text: gRow.modelData.when; font.family: "Schibsted Grotesk"; font.pixelSize: 11; color: side.c.faint }
+                                Text { textFormat: Text.PlainText; text: gRow.modelData.when; font.family: "Schibsted Grotesk"; font.pixelSize: 11; color: side.c.faint }
                             }
                             RowLayout {
                                 Layout.fillWidth: true
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: gRow.modelData.busy ? app.t.groups_busy : (gRow.modelData.preview || gRow.modelData.description)
                                     elide: Text.ElideRight
@@ -865,6 +889,7 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: app.t.bots_tab_bots
                     font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -921,8 +946,9 @@ Rectangle {
                             RowLayout {
                                 Layout.fillWidth: true
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: !bRow.modelData.badge
-                                    Layout.maximumWidth: bRow.modelData.badge ? implicitWidth : -1
+                                    Layout.maximumWidth: bRow.modelData.badge ? Math.ceil(implicitWidth) + 1 : -1
                                     Layout.minimumWidth: 30
                                     text: bRow.modelData.title
                                     elide: Text.ElideRight
@@ -944,6 +970,7 @@ Rectangle {
                                     color: side.c.saffron
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: bRow.modelData.when
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 11
                                     color: side.c.faint
@@ -952,6 +979,7 @@ Rectangle {
                             RowLayout {
                                 Layout.fillWidth: true
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: bRow.modelData.paused ? app.t.bots_paused : bRow.asking ? app.t.atelier_asking
                                           : (bRow.modelData.preview || bRow.modelData.description)
@@ -966,6 +994,7 @@ Rectangle {
                                     implicitWidth: 18; implicitHeight: 18; radius: 9
                                     color: side.c.saffron
                                     Text {
+                                        textFormat: Text.PlainText
                                         anchors.centerIn: parent
                                         text: "!"
                                         font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Bold
@@ -991,6 +1020,7 @@ Rectangle {
                     implicitHeight: 28
                     onClicked: open = !open
                     contentItem: Text {
+                        textFormat: Text.PlainText
                         text: (hiddenToggle.open ? "▾ " : "▸ ") + app.t.bots_hidden.replace("%1", bots.hidden.length)
                         font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: side.c.faint
                         leftPadding: 8; verticalAlignment: Text.AlignVCenter
@@ -1018,6 +1048,7 @@ Rectangle {
                             Item { implicitWidth: 2 }
                             BotFace { face: hRow.modelData.face; size: 24 }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: hRow.modelData.title
                                 elide: Text.ElideRight
@@ -1030,6 +1061,7 @@ Rectangle {
             }
 
             Text {
+                textFormat: Text.PlainText
                 visible: botList.count === 0
                 Layout.fillWidth: true
                 Layout.topMargin: 24
@@ -1121,6 +1153,7 @@ Rectangle {
                             opacity: folderBlock.modelData.missing ? 0.45 : 1
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: folderBlock.modelData.name
                             elide: Text.ElideRight
@@ -1129,6 +1162,7 @@ Rectangle {
                             font.strikeout: !!folderBlock.modelData.missing
                         }
                         Text {                   // folded: how many it hides
+                            textFormat: Text.PlainText
                             visible: folderBlock.folded && folderBlock.sessions.length > 0 && !head.hovered
                             Layout.rightMargin: 8
                             text: folderBlock.sessions.length
@@ -1173,6 +1207,7 @@ Rectangle {
                         id: sRow
                         required property var modelData
                         readonly property bool current: side.view === "code" && modelData.id === code.session
+                        readonly property string doing: code.activity[modelData.id] || ""       // "busy", "asks" or nothing
                         width: folderBlock.width
                         implicitHeight: 34
                         hoverEnabled: true
@@ -1197,6 +1232,7 @@ Rectangle {
                             spacing: 7
                             Item { implicitWidth: 42 }   // under the folder's name
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: sRow.modelData.label
                                 elide: Text.ElideRight
@@ -1209,12 +1245,13 @@ Rectangle {
                                 implicitWidth: 7; implicitHeight: 7; radius: 3.5
                                 color: side.c.action
                             }
-                            Rectangle {              // Ornis works in it now: a beat instead of the time
-                                visible: code.busy && sRow.modelData.id === code.session
+                            Rectangle {              // Ornis works in it now (shown or not): a beat instead of the time,
+                                visible: sRow.doing !== ""          // still and saffron when it waits for you
                                 implicitWidth: 7; implicitHeight: 7; radius: 3.5
-                                color: side.c.famCommunicate
+                                color: sRow.doing === "asks" ? side.c.famOrganize : side.c.famCommunicate
+                                opacity: 1
                                 SequentialAnimation on opacity {
-                                    running: parent.visible && Qt.styleHints.reduceMotion !== true
+                                    running: sRow.doing === "busy" && parent.visible && Qt.styleHints.reduceMotion !== true
                                     loops: Animation.Infinite
                                     NumberAnimation { from: 1; to: 0.3; duration: 650; easing.type: Easing.InOutSine }
                                     NumberAnimation { from: 0.3; to: 1; duration: 650; easing.type: Easing.InOutSine }
@@ -1222,7 +1259,8 @@ Rectangle {
                             }
                             Icon { visible: sRow.modelData.pinned && !sRow.hovered; name: "pushpin"; size: 12; color: side.c.faint }
                             Text {                   // today its time, else its day (« 04/11 »): the title keeps the room
-                                visible: !(code.busy && sRow.modelData.id === code.session) && !sRow.hovered
+                                textFormat: Text.PlainText
+                                visible: sRow.doing === "" && !sRow.hovered
                                 text: String(sRow.modelData.when || "").split(" ")[0]
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 11
                                 font.features: { "tnum": 1 }
@@ -1250,6 +1288,7 @@ Rectangle {
                     background: Rectangle { radius: 7; color: moreSessions.hovered ? side.c.hover : "transparent" }
                     contentItem: Text {
                         id: moreLabel
+                        textFormat: Text.PlainText
                         leftPadding: 8
                         text: folderBlock.showAll ? app.t.project_show_less : app.t.project_show_more.replace("%1", folderBlock.sessions.length - 5)
                         font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Medium
@@ -1270,6 +1309,7 @@ Rectangle {
                         Item { implicitWidth: 40 }
                         Icon { name: "plus"; size: 12; color: startHere.hovered ? side.c.accent : side.c.faint }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: app.t.folder_start
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12
@@ -1296,6 +1336,7 @@ Rectangle {
                         Item { implicitWidth: 21 }
                         Icon { name: "folderPlus"; size: 15; color: openRow.hovered ? side.c.accent : side.c.muted }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: app.t.projects_add
                             font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -1318,6 +1359,7 @@ Rectangle {
                     Icon { anchors.centerIn: parent; name: "code"; size: 22; color: side.c.tintText }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
@@ -1354,6 +1396,7 @@ Rectangle {
                     Item { implicitWidth: 4 }
                     Icon { name: "clock"; size: 13; color: side.c.faint }
                     Text {
+                        textFormat: Text.PlainText
                         text: app.t.cron_section
                         font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
                         font.capitalization: Font.AllUppercase
@@ -1403,6 +1446,7 @@ Rectangle {
                                     Behavior on rotation { enabled: Qt.styleHints.reduceMotion !== true; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: modelData.title
                                     elide: Text.ElideRight
@@ -1411,6 +1455,7 @@ Rectangle {
                                     color: side.c.text
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     visible: !!modelData.pending && !modelData.running
                                     text: app.t.cron_pending
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 10
@@ -1461,6 +1506,7 @@ Rectangle {
                                     spacing: 6
                                     Item { implicitWidth: 42 }
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         text: modelData.status === "running" && modelData.summary
                                               ? modelData.summary
@@ -1470,8 +1516,9 @@ Rectangle {
                                         color: side.c.text
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         visible: modelData.status && modelData.status !== "ok"
-                                        text: modelData.status
+                                        text: app.t["cron_status_" + modelData.status] || ""
                                         font.family: "Schibsted Grotesk"; font.pixelSize: 10
                                         color: side.c.faint
                                     }
@@ -1487,6 +1534,7 @@ Rectangle {
                             onClicked: cronBlock.showAll = !cronBlock.showAll
                             contentItem: Text {
                                 id: cronMoreLabel
+                                textFormat: Text.PlainText
                                 leftPadding: 8
                                 text: cronBlock.showAll ? app.t.project_show_less
                                       : app.t.project_show_more.replace("%1", modelData.moreSessions)
@@ -1501,6 +1549,7 @@ Rectangle {
                         width: parent.width - 16
                         visible: cronList.count === 0
                         Text {
+                            textFormat: Text.PlainText
                             width: parent.width
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.Wrap
@@ -1535,6 +1584,7 @@ Rectangle {
             Rectangle { width: parent ? parent.width : 0; height: 9; color: "transparent"
                 Rectangle { anchors.centerIn: parent; width: parent.width - 12; height: 1; color: side.c.line } }
             Text {
+                textFormat: Text.PlainText
                 leftPadding: 10; topPadding: 2; bottomPadding: 4
                 text: app.t.list_group_by
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -1583,6 +1633,7 @@ Rectangle {
             color: Qt.alpha(side.c.accent, 0.08)
             border.width: 2; border.color: side.c.accent
             Text {
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 width: parent.width - 24
                 horizontalAlignment: Text.AlignHCenter
@@ -1603,6 +1654,7 @@ Rectangle {
         color: side.c.famCommunicate
         Text {
             id: badgeText
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             text: parent.count > 9 ? "9+" : parent.count
             font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -1627,6 +1679,7 @@ Rectangle {
             Icon { anchors.verticalCenter: parent.verticalCenter; name: "chat"; size: 14; color: side.c.famCommunicate }
             Text {
                 id: ghostText
+                textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, side.width - 70)
                 elide: Text.ElideRight

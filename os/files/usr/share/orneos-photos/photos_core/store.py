@@ -8,6 +8,7 @@ cloud, the operations still waiting are applied again, so what was done offline 
 Plain Python (no Qt): the sync thread and the window both use it, under one lock.
 """
 import json
+import os
 import shutil
 import sqlite3
 import threading
@@ -26,6 +27,9 @@ RECHECK = 60          # days read again at each pull, in turn
 BACKENDS = ("albums", "recognize", "places", "tags")
 PARALLEL = 4          # requests at once for a run of the same change (175 photos into an album: seconds, not minutes)
 PARALLEL_KINDS = ("fav", "album_add", "album_remove")
+WAITS = (408, 423, 429, 500, 502, 504, 507)      # in trouble, not refused: the change waits
+TRIES = 6             # syncs that went well without it before a change in trouble is given up
+SAME_DAY = ("rotate", "date", "description", "archive")      # the day keeps its count: it is read again
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -39,6 +43,7 @@ CREATE TABLE IF NOT EXISTS clusters (backend TEXT, id TEXT, name TEXT, count INT
     cover_etag TEXT, data TEXT, PRIMARY KEY (backend, id));
 CREATE TABLE IF NOT EXISTS members (backend TEXT, id TEXT, fileid INTEGER, PRIMARY KEY (backend, id, fileid));
 CREATE TABLE IF NOT EXISTS paths (fileid INTEGER PRIMARY KEY, path TEXT);
+CREATE TABLE IF NOT EXISTS infos (fileid INTEGER PRIMARY KEY, data TEXT);
 CREATE TABLE IF NOT EXISTS ops (n INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, data TEXT, tries INTEGER DEFAULT 0);
 """
 
@@ -63,6 +68,17 @@ def turned(orientation, turn):
     return ring[(at + int(turn) // 90) % 4]
 
 
+def _keys(kind, d):
+    """What a change is about: one that waits makes those after it about the same thing wait too."""
+    if kind.startswith("album_"):
+        return {"album:" + str(d[k]) for k in ("album", "new_id") if d.get(k)}
+    if kind.startswith("face_"):
+        return {"face:" + str(d[k]) for k in ("id", "into") if d.get(k)}
+    if kind == "cover":
+        return {("album:" if d["backend"] == "albums" else "face:") + str(d["id"])}
+    return {f"file:{d['fileid']}"} if "fileid" in d else set()
+
+
 def cluster_filter(backend, cid, user):
     """The parameter that narrows Memories' days to one album (« owner/name »), person (« user/id »), place
     (its OpenStreetMap id), tag (its name) or a square of the map (« minLat,maxLat,minLon,maxLon »)."""
@@ -74,10 +90,13 @@ def cluster_filter(backend, cid, user):
 
 
 class Store:
+    _replaying = False
     def __init__(self, user):
         self.user = user
         self.lock = threading.RLock()
         self.hold = ()                       # deletions that can still be undone: not sent yet
+        self._touched = set()                # days a change sent has altered: read again by the next pull
+        self._waited = set()                 # changes in trouble since the last pull
         DB.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(DB), check_same_thread=False, timeout=10)
         self.db.row_factory = sqlite3.Row
@@ -87,6 +106,14 @@ class Store:
             self._wipe()
         self.set_meta("user", user)
         self.db.commit()
+        self._tidy_staging()
+
+    def _tidy_staging(self):
+        """Copies left by an import cut short (no operation sends them)."""
+        kept = {op["data"].get("staged") for op in self.ops() if op["kind"] == "upload"}
+        for path in STAGING.glob("*") if STAGING.exists() else []:
+            if path.name not in kept:
+                path.unlink(missing_ok=True)
 
     # ---- meta --------------------------------------------------------------------------------------------
     def meta(self, key, default=None):
@@ -113,15 +140,16 @@ class Store:
 
     def _wipe(self):
         with self.lock:
-            for table in ("meta", "days", "photos", "clusters", "members", "paths", "ops"):
+            for table in ("meta", "days", "photos", "clusters", "members", "paths", "infos", "ops"):
                 self.db.execute(f"DELETE FROM {table}")
             self.db.commit()
         shutil.rmtree(STAGING, ignore_errors=True)
 
     def forget(self):
         """Signed out or another account: nothing of this one stays."""
-        self._wipe()
-        self.db.close()
+        with self.lock:                      # between two steps of a sync, never inside one
+            self._wipe()
+            self.db.close()
 
     # ---- reading -----------------------------------------------------------------------------------------
     def photos(self):
@@ -157,7 +185,7 @@ class Store:
 
     def photo(self, fileid):
         with self.lock:
-            row = self.db.execute("SELECT * FROM photos WHERE fileid = ?", (int(fileid),)).fetchone()
+            row = self.db.execute("SELECT * FROM photos WHERE fileid = ? AND deleted = 0", (int(fileid),)).fetchone()
         if not row:
             return None
         p = dict(row)
@@ -203,9 +231,21 @@ class Store:
             self.db.execute("INSERT OR REPLACE INTO paths (fileid, path) VALUES (?, ?)", (int(fileid), path))
             self.db.commit()
 
+    def info(self, fileid):
+        """The details last seen of a photo (shown at once, and offline), {} when never."""
+        with self.lock:
+            row = self.db.execute("SELECT data FROM infos WHERE fileid = ?", (int(fileid),)).fetchone()
+        return json.loads(row["data"]) if row else {}
+
+    def set_info(self, fileid, info):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO infos (fileid, data) VALUES (?, ?)", (int(fileid), json.dumps(info)))
+            self.db.commit()
+
     def pending(self):
-        """The photos and albums with a change still on its way: {"photos": {fileid}, "albums": {id}, "uploads": n}."""
-        photos, albums, uploads, turns = set(), set(), 0, {}
+        """The photos and albums with a change still on its way: {"photos": {fileid}, "albums": {id}, "uploads": n,
+        "turns": {fileid: degrees}, "texts": {fileid: description}, "dates": {fileid: (day, time)}}."""
+        photos, albums, uploads, turns, texts, dates = set(), set(), 0, {}, {}, {}
         for op in self.ops():
             d = op["data"]
             if "fileid" in d:
@@ -216,15 +256,19 @@ class Store:
                 uploads += 1
             if op["kind"] == "rotate":
                 turns[int(d["fileid"])] = (turns.get(int(d["fileid"]), 0) + int(d["turn"])) % 360
-        return {"photos": photos, "albums": albums, "uploads": uploads, "turns": turns}
+            if op["kind"] == "description":
+                texts[int(d["fileid"])] = d["text"]
+            if op["kind"] == "date":
+                dates[int(d["fileid"])] = (d["day"], d.get("time") or "")
+        return {"photos": photos, "albums": albums, "uploads": uploads, "turns": turns, "texts": texts, "dates": dates}
 
     def pending_count(self):
         with self.lock:
             return self.db.execute("SELECT COUNT(*) FROM ops").fetchone()[0]
 
-    def ops(self):
+    def ops(self, after=0):
         with self.lock:
-            rows = self.db.execute("SELECT n, kind, data, tries FROM ops ORDER BY n").fetchall()
+            rows = self.db.execute("SELECT n, kind, data, tries FROM ops WHERE n > ? ORDER BY n", (after,)).fetchall()
         return [{"n": r["n"], "kind": r["kind"], "data": json.loads(r["data"]), "tries": r["tries"]} for r in rows]
 
     # ---- changes made here -------------------------------------------------------------------------------
@@ -258,6 +302,8 @@ class Store:
             self.db.commit()
 
     def _count(self, backend, cid, delta):
+        if self._replaying:                  # the counts just read already have the waiting changes (_load_clusters)
+            return
         self.db.execute("UPDATE clusters SET count = MAX(0, count + ?) WHERE backend = ? AND id = ?",
                         (delta, backend, cid))
 
@@ -367,8 +413,11 @@ class Store:
     def stage(self, source):
         """A copy of a file to upload, so it goes up even if the original moves meanwhile."""
         STAGING.mkdir(parents=True, exist_ok=True)
-        dest = STAGING / f"{time.time_ns()}-{source.name}"
-        shutil.copy2(source, dest)
+        dest = STAGING / f"{time.time_ns()}-{source.name[-120:]}"
+        try:
+            os.link(source.resolve(), dest)            # the same disk: at once, and no room taken
+        except OSError:
+            shutil.copy2(source, dest)
         return dest
 
     # ---- sync --------------------------------------------------------------------------------------------
@@ -377,22 +426,60 @@ class Store:
         are on screen ([(backend, id)]), read again too."""
         self.push(api, report, progress)
         self.pull(api, members)
+        with self.lock:                      # all went well but these: one more try behind them
+            for n in self._waited:
+                self.db.execute("UPDATE ops SET tries = tries + 1 WHERE n = ?", (n,))
+            self.db.commit()
 
     def push(self, api, report=None, progress=None):
-        """progress(kind, data): an operation is done with (sent, or refused and undone)."""
-        ops = [op for op in self.ops()
-               if not (op["kind"] == "delete" and int(op["data"]["fileid"]) in self.hold)]
-        i = 0
-        while i < len(ops):
-            j = i + 1
-            if ops[i]["kind"] in PARALLEL_KINDS:
-                while j < len(ops) and ops[j]["kind"] == ops[i]["kind"]:
-                    j += 1
-            if j - i > 1:
-                self._push_parallel(api, ops[i:j], report, progress)
-            elif self._push_one(api, ops[i], report) and progress:
-                progress(ops[i]["kind"], ops[i]["data"])
-            i = j
+        """In order, the files to upload last, one at a time: a favourite made during a long import goes up between
+        two of them. progress(kind, data, sent): an operation is done with, sent or (sent False) refused."""
+        self._waited = set()
+        waiting, uploads, last, blocked = [], [], 0, set()
+        while True:
+            for op in self.ops(last):
+                last = op["n"]
+                (uploads if op["kind"] == "upload" else waiting).append(op)
+            if not waiting and not uploads:
+                return
+            batch = [waiting.pop(0)] if waiting else [uploads.pop(0)]
+            if batch[0]["kind"] in PARALLEL_KINDS:
+                while waiting and waiting[0]["kind"] == batch[0]["kind"]:
+                    batch.append(waiting.pop(0))
+            batch = [op for op in batch if self._to_send(op, blocked)]
+            if len(batch) > 1:
+                results = self._push_parallel(api, batch, report, progress)
+            elif batch:
+                results = [(batch[0], self._push_one(api, batch[0], report))]
+                if results[0][1] != "waits" and progress:
+                    progress(batch[0]["kind"], batch[0]["data"], results[0][1] == "sent")
+            else:
+                continue
+            for op, result in results:
+                if result == "waits":
+                    self._waited.add(op["n"])
+                    blocked |= _keys(op["kind"], op["data"])
+                elif result == "refused" and op["kind"] == "album_create":
+                    self._drop_album(op["data"]["album"], progress)     # what was to go in it cannot
+
+    def _to_send(self, op, blocked):
+        if op["kind"] == "delete" and int(op["data"]["fileid"]) in self.hold:
+            return False
+        if blocked & _keys(op["kind"], op["data"]):
+            return False
+        with self.lock:                      # undone since it was read
+            return self.db.execute("SELECT 1 FROM ops WHERE n = ?", (op["n"],)).fetchone() is not None
+
+    def _drop_album(self, album, progress):
+        with self.lock:
+            dropped = [op for op in self.ops() if "album:" + album in _keys(op["kind"], op["data"])]
+            for op in dropped:
+                self.db.execute("DELETE FROM ops WHERE n = ?", (op["n"],))
+            self.db.execute("DELETE FROM members WHERE backend = 'albums' AND id = ?", (album,))
+            self.db.execute("DELETE FROM clusters WHERE backend = 'albums' AND id = ?", (album,))
+            self.db.commit()
+        for op in dropped if progress else []:
+            progress(op["kind"], op["data"], False)
 
     def _push_parallel(self, api, ops, report, progress):
         """A run of the same change, a few at once, each worker with its own connection. Their order does not
@@ -404,47 +491,56 @@ class Store:
                 local.api = api.clone()
                 clones.append(local.api)
             return self._push_one(local.api, op, report)
+        results = []
         pool = ThreadPoolExecutor(max_workers=PARALLEL, thread_name_prefix="photos-push")
         try:
             futures = {pool.submit(one, op): op for op in ops}
             for future in as_completed(futures):
-                if future.result() and progress:      # offline or signed out: raised, the rest waits
-                    op = futures[future]
-                    progress(op["kind"], op["data"])
+                op, result = futures[future], future.result()      # offline or signed out: raised, the rest waits
+                results.append((op, result))
+                if result != "waits" and progress:
+                    progress(op["kind"], op["data"], result == "sent")
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
             for c in clones:
                 c.close()
+        return results
 
     def _push_one(self, api, op, report):
-        """True when the operation is done with, False when it waits for the next sync."""
+        """"sent", "refused" (undone here and reported) or "waits" for the next sync."""
         d = op["data"]
         try:
-            self._send(api, op["kind"], d)
+            self._send(api, op["kind"], d, op["n"])
         except ApiError as error:
-            if error.status in (0, 401):
+            if error.status in (0, 401, 503):       # 503: the cloud is being updated, nothing is refused
                 raise
-            if error.status >= 500 and op["tries"] < 3:
-                with self.lock:
-                    self.db.execute("UPDATE ops SET tries = tries + 1 WHERE n = ?", (op["n"],))
-                    self.db.commit()
-                return False
+            if error.status in WAITS and op["tries"] < TRIES:
+                return "waits"
             with self.lock:
                 self._revert(op["kind"], d)
                 self.db.execute("DELETE FROM ops WHERE n = ?", (op["n"],))
                 self.db.commit()
+            self._unstage(op["kind"], d)
             if report:
                 report(op["kind"], d, error.status)
-            return True
+            return "refused"
         with self.lock:
+            if op["kind"] in SAME_DAY:
+                row = self.db.execute("SELECT dayid FROM photos WHERE fileid = ?", (int(d["fileid"]),)).fetchone()
+                self._touched.update([row["dayid"]] if row else [])
+                self._touched.update(int(d[k]) for k in ("dayid", "old_dayid") if k in d)
             self.db.execute("DELETE FROM ops WHERE n = ?", (op["n"],))
             self.db.commit()
-        if op["kind"] == "upload":
+        self._unstage(op["kind"], d)
+        return "sent"
+
+    @staticmethod
+    def _unstage(kind, d):
+        if kind == "upload":
             try:
                 (STAGING / d["staged"]).unlink()
             except OSError:
                 pass
-        return True
 
     def path_of(self, api, fileid):
         """Where a photo is in Files (favourites, albums and links need it), asked once."""
@@ -458,7 +554,7 @@ class Store:
             raise ApiError(404, "not in your files")
         return path
 
-    def _send(self, api, kind, d):
+    def _send(self, api, kind, d, n=0):
         if kind == "fav":
             api.favorite(self.path_of(api, d["fileid"]), d["on"])
         elif kind == "delete":
@@ -491,8 +587,17 @@ class Store:
                 when = time.strftime("%H:%M:%S", time.gmtime(taken)) if taken else "12:00:00"
             api.set_exif(d["fileid"], {"AllDates": d["day"].replace("-", ":") + " " + when})
         elif kind == "rotate":
-            exif = api.info(d["fileid"]).get("exif") or {}
-            api.set_exif(d["fileid"], {"Orientation": turned(int(exif.get("Orientation") or 1), int(d["turn"]))})
+            if not d.get("to"):                    # settled once: sent again after a lost answer, it does not turn twice
+                exif = api.info(d["fileid"]).get("exif") or {}
+                try:
+                    now = int(exif.get("Orientation") or 1)
+                except (TypeError, ValueError):
+                    now = 1
+                d["to"] = turned(now, int(d["turn"]))
+                with self.lock:
+                    self.db.execute("UPDATE ops SET data = ? WHERE n = ?", (json.dumps(d), n))
+                    self.db.commit()
+            api.set_exif(d["fileid"], {"Orientation": d["to"]})
         elif kind == "description":
             api.set_exif(d["fileid"], {"Description": d["text"]})
         elif kind == "archive":
@@ -509,6 +614,8 @@ class Store:
         """The library brought up to date. A day is read again when its count changed, when asked (recheck:
         the day of an edit made here), and in turn, a slice at each pull: an edit made elsewhere keeps the
         count, so the whole library is looked at again within the hour."""
+        with self.lock:
+            touched = set(self._touched)
         config = api.config()
         path = config.get("timeline_path") if isinstance(config, dict) else None
         if path is not None and str(path).strip() in UNSET:
@@ -528,7 +635,7 @@ class Store:
                                 "count = excluded.count", (dayid, count))
             self.db.commit()
             stale = {d for d, c in counts.items() if local.get(d, (None, -1))[1] != c}
-            stale.update(int(d) for d in recheck if int(d) in counts)
+            stale.update(int(d) for d in (*recheck, *touched) if int(d) in counts)
             stale.update(self._turn(sorted(counts, reverse=True)))
             stale = list(stale)
         # newest first: the top of the timeline fills before the old years
@@ -543,17 +650,45 @@ class Store:
         if batch:
             self._load_days(api, batch, counts)
         for backend in BACKENDS:
-            self._load_clusters(api, backend)
+            try:
+                self._load_clusters(api, backend)
+            except ApiError as error:
+                if error.status in (0, 401, 503):
+                    raise                          # else that list alone is in trouble: it stays as it was
+        self._load_archive(api, members)
         for backend, cid in members:
             if backend in ("map", "archive") or self.cluster(backend, cid) is not None:
                 self.load_members(api, backend, cid)
         with self.lock:
-            for op in self.ops():
-                self._apply(op["kind"], op["data"])
+            self._replay(self.ops())
             for fileid in self.hold:
                 self.db.execute("UPDATE photos SET deleted = 1 WHERE fileid = ?", (int(fileid),))
+            # photos of others seen in an album that is no longer there
+            self.db.execute("DELETE FROM photos WHERE outside = 1 AND fileid NOT IN (SELECT fileid FROM members)")
+            self._touched -= touched
             self.db.commit()
         self.set_meta("synced_at", time.time())
+
+    def _replay(self, ops):
+        """The changes still waiting, done again on what was just read."""
+        self._replaying = True
+        try:
+            for op in ops:
+                self._apply(op["kind"], op["data"])
+        finally:
+            self._replaying = False
+
+    def _load_archive(self, api, members):
+        """The archive is out of the timeline: how many it holds is asked, its photos only when that changed."""
+        if ("archive", "all") in members:
+            return                                 # on screen: read whole just after
+        try:
+            count = sum(int(d.get("count") or 0) for d in api.days({"archive": 1}))
+            if count != len(self.members("archive", "all")):
+                self.load_members(api, "archive", "all")
+        except ApiError as error:
+            if error.status in (0, 401, 503):
+                raise
 
     def _turn(self, dayids):
         """The next days to look at again (newest first, around and around), RECHECK at most."""
@@ -612,6 +747,17 @@ class Store:
             known = {r[0] for r in self.db.execute("SELECT id FROM clusters WHERE backend = ?", (backend,))}
             self.db.execute(f"DELETE FROM members WHERE backend = ? AND id NOT IN ({','.join('?' * len(known)) or 'NULL'})",
                             (backend, *known))
+            if backend == "albums":                      # the counts, with what is still on its way
+                for op in self.ops():
+                    kind, d = op["kind"], op["data"]
+                    if kind == "album_add":
+                        self.db.execute("DELETE FROM members WHERE backend = 'albums' AND id = ? AND fileid = ?",
+                                        (d["album"], int(d["fileid"])))
+                    elif kind == "album_remove":
+                        self.db.execute("INSERT OR IGNORE INTO members (backend, id, fileid) VALUES ('albums', ?, ?)",
+                                        (d["album"], int(d["fileid"])))
+                    if kind.startswith("album_"):
+                        self._apply(kind, d)
             self.db.commit()                             # albums made offline come back with the waiting operations
 
     def load_members(self, api, backend, cid):
@@ -624,18 +770,17 @@ class Store:
         fileids = [int(r["fileid"]) for r in rows]
         with self.lock:
             # photos not in this library (an album someone shares): kept beside it, not in the timeline
+            fresh = ", ".join(f"{k} = excluded.{k}" for k in PHOTO if k != "fileid")
             for pos, r in enumerate(rows):
-                self.db.execute(f"INSERT OR IGNORE INTO photos ({','.join(PHOTO)}, outside) "
-                                f"VALUES ({','.join('?' * len(PHOTO))}, 1)", _photo(r, pos))
+                self.db.execute(f"INSERT INTO photos ({','.join(PHOTO)}, outside) VALUES ({','.join('?' * len(PHOTO))}, 1) "
+                                f"ON CONFLICT(fileid) DO UPDATE SET {fresh} WHERE outside = 1", _photo(r, pos))
             self.db.execute("DELETE FROM members WHERE backend = ? AND id = ?", (backend, cid))
             self.db.executemany("INSERT OR IGNORE INTO members (backend, id, fileid) VALUES (?, ?, ?)",
                                 [(backend, cid, f) for f in fileids])
             if backend == "archive":                 # out of the timeline, even if it was in it a moment ago
                 self.db.executemany("UPDATE photos SET outside = 1 WHERE fileid = ?", [(f,) for f in fileids])
             self.set_meta_quiet(f"members:{backend}:{cid}", 1)
-            for op in self.ops():
-                if op["kind"].startswith(("album_", "face_", "archive")):
-                    self._apply(op["kind"], op["data"])
+            self._replay([op for op in self.ops() if op["kind"].startswith(("album_", "face_", "archive"))])
             self.db.commit()
         return fileids
 

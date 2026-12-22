@@ -22,6 +22,7 @@ AbstractButton {
     }
     contentItem: Text {
         id: label
+        textFormat: Text.PlainText
         leftPadding: 12; rightPadding: 12
         text: D.capitalize(Qt.locale(plume.locale).toString(field.value, "ddd d MMM yyyy"))
         font.family: "Schibsted Grotesk"; font.pixelSize: 15

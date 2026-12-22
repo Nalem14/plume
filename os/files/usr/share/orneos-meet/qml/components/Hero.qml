@@ -88,6 +88,7 @@ Surface {
                         spacing: 5
                         Icon { anchors.verticalCenter: parent.verticalCenter; name: "offline"; size: 13; color: hero.c.saffronInk }
                         Text {
+                            textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
                             text: hero.offlineText
                             font.family: "JetBrains Mono"; font.pixelSize: 12

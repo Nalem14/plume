@@ -263,6 +263,7 @@ Item {
             color: room.pal.label; opacity: 0.86
             Text {
                 id: zoneText
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 text: app.t["atelier_zone_" + parent.modelData[0]] || ""
                 font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -337,6 +338,7 @@ Item {
             border.color: room.c.line
             Text {
                 id: chipText
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 text: chip.label
                 font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold

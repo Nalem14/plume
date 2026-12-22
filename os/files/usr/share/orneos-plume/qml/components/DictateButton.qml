@@ -51,6 +51,7 @@ AbstractButton {
                 opacity: mic.v && mic.v.busy && mic.mine ? pulse.value : 1
             }
             Text {
+                textFormat: Text.PlainText
                 visible: micRow.live
                 text: mic.v ? Math.floor(mic.v.elapsed / 60) + ":" + String(mic.v.elapsed % 60).padStart(2, "0") : ""
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold

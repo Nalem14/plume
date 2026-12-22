@@ -53,6 +53,7 @@ Rectangle {
         spacing: 12
 
         Text {
+            textFormat: Text.PlainText
             text: app.t.confirm_title
             font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.DemiBold
             color: card.c.text
@@ -75,6 +76,7 @@ Rectangle {
                         Icon { anchors.centerIn: parent; name: action.modelData.icon; size: 16; color: card.c.tintText }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: action.modelData.title
                         font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.Medium
@@ -125,6 +127,7 @@ Rectangle {
                                 width: parent.width
                                 spacing: 12
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.preferredWidth: 72
                                     Layout.alignment: Qt.AlignTop
                                     topPadding: 8
@@ -166,6 +169,7 @@ Rectangle {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: !card.editing && !action.expanded && (action.modelData.args.length > 4 || action.modelData.args.some(a => a.value.length > 160 || a.value.split("\n").length > 3))
                     Layout.leftMargin: 38
                     text: app.t.confirm_more
@@ -181,6 +185,7 @@ Rectangle {
             Layout.topMargin: 4
             spacing: 8
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: card.editing ? app.t.confirm_edit_hint : app.t.confirm_hint
                 wrapMode: Text.Wrap

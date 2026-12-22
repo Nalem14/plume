@@ -44,6 +44,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: plume.t.slots_lead
         wrapMode: Text.Wrap
@@ -80,6 +81,7 @@ ODialog {
                 spacing: 10
                 Icon { Layout.leftMargin: 12; name: slot.on ? "check" : "clock"; size: 16; color: slot.on ? theme.c.accent : theme.c.muted }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: slot.modelData.label
                     elide: Text.ElideRight
@@ -90,6 +92,7 @@ ODialog {
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: dialog.slots.length === 0
         Layout.fillWidth: true
         text: plume.t.slots_none

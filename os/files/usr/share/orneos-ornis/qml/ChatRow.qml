@@ -53,6 +53,7 @@ AbstractButton {
             color: row.modelData.pending ? bar.c.saffronInk : bar.c.muted
         }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: row.modelData.label || ""
             elide: Text.ElideRight
@@ -76,6 +77,7 @@ AbstractButton {
                     color: bar.c.tintText
                 }
                 Text {
+                    textFormat: Text.PlainText
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.min(54, implicitWidth)
                     text: row.modelData.projectName || ""

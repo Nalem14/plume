@@ -54,7 +54,11 @@ ODialog {
 
     Connections {
         target: dlg.meet
-        function onChanged() { if (dlg.visible) { dlg.reload(); if (dlg.gateways.length && dlg.meet.busy === "") dlg.adding = false } }
+        function onChanged() { if (dlg.visible) {
+            const had = dlg.gateways.length             // the form closes once its conversation is there, not at any news
+            dlg.reload()
+            if (dlg.gateways.length > had) dlg.adding = false
+        } }
         function onRoomsListed(found, why) { dlg.rooms = found; dlg.roomsProblem = why }
     }
 
@@ -90,6 +94,7 @@ ODialog {
         }
 
         Text {
+            textFormat: Text.PlainText
             text: app.t.bots_meet_who
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.c.muted
         }
@@ -107,6 +112,7 @@ ODialog {
             Connections { target: perms; function onAllowChanged() { whoBox.select(perms.allow) } }
         }
         Text {
+            textFormat: Text.PlainText
             visible: perms.allow === "people" && (!perms.canChoose || perms.loading || perms.candidates.length === 0)
             Layout.fillWidth: true
             wrapMode: Text.Wrap
@@ -123,6 +129,7 @@ ODialog {
                 Layout.leftMargin: 4
                 Icon { name: "user"; size: 14; color: theme.c.muted }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: personRow.modelData.name
                     elide: Text.ElideRight
@@ -141,6 +148,7 @@ ODialog {
             }
         }
         Text {
+            textFormat: Text.PlainText
             Layout.topMargin: 4
             text: app.t.bots_meet_wake
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.c.muted
@@ -158,6 +166,7 @@ ODialog {
             Connections { target: perms; function onWakeChanged() { wakeBox.select(perms.wake) } }
         }
         Text {
+            textFormat: Text.PlainText
             visible: perms.wake === "mention"
             Layout.fillWidth: true
             wrapMode: Text.Wrap
@@ -166,6 +175,7 @@ ODialog {
         }
         // where it answers: in the conversation, or each subject in a thread of its own
         Text {
+            textFormat: Text.PlainText
             Layout.topMargin: 4
             text: app.t.bots_meet_reply
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.c.muted
@@ -183,6 +193,7 @@ ODialog {
             Connections { target: perms; function onReplyChanged() { replyBox.select(perms.reply) } }
         }
         Text {
+            textFormat: Text.PlainText
             visible: perms.reply === "thread"
             Layout.fillWidth: true
             wrapMode: Text.Wrap
@@ -192,6 +203,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.bots_meet_sub
         wrapMode: Text.Wrap
@@ -224,6 +236,7 @@ ODialog {
                         Layout.fillWidth: true
                         spacing: 1
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: gwRow.modelData.alive ? (gwRow.modelData.roomName || "Meet") : app.t.bots_meet_room_gone
                             elide: Text.ElideRight
@@ -231,6 +244,7 @@ ODialog {
                             color: gwRow.modelData.alive ? theme.c.text : theme.c.muted
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: dlg.whoLabel(gwRow.modelData) + " · "
                                   + (gwRow.modelData.wake === "mention" ? app.t.bots_meet_wake_mention_short : app.t.bots_meet_wake_all_short)
@@ -274,6 +288,7 @@ ODialog {
                         onToggled: dlg.setMirror(checked ? gwRow.modelData.id : 0, checked ? ["person", "routine", "group", "notice"] : [])
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         text: app.t.bots_meet_mirror_sub
@@ -312,7 +327,7 @@ ODialog {
                                     id: kindRow
                                     spacing: 5
                                     Icon { visible: kindChip.picked; anchors.verticalCenter: parent.verticalCenter; name: "check"; size: 12; color: theme.c.tintText }
-                                    Text { anchors.verticalCenter: parent.verticalCenter; text: kindChip.modelData[1]
+                                    Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: kindChip.modelData[1]
                                            font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Medium
                                            color: kindChip.picked ? theme.c.tintText : theme.c.text }
                                 }
@@ -385,10 +400,12 @@ ODialog {
                                   leftMargin: 14; rightMargin: 14 }
                         spacing: 3
                         Text {
+                            textFormat: Text.PlainText
                             text: choice.modelData.title
                             font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: choice.modelData.text
                             wrapMode: Text.Wrap
@@ -407,6 +424,7 @@ ODialog {
             onModelChanged: if (dlg.target !== "new") select(dlg.target)
         }
         Text {
+            textFormat: Text.PlainText
             visible: dlg.target !== "new" && dlg.rooms.filter(r => !r.taken).length === 0
             Layout.fillWidth: true
             wrapMode: Text.Wrap
@@ -428,6 +446,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.bots_meet_approvals + " " + app.t.bots_meet_note
         wrapMode: Text.Wrap

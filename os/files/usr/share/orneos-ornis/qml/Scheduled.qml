@@ -13,9 +13,9 @@ Rectangle {
     readonly property var task: win.task
     // the rows of the dashboard: {kind, id, title, sub, status, unread, progress (0..1 or -1)}
     readonly property var running: {
-        const out = code.busy && code.session
-            ? [{ kind: "code", id: code.session, folder: code.folder, title: code.title || app.t.code_new,
-                 sub: app.t.mode_code + " · " + (code.folderName || ""), status: "running", unread: 0, progress: -1 }] : []
+        const out = code.working.map(w => ({ kind: "code", id: w.session, folder: w.folder, title: w.title || app.t.code_new,
+                                             sub: (w.asks ? app.t.atelier_asking : app.t.mode_code) + " · " + w.folderName,
+                                             status: "running", unread: 0, progress: -1 }))
         return out.concat(chat.jobs.filter(j => j.status === "running").map(page.jobRow))
     }
     readonly property var recent: chat.jobs.filter(j => j.status !== "running").slice(0, 6).map(page.jobRow)
@@ -45,11 +45,13 @@ Rectangle {
         Layout.topMargin: 6
         spacing: 6
         Text {
+            textFormat: Text.PlainText
             text: sec.title
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
             color: page.c.muted
         }
         Text {
+            textFormat: Text.PlainText
             visible: sec.rows.length === 0
             Layout.fillWidth: true
             text: sec.empty
@@ -87,6 +89,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 3
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: row.modelData.title
                             elide: Text.ElideRight
@@ -95,6 +98,7 @@ Rectangle {
                             color: page.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: row.modelData.sub
                             elide: Text.ElideRight
@@ -146,6 +150,7 @@ Rectangle {
                     onClicked: win.toggleSidebar()
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: page.task ? page.task.prompt : app.t.mode_tasks
                     elide: Text.ElideRight
@@ -174,6 +179,7 @@ Rectangle {
                 }
                 // nothing picked: what Ornis does in the background, at a glance (running, finished, scheduled)
                 Text {
+                    textFormat: Text.PlainText
                     visible: !page.task
                     Layout.fillWidth: true
                     text: app.t.activity_lead

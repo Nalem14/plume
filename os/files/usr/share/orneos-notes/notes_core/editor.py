@@ -11,8 +11,9 @@ import re
 import unicodedata
 
 import links
+from qtext import units, whole
 from PySide6.QtCore import Property, QObject, Signal, Slot
-from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextFormat
+from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextCursor, QTextFormat
 from PySide6.QtQuick import QQuickTextDocument
 
 HEADING = re.compile(r"^(\s{0,3})(#{1,6})(\s+)(.*)$")
@@ -90,6 +91,7 @@ class Highlighter(QSyntaxHighlighter):
         return f
 
     def highlightBlock(self, text):
+        text = units(text)                    # setFormat counts as Qt does
         self._highlight(text)
         if self.find:
             hay, at, start = fold_chars(text), 0, self.currentBlock().position()
@@ -312,7 +314,7 @@ class EditorHelper(QObject):
         """Every match of text in saffron, the one at current (a position, or -1) deeper; "" takes them off."""
         if self._highlighter is None:
             return
-        text = fold_chars(text or "")
+        text = fold_chars(units(text))
         if text == self._highlighter.find and current == self._highlighter.current:
             return
         self._highlighter.find = text
@@ -324,12 +326,31 @@ class EditorHelper(QObject):
         """Where text is in the note (accents and case aside): the positions of its matches."""
         if self._doc is None or not text:
             return []
-        needle, hay = fold_chars(text), fold_chars(self._doc.toPlainText())
+        needle, hay = fold_chars(units(text)), fold_chars(units(self._doc.toPlainText()))
         out, at = [], hay.find(needle)
         while at >= 0 and len(out) < 2000:
             out.append(at)
             at = hay.find(needle, at + len(needle))
         return out
+
+    @Slot(int, int, str)
+    def replace(self, start, end, text):
+        """text in place of [start, end), as one step: one Ctrl+Z brings the text back, not half of it."""
+        self.replaceMany([[start, end]], text)
+
+    @Slot("QVariantList", str)
+    def replaceMany(self, ranges, text):
+        if self._doc is None:
+            return
+        ranges = ranges.toVariant() if hasattr(ranges, "toVariant") else ranges
+        last = max(0, self._doc.characterCount() - 1)
+        cursor = QTextCursor(self._doc)
+        cursor.beginEditBlock()
+        for start, end in sorted(([int(a), int(b)] for a, b in ranges), reverse=True):
+            cursor.setPosition(max(0, min(start, last)))
+            cursor.setPosition(max(0, min(end, last)), QTextCursor.MoveMode.KeepAnchor)
+            cursor.insertText(text)
+        cursor.endEditBlock()
 
     @Slot(int)
     def setSize(self, size):
@@ -351,17 +372,17 @@ class EditorHelper(QObject):
         except RuntimeError:
             return
         marks, pos, inside = [], 0, False
-        for line in self._doc.toPlainText().split("\n"):
+        for line in units(self._doc.toPlainText()).split("\n"):
             if FENCE.match(line):
                 inside = not inside
             elif not inside:
                 for link in LINK.finditer(line):
                     if link.group(1) and not re.match(r"^[a-z][a-z0-9+.-]*:", link.group(3), re.I):
                         marks.append({"pos": pos + link.start(), "kind": "image", "indent": 0, "icon": "image",
-                                      "url": link.group(3), "label": link.group(2)})
+                                      "url": whole(link.group(3)), "label": whole(link.group(2))})
                     elif not link.group(1) and link.group(2) and links.is_link(link.group(3)):
                         marks.append({"pos": pos + link.start(), "kind": "link", "indent": 0,
-                                      "icon": links.ICONS[links.parse(link.group(3))[0]], "url": link.group(3)})
+                                      "icon": links.ICONS[links.parse(link.group(3))[0]], "url": whole(link.group(3))})
                 m = CHECK.match(line)
                 if m:
                     marks.append({"pos": pos + len(m.group(1)), "kind": "done" if m.group(3) in "xX" else "check",

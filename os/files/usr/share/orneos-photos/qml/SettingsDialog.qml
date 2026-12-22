@@ -17,15 +17,17 @@ ODialog {
     onAboutToShow: {
         folders = photos.folders
         suggest = ""
-        cache = photos.cacheSize()
+        photos.readCache()
         photos.loadFolders()
     }
     Connections {
         target: photos
+        function onCacheRead(size) { dialog.cache = size }
         function onFoldersReady(data) { dialog.folders = data.folders; dialog.suggest = data.suggest }
     }
 
     component Heading: Text {
+        textFormat: Text.PlainText
         Layout.topMargin: 6
         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
         font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
@@ -34,6 +36,7 @@ ODialog {
 
     Heading { text: app.t.settings_folders }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.settings_folders_lead
         wrapMode: Text.WordWrap
@@ -47,7 +50,7 @@ ODialog {
             Layout.fillWidth: true
             spacing: 10
             Icon { name: "folder"; size: 18; color: theme.c.famMedia }
-            Text { Layout.fillWidth: true; text: modelData; font.family: "JetBrains Mono"; font.pixelSize: 13; color: theme.c.text; elide: Text.ElideMiddle }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: modelData; font.family: "JetBrains Mono"; font.pixelSize: 13; color: theme.c.text; elide: Text.ElideMiddle }
             OButton {
                 visible: dialog.folders.length > 1
                 kind: "quiet"; implicitWidth: 30; height_: 30; iconName: "close"; tip: app.t.settings_folder_remove
@@ -66,6 +69,7 @@ ODialog {
             spacing: 12
             Icon { name: "phone"; size: 20; color: theme.c.famMedia }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t.settings_phone.replace("%1", dialog.suggest)
                 wrapMode: Text.WordWrap
@@ -85,13 +89,14 @@ ODialog {
         Layout.fillWidth: true
         spacing: 10
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
-            text: app.t.settings_cache_lead.replace("%1", dialog.cache)
+            text: app.t.settings_cache_lead.replace("%1", dialog.cache || "…")
             wrapMode: Text.WordWrap
             font.family: "Schibsted Grotesk"; font.pixelSize: 14
             color: theme.c.muted
         }
-        OButton { text: app.t.settings_cache_clear; onClicked: { photos.clearCache(); dialog.cache = photos.cacheSize() } }
+        OButton { text: app.t.settings_cache_clear; onClicked: photos.clearCache() }
     }
 
     footer: [

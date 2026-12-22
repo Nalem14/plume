@@ -46,7 +46,7 @@ ODialog {
     RowLayout {
         Layout.fillWidth: true
         Layout.leftMargin: 22; Layout.rightMargin: 22
-        Text { text: app.t.status_clear_after; color: theme.c.text; font.pixelSize: 14; Layout.fillWidth: true }
+        Text { textFormat: Text.PlainText; text: app.t.status_clear_after; color: theme.c.text; font.pixelSize: 14; Layout.fillWidth: true }
         OComboBox {
             id: clear
             Layout.preferredWidth: 180

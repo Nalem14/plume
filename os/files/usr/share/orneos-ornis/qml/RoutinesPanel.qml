@@ -26,6 +26,7 @@ Item {
             Layout.fillWidth: true
             spacing: 6
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t.bots_routines
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -65,6 +66,7 @@ Item {
                         Layout.fillWidth: true
                         spacing: 2
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: row.modelData.title
                             elide: Text.ElideRight
@@ -72,6 +74,7 @@ Item {
                             color: panel.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: row.modelData.scheduleLabel || row.modelData.schedule
                             elide: Text.ElideRight
@@ -93,6 +96,7 @@ Item {
             }
         }
         Text {
+            textFormat: Text.PlainText
             visible: list.count === 0
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignHCenter
@@ -105,6 +109,7 @@ Item {
     }
 
     Text {
+        textFormat: Text.PlainText
         visible: panel.botId === ""
         anchors.centerIn: parent
         width: parent.width - 32

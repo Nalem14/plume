@@ -14,6 +14,7 @@ ODialog {
     title: app.t.import_title
     width: Math.min(540, parent ? parent.width - 48 : 540)
 
+    onClosed: { openFile.close(); vault.dropImport() }
     function start() {
         preview = ({})
         reading = false
@@ -25,6 +26,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.import_lead
         wrapMode: Text.WordWrap
@@ -41,7 +43,7 @@ ODialog {
                 required property string modelData
                 implicitWidth: name.implicitWidth + 16; implicitHeight: 26; radius: 13
                 color: theme.c.tint
-                Text { id: name; anchors.centerIn: parent; text: parent.modelData; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.tintText }
+                Text { id: name; textFormat: Text.PlainText; anchors.centerIn: parent; text: parent.modelData; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.tintText }
             }
         }
     }
@@ -68,7 +70,8 @@ ODialog {
                dialog.preview.skipped ? app.plural("import_skipped", dialog.preview.skipped) : ""].filter(x => x).join(" ")
     }
     Text {
-        visible: dialog.preview.count !== undefined
+        textFormat: Text.PlainText
+        visible: (dialog.preview.count || 0) > 0
         Layout.fillWidth: true
         text: app.t.import_delete_file
         wrapMode: Text.WordWrap

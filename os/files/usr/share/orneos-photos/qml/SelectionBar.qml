@@ -23,6 +23,7 @@ Surface {
             Icon { anchors.centerIn: parent; name: "check"; size: 14; color: bar.c.actionText }
         }
         Text {
+            textFormat: Text.PlainText
             Layout.leftMargin: 6
             Layout.fillWidth: true
             text: app.plural("chosen", win.chosen.length)

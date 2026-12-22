@@ -9,8 +9,13 @@ Pending changes are kept per object, with the fields that changed and the revisi
 - the cloud changed it meanwhile (409 "outdated revision"): the cloud's version is taken, with the fields
   changed here on top. A field changed on both sides keeps the value from here; the cloud's goes into the
   entry's history (the Passwords app keeps every revision), so nothing is lost;
-- the cloud no longer has it: an entry is created again, rather than losing what was typed; a folder or a tag
-  deleted elsewhere stays deleted.
+- the cloud no longer has it: an entry is created again, rather than losing what was typed (a star or a move
+  alone does not bring it back); a folder or a tag deleted elsewhere stays deleted;
+- the cloud stumbles on one object (500, 507, locked): that one waits, the others go on and the reading too;
+- the cloud refuses a new entry: it stays here, marked as waiting, and is tried again when changed or next time.
+
+A creation whose answer never came may have reached the cloud: before it is sent again, the cloud's entries are
+looked at, and the one just like it is taken.
 
 A folder in the trash takes what it holds along: the cloud then stops listing its entries and subfolders
 ("suspended") until it is restored; live() gives the same view here at once.
@@ -30,6 +35,8 @@ from passwords_core.api import ApiError, LIGHT, ROOT_FOLDER
 FIELDS = ("label", "username", "password", "url", "notes", "customFields", "folder", "tags", "favorite")
 GROUP_FIELDS = {"folder": ("label", "parent", "favorite"), "tag": ("label", "color", "favorite")}
 VERSION = 1
+TYPED = {"label", "username", "password", "url", "notes", "customFields"}     # what a person wrote
+MANY = 40               # more changes than this to send (an import): the file is not written after each one
 FEW = 12                # entries changed elsewhere, up to this many: read one by one rather than everything again
 
 
@@ -82,6 +89,11 @@ def normalize_share(raw):
             "shareable": bool(raw.get("shareable")), "expires": int(raw.get("expires") or 0)}
 
 
+def transient(error):
+    """The cloud's trouble with one object, not a refusal: it will pass, or not, but nothing else has to wait."""
+    return error.status in (423, 500, 507)
+
+
 def what_of(op):
     return op.get("what") or "entry"
 
@@ -108,10 +120,21 @@ class Vault:
         self._touched = set()      # sent by us: the cloud's own facts (leaked, shared) still to read
         self._full_at = 0.0        # when everything was last read (monotonic)
         self.loaded = False
+        self.closed = False        # signed out: a sync still running must not write the file again
+        self._waiting = False      # the file is there but its key could not be read (wallet closed)
+        self._saved_at = 0.0
+        self._cloud = None         # the cloud's entries, read once per push to find what already got there
+
+    def close(self):
+        with self.lock:
+            self.closed = True
 
     # ---- disk ------------------------------------------------------------------------------------------------
     def load(self):
-        data = secure.load(self.user, self.path)
+        try:
+            data = secure.load(self.user, self.path)
+        except secure.Locked:
+            self._waiting, data = True, None
         with self.lock:
             if data and data.get("version") == VERSION and data.get("user") == self.user:
                 self.server = data.get("server") or {}
@@ -123,11 +146,40 @@ class Vault:
                 self.unreadable = int(data.get("unreadable") or 0)
                 self.cse = bool(data.get("cse"))
                 self._seq = max([op["seq"] for op in self.pending] + [0])
+                for op in self.pending:
+                    self._again(op)
                 self.loaded = True
             return self.loaded
 
+    @staticmethod
+    def _again(op):
+        """A change found in the file: a refused one gets another chance; a creation may have left just before the end."""
+        op.pop("refused", None)
+        if op["kind"] == "save" and op["id"].startswith("local-"):
+            op["sent"] = True
+
+    def _recover(self):
+        """The wallet was closed at start and opens now: what waited in the file goes first, or writing would lose it."""
+        try:
+            data = secure.load(self.user, self.path)
+        except secure.Locked:
+            return False
+        self._waiting = False
+        if data and data.get("version") == VERSION and data.get("user") == self.user:
+            old = data.get("pending") or []
+            for op in old:
+                self._again(op)
+            top = max([op["seq"] for op in old] + [0])
+            for op in old:                         # before the ones made since, one of which may be on its way
+                op["seq"] -= top + 1
+            self.pending = old + self.pending
+        return True
+
     def save(self):
         with self.lock:
+            if self.closed or (self._waiting and not self._recover()):
+                return False
+            self._saved_at = time.monotonic()
             payload = {"version": VERSION, "user": self.user, "server": self.server, "folders": self.folders,
                        "tags": self.tags, "shares": self.shares, "pending": self.pending,
                        "synced_at": self.synced_at, "unreadable": self.unreadable, "cse": self.cse}
@@ -156,8 +208,11 @@ class Vault:
                     merged["pending"] = True
                     if base and op["entry"].get("updated"):
                         merged["updated"] = op["entry"]["updated"]
+                    if op.get("refused"):
+                        merged["refused"] = True
                     if base and what == "entry" and "password" in op["fields"]:
                         merged["edited"] = op["entry"].get("edited") or merged.get("edited")
+                        merged["status"], merged["statusCode"] = 0, ""     # what was said is about the old one
                     out[object_id] = merged
                 elif object_id in out and op["kind"] in ("trash", "restore"):
                     out[object_id]["trashed"] = op["kind"] == "trash"
@@ -198,7 +253,7 @@ class Vault:
 
     def pending_count(self):
         with self.lock:
-            return len(self.pending)
+            return sum(1 for op in self.pending if not op.get("refused"))
 
     # ---- changes made here ---------------------------------------------------------------------------------
     def _next(self):
@@ -219,8 +274,10 @@ class Vault:
         with self.lock:
             entry = copy.deepcopy(dict(entry))
             entry.pop("pending", None)
+            entry.pop("refused", None)
             entry_id = self.real(entry.get("id") or "")
-            if not entry_id:
+            new = not entry_id
+            if new:
                 entry_id = "local-" + uuid.uuid4().hex
                 entry.update({"created": int(time.time()), "trashed": False, "editable": True})
             entry["id"] = entry_id
@@ -232,19 +289,19 @@ class Vault:
             entry["updated"] = int(time.time())
             fields = [f for f in (fields or allowed) if f in allowed]
             store = self._store(what)
+            mine = [] if new else [op for op in self.pending if op["kind"] == "save" and op["id"] == entry_id and what_of(op) == what]
             if what == "entry":
-                waiting = next((op["entry"] for op in self.pending
-                                if op["kind"] == "save" and op["id"] == entry_id and what_of(op) == what), None)
+                waiting = mine[0]["entry"] if mine else None
                 if (waiting or store.get(entry_id) or {}).get("password") != entry.get("password"):
                     entry["edited"] = int(time.time())
-            for op in self.pending:
-                if op["kind"] == "save" and op["id"] == entry_id and what_of(op) == what:
-                    op["fields"] = sorted(set(op["fields"]) | set(fields))
-                    op["entry"] = {**op["entry"], **{f: entry.get(f) for f in fields},
-                                   "updated": entry["updated"], "edited": entry.get("edited", op["entry"].get("edited", 0))}
-                    op["seq"] = self._next()
-                    self._order(op)
-                    break
+            if mine:
+                op = mine[0]
+                op["fields"] = sorted(set(op["fields"]) | set(fields))
+                op["entry"] = {**op["entry"], **{f: entry.get(f) for f in fields},
+                               "updated": entry["updated"], "edited": entry.get("edited", op["entry"].get("edited", 0))}
+                op["seq"] = self._next()
+                op.pop("refused", None)
+                self._order(op)
             else:
                 base = store.get(entry_id)
                 # only what changed: the window may not have seen the cloud's last version of the rest
@@ -346,8 +403,12 @@ class Vault:
                         self.pending.remove(current)
                     elif revision:
                         current["base"] = revision
+                        current.pop("sent", None)
                     break
-            self.save()
+            # an import: written every two seconds, not after each of its entries (cut short, those already sent are
+            # recognised: _already)
+            if len(self.pending) < MANY or time.monotonic() - self._saved_at > 2:
+                self.save()
 
     def touch(self, entry_id):
         """What the cloud alone knows of an entry changed (shared, leaked): read it again on the next pull."""
@@ -355,34 +416,68 @@ class Vault:
             self._touched.add(self.real(entry_id))
 
     def push(self, api, report=None, progress=None):
-        """Send the pending changes in order (progress() after each). Stops (ApiError 0) when the network goes; refused ones are
-        dropped (the next pull shows the cloud's version) and told through report(kind, entry, error)."""
-        while True:
-            with self.lock:
-                if not self.pending:
-                    return
-                op = copy.deepcopy(self.pending[0])
-                self._flying, self._flying_id = op["seq"], (what_of(op), op["id"])
-                named = op.get("entry") or self._store(what_of(op)).get(op["id"]) or {}
-            try:
-                if what_of(op) == "entry":
-                    self._send(api, op)
-                else:
-                    self._send_group(api, op)
-            except ApiError as error:
-                if error.status in (0, 401, 423, 429) or error.status >= 500:
-                    raise
+        """Send the pending changes in order (progress() after each). Stops (ApiError 0) when the network goes. An object
+        the cloud stumbles on waits, with what depends on it, and the others go; the first such error is returned.
+        Refused changes are dropped (the next pull shows the cloud's version), but for a new entry, which stays here;
+        both are told through report(kind, entry, error)."""
+        waits, first, row = set(), None, 0
+        self._cloud = None
+        try:
+            while True:
                 with self.lock:
-                    self.pending = [p for p in self.pending if p["seq"] != op["seq"]]
-                    if op["kind"] == "save" and op["id"].startswith("local-"):
-                        self._forget(op["id"])
-                    self.save()
-                if report:
-                    report(op["kind"], named, error)
-            finally:
-                self._flying, self._flying_id = 0, ("", "")
-            if progress:
-                progress()
+                    op = next((p for p in self.pending if not p.get("refused") and not self._held(p, waits)), None)
+                    if op is None:
+                        return first
+                    op = copy.deepcopy(op)
+                    self._flying, self._flying_id = op["seq"], (what_of(op), op["id"])
+                    named = op.get("entry") or self._store(what_of(op)).get(op["id"]) or {}
+                try:
+                    if what_of(op) == "entry":
+                        self._send(api, op)
+                    else:
+                        self._send_group(api, op)
+                    row = 0
+                except ApiError as error:
+                    if transient(error):
+                        first, row = first or error, row + 1
+                        if row > 3:                       # not one object: the cloud itself is unwell
+                            return first
+                        waits.add(op["id"])
+                        continue
+                    if error.status in (0, 401, 429) or error.status > 500:
+                        raise
+                    self._refuse(op)
+                    if report:
+                        report(op["kind"], named, error)
+                finally:
+                    self._flying, self._flying_id = 0, ("", "")
+                if progress:
+                    progress()
+        finally:
+            self._cloud = None
+
+    @staticmethod
+    def _held(op, waits):
+        """True when this change is about an object that waits, or names one the cloud does not have yet."""
+        if op["id"] in waits:
+            return True
+        entry = op.get("entry") or {}
+        named = {entry.get("folder"), entry.get("parent"), *(entry.get("tags") or [])}
+        return any(i in waits and i.startswith("local-") for i in named if i)
+
+    def _refuse(self, op):
+        with self.lock:
+            made = op["kind"] == "save" and op["id"].startswith("local-")
+            if made and what_of(op) == "entry":          # someone typed it, maybe on a site already: never thrown away
+                for p in self.pending:
+                    if p["seq"] == op["seq"]:
+                        p["refused"] = True
+            else:
+                self.pending = [p for p in self.pending if p["seq"] != op["seq"]]
+                if made:
+                    self.pending = [p for p in self.pending if p["id"] != op["id"]]
+                    self._forget(op["id"])
+            self.save()
 
     def _forget(self, local_id):
         """A folder or a tag the cloud refused to make: what was put in it stays, outside of it."""
@@ -405,16 +500,14 @@ class Vault:
                 self._create(api, op, entry)
                 return
             try:
-                result = api.update(entry, op["base"])
+                result, entry = self._update(api, op, entry)
             except ApiError as error:
-                if error.status == 409:
-                    fresh = normalize(api.show(entry_id))
-                    if fresh is None:
-                        raise
-                    merged = {**fresh, **{f: entry.get(f) for f in op["fields"]}}
-                    result = api.update(merged, fresh["revision"])
-                    entry = merged
-                elif error.status == 404:
+                if error.status == 404 and not TYPED & set(op["fields"]):
+                    with self.lock:                # deleted elsewhere: a star or a move is no reason to bring it back
+                        self.server.pop(entry_id, None)
+                    self._done(op)
+                    return
+                if error.status == 404:
                     with self.lock:                # gone from the cloud (deleted elsewhere): kept, as a new entry
                         self.server.pop(entry_id, None)
                     self._create(api, op, entry)
@@ -452,6 +545,21 @@ class Vault:
         self._done(op)
 
     @staticmethod
+    def _update(api, op, entry):
+        """(answer, the entry as sent). Changed in the cloud meanwhile: its version, with what changed here on top."""
+        base = op["base"]
+        for attempt in range(4):
+            try:
+                return api.update(entry, base), entry
+            except ApiError as error:
+                if error.status != 409 or attempt == 3:
+                    raise
+            fresh = normalize(api.show(op["id"]))
+            if fresh is None:
+                raise ApiError(409)
+            entry, base = {**fresh, **{f: entry.get(f) for f in op["fields"]}}, fresh["revision"]
+
+    @staticmethod
     def _unless_gone(call, *args):
         try:
             return call(*args)
@@ -469,7 +577,17 @@ class Vault:
 
     def _create(self, api, op, entry):
         old = op["id"]
-        made = api.create(entry)
+        made = self._already(api, entry) if op.get("sent") else None
+        if made is None:
+            try:
+                made = api.create(entry)
+            except ApiError as error:
+                if error.status == 0 or error.status >= 500:      # it may have got there all the same
+                    with self.lock:
+                        for current in self.pending:
+                            if current["kind"] == "save" and current["id"] == old and what_of(current) == what_of(op):
+                                current["sent"] = True
+                raise
         new, revision = made["id"], made.get("revision") or ""
         with self.lock:
             self._replace_id(old, new)
@@ -479,6 +597,18 @@ class Vault:
             self.server[new] = stored
             self._touched.add(new)
         self._done(op, revision)
+
+    def _already(self, api, entry):
+        """The cloud's entry just like this one, that nothing here knows: a creation whose answer was lost."""
+        if self._cloud is None:
+            self._cloud = [e for e in map(normalize, api.passwords()) if e]
+        with self.lock:
+            known = set(self.server)
+        for found in self._cloud:
+            if found["id"] not in known and not found["hidden"] and all(
+                    (found.get(f) or "") == (entry.get(f) or "") for f in ("label", "username", "password", "url", "notes")):
+                return found
+        return None
 
     def _send_group(self, api, op):
         what, kind, group_id = what_of(op), op["kind"], op["id"]
@@ -604,7 +734,9 @@ class Vault:
                 return self.pull(api, True)
             server = {i: self.server[i] for i in known if i in self.server}
             with ThreadPoolExecutor(max_workers=4, thread_name_prefix="passwords-read") as pool:
-                for entry_id, item in zip(moved, pool.map(lambda i: self._unless_gone(api.show, i), moved)):
+                for entry_id, item in zip(moved, pool.map(lambda i: self._read(api, i), moved)):
+                    if item is False:                   # the cloud stumbles on this one: asked again next time
+                        continue
                     entry = normalize(item)
                     if entry is None and item:
                         return self.pull(api, True)     # encrypted elsewhere meanwhile: counted by the full read
@@ -632,6 +764,14 @@ class Vault:
                 self.save()
         return changed
 
+    def _read(self, api, entry_id):
+        try:
+            return self._unless_gone(api.show, entry_id)
+        except ApiError as error:
+            if transient(error) and entry_id in self.server:
+                return False
+            raise
+
     @staticmethod
     def _read_all(raw):
         server, unreadable, hidden = {}, 0, {}
@@ -649,6 +789,10 @@ class Vault:
         return not self._full_at or time.monotonic() - self._full_at > seconds
 
     def sync(self, api, report=None, full=True, progress=None):
-        self.push(api, report, progress)
+        first = self.push(api, report, progress)
         self.pull(api, full)
-        self.push(api, report, progress)        # what changed here while reading
+        first = self.push(api, report, progress) or first       # what changed here while reading
+        if len(self.pending) >= MANY:
+            self.save()
+        if first is not None:
+            raise first

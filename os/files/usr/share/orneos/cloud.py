@@ -1,4 +1,6 @@
 """Shared helpers for the Orneos desktop: the app password Connect stored, OCS and DAV."""
+import html
+import http.client
 import json
 import mimetypes
 import os
@@ -54,6 +56,14 @@ def account():
     return server.rstrip("/"), user, password
 
 
+def account_now(before):
+    """account(), for an app that watches its files. Read while they are being written again, or with the keychain just
+    locked, the account is not gone: it stays the one before until connect.json itself goes (an app that takes it for a
+    sign-out erases its copy, with what was not sent yet)."""
+    now = account()
+    return before if now is None and before is not None and CFG.exists() else now
+
+
 def auth_header(user, password):
     return "Basic " + b64encode(f"{user}:{password}".encode()).decode()
 
@@ -72,9 +82,44 @@ def _call(url, user, password, method="GET", data=None, headers=None, timeout=20
         with urllib.request.urlopen(req, timeout=timeout) as res:
             return res.status, res.read()
     except urllib.error.HTTPError as error:
-        return error.code, error.read()
-    except (urllib.error.URLError, OSError, TimeoutError):
+        return error.code, error_body(error)
+    except (OSError, http.client.HTTPException):   # no network, or cut in the middle of the answer (IncompleteRead)
         return 0, b""
+
+
+def error_body(error):
+    """What an HTTP error says; b"" when the network went while it was read."""
+    try:
+        return error.read()
+    except (OSError, http.client.HTTPException):
+        return b""
+
+
+def download(url, user, password, target, timeout=60, headers=None, opener=None):
+    """A file of the cloud to `target`, by pieces (never whole in memory), under its name once complete only. Returns the
+    status: 200, or 0 when the network went (nothing half written stays)."""
+    req = urllib.request.Request(url, headers={"Authorization": auth_header(user, password), "User-Agent": "Orneos OS",
+                                               "OCS-APIRequest": "true", "Accept": "*/*", **(headers or {})})
+    target = Path(target)
+    part = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.part")
+    try:
+        with (opener.open if opener else urllib.request.urlopen)(req, timeout=timeout) as res:
+            if res.status != 200:
+                return res.status
+            target.parent.mkdir(parents=True, exist_ok=True)
+            wanted = res.headers.get("Content-Length")
+            with open(part, "wb") as out:
+                shutil.copyfileobj(res, out, 256 * 1024)
+            if wanted and wanted.isdigit() and not res.headers.get("Content-Encoding") and part.stat().st_size != int(wanted):
+                return 0
+            os.replace(part, target)
+            return 200
+    except urllib.error.HTTPError as error:
+        return error.code
+    except (OSError, http.client.HTTPException):
+        return 0
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def _parse(raw):
@@ -182,19 +227,23 @@ def copy_to_clipboard(text: str) -> bool:
     return False
 
 
-def desktop_notify(title: str, body: str = "", icon: str = "orneos", url: str = "") -> None:
+def desktop_notify(title: str, body: str = "", icon: str = "orneos", url: str = "", on_click=None) -> None:
+    """A click opens url, or calls on_click (from a thread of its own on Orneos OS and Linux)."""
+    if on_click is None and url:
+        def on_click():
+            open_url(url)
     if not system.has_notify_send():
-        system.notify(title, body, (lambda: open_url(url)) if url else None)
+        system.notify(title, body, on_click)
         return
     lang = (os.environ.get("LANG") or "fr").split("_", 1)[0][:2]
     open_label = {"fr": "Ouvrir", "de": "Öffnen", "en": "Open"}.get(lang, "Open")
     cmd = ["notify-send", "-a", "Orneos", "-i", icon, "-h", "string:desktop-entry:eu.orneos.connect"]
-    if url:
+    if on_click:
         cmd.append(f"--action=default={open_label}")
-    cmd.append(title)
+    cmd += ["--", title]                # « -- »: a name that starts with a dash is no option
     if body:
-        cmd.append(body)
-    if not url:
+        cmd.append(html.escape(body, quote=False))      # markup for Plasma: a subject stays text
+    if not on_click:
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
     import threading
@@ -203,7 +252,7 @@ def desktop_notify(title: str, body: str = "", icon: str = "orneos", url: str = 
     def _watch():
         out = proc.stdout.read() if proc.stdout else ""
         if "default" in out:
-            open_url(url)
+            on_click()
 
     threading.Thread(target=_watch, daemon=True).start()
 

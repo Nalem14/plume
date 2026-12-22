@@ -54,6 +54,7 @@ Rectangle {
                     Icon { anchors.centerIn: parent; name: "mail"; size: 26; color: setup.c.accent }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: plume.t.mail_setup_title
                     wrapMode: Text.Wrap
@@ -62,6 +63,7 @@ Rectangle {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: plume.t.mail_setup_lead
                 wrapMode: Text.Wrap
@@ -81,6 +83,7 @@ Rectangle {
                     spacing: 10
                     Icon { name: "user"; size: 18; color: setup.c.muted }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: mail.account.address || ""
                         font.family: "Schibsted Grotesk"; font.pixelSize: 15
@@ -99,6 +102,7 @@ Rectangle {
                 Component.onCompleted: forceActiveFocus()
             }
             Text {
+                textFormat: Text.PlainText
                 visible: setup.error !== ""
                 Layout.fillWidth: true
                 text: setup.error
@@ -107,6 +111,7 @@ Rectangle {
                 color: setup.c.danger
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: plume.t.mail_separate
                 wrapMode: Text.Wrap

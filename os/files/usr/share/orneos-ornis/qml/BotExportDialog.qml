@@ -28,10 +28,11 @@ ODialog {
         return (n === 1 ? p[0] : (p[1] || p[0])).replace("%1", n)
     }
     function sizeLabel(n) {
-        return n >= 1048576 ? Math.round(n / 1048576) + " Mo" : Math.max(1, Math.round(n / 1024)) + " ko"
+        return app.sizeText(n)
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.bots_export_sub
         wrapMode: Text.Wrap
@@ -67,10 +68,12 @@ ODialog {
                               leftMargin: 14; rightMargin: 14 }
                     spacing: 3
                     Text {
+                        textFormat: Text.PlainText
                         text: choice.modelData.title
                         font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.c.text
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: choice.modelData.text
                         wrapMode: Text.Wrap
@@ -89,6 +92,7 @@ ODialog {
             Layout.fillWidth: true
             visible: (dlg.info.history || 0) > 0
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: dlg.plural(app.t.bots_export_history, dlg.info.history || 0)
                 wrapMode: Text.Wrap
@@ -100,6 +104,7 @@ ODialog {
             Layout.fillWidth: true
             visible: !!dlg.info.own_workspace && (dlg.info.workspace_files || 0) > 0
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: dlg.plural(app.t.bots_export_workspace, dlg.info.workspace_files || 0)
                       .replace("%2", dlg.sizeLabel(dlg.info.workspace_size || 0))
@@ -109,6 +114,7 @@ ODialog {
             OSwitch { id: workspaceSwitch }
         }
         Text {
+            textFormat: Text.PlainText
             visible: !dlg.info.own_workspace
             Layout.fillWidth: true
             text: app.t.bots_export_workspace_elsewhere
@@ -118,6 +124,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.bots_export_never
         wrapMode: Text.Wrap

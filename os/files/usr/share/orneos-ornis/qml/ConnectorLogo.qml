@@ -28,6 +28,7 @@ Item {
         border.width: picture.status === Image.Ready && !theme.dark ? 1 : 0
         border.color: logo.c.line
         Text {
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             visible: picture.status !== Image.Ready
             text: (logo.name || "?").trim().charAt(0).toUpperCase()

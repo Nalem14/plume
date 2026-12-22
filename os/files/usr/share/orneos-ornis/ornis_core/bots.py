@@ -13,6 +13,7 @@ from PySide6.QtCore import Property, QObject, QStandardPaths, Qt, QTimer, QUrl, 
 import ornis_bots
 import ornis_cron
 from ornis_core.rows import Rows
+from ornis_core.words import said
 import ornis_gateway
 
 # Automatic peer replies without a human message in between (stops burning quota).
@@ -343,6 +344,7 @@ class Bots(QObject):
                 source = "routine"
         if bg:
             rows = bg.get("rows") or rows
+            asking = asking or bool(bg.get("asked"))     # its question waits in the background too
         for w in self._workers:
             if w.bot == bid and (w.busy or w._cron_job):
                 rows = w._items.rows
@@ -354,8 +356,9 @@ class Bots(QObject):
             held = next((r for r in reversed(rows) if r.get("permission")), None)
             if held:
                 ask_text = str(held["permission"].get("title") or held.get("title") or held.get("command") or "")
-            elif getattr(code, "bot", "") == bid and getattr(code, "_asked", None):
-                q = (code._asked.get("questions") or [{}])[0]
+            else:
+                asked = (getattr(code, "_asked", None) if getattr(code, "bot", "") == bid else (bg or {}).get("asked")) or {}
+                q = (asked.get("questions") or [{}])[0]
                 ask_text = str(q.get("question") or q.get("header") or "") if isinstance(q, dict) else ""
         if rows:
             self._note_kit(bid, rows[-12:])
@@ -412,7 +415,7 @@ class Bots(QObject):
         try:
             ornis_bots.update(bot_id, {"accessory": accessory})
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
             return
         self.changed.emit()
 
@@ -484,7 +487,7 @@ class Bots(QObject):
                 "folder": folder or "",
             }, lang=self._lang())
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
             return {}
         self.changed.emit()
         self.open(created["id"])
@@ -507,7 +510,7 @@ class Bots(QObject):
                 data["face"] = face
             updated = ornis_bots.update(bot_id, data)
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
             return {}
         if data.get("title"):
             self._meet.renamed_bot(bot_id, str(data["title"]))
@@ -523,7 +526,7 @@ class Bots(QObject):
         try:
             ornis_bots.set_soul(bot_id, text)
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
             return
         self.changed.emit()
 
@@ -561,7 +564,7 @@ class Bots(QObject):
         try:
             ornis_bots.update(bot_id, {"paused": bool(paused)})
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
             return
         self.toast.emit(self._t("bots_paused_on" if paused else "bots_paused_off", ""))
         self.changed.emit()
@@ -573,7 +576,7 @@ class Bots(QObject):
         try:
             ornis_bots.update(bot_id, {"hidden": bool(hidden)})
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
             return
         self.changed.emit()
 
@@ -584,11 +587,13 @@ class Bots(QObject):
             return
         if self._code.bot == bot_id:
             self._code.clearBot()
+        self._code._close_bg_bot(bot_id)         # at work while another conversation is shown: it would write itself back
+        self.release_worker(bot_id)
         gateways = [dict(g) for g in ornis_gateway.of_bot(bot_id)]
         try:
             ornis_bots.remove(bot_id, confirm=True)
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
             return
         if gateways:
             self._meet.removed_bot(bot_id, gateways)
@@ -617,7 +622,7 @@ class Bots(QObject):
         try:
             updated = ornis_cron.patch(task_id, dict(fields or {}), self._lang())
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
             return {}
         self.changed.emit()
         return {
@@ -724,7 +729,7 @@ class Bots(QObject):
                 done = ornis_bots.export_bot(bot_id, path, kind=kind, history=history, workspace=workspace)
                 self._exported.emit(done["path"], "")
             except (ValueError, OSError) as err:
-                self._exported.emit("", str(err))
+                self._exported.emit("", said(err, self._t))
         threading.Thread(target=run, daemon=True, name="ornis-bot-export").start()
 
     def _on_exported(self, path, error):
@@ -753,7 +758,7 @@ class Bots(QObject):
             try:
                 self._imported.emit(ornis_bots.import_bot(path, fields, lang=self._lang()), "")
             except (ValueError, OSError) as err:
-                self._imported.emit(None, str(err))
+                self._imported.emit(None, said(err, self._t))
             finally:
                 spooled = Path(path)
                 if spooled.parent == ornis_bots.ROOT / ".spool":     # a copy fetched from the cloud
@@ -806,10 +811,10 @@ class Bots(QObject):
                 client.put_file(f"{self.CLOUD_DIR}/{name}", local.read_bytes())
                 self._exported.emit(f"{self.CLOUD_DIR.strip('/')}/{name}", "")
             except ValueError as err:
-                self._exported.emit("", str(err))
+                self._exported.emit("", said(err, self._t))
             except Exception as err:  # noqa: BLE001 - ornis_chat.Error, network
                 code = getattr(err, "code", None)
-                self._exported.emit("", self._t("failed_offline", "Hors ligne") if code == 0 else str(err) or "cloud")
+                self._exported.emit("", self._t("failed_offline", "Hors ligne") if code == 0 else said(err, self._t) or "cloud")
             finally:
                 try:
                     local.unlink()
@@ -1442,7 +1447,7 @@ class Bots(QObject):
         try:
             row = ornis_bots.post_group(self._group, "user", text)
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
             return False
         for mid in ornis_bots.get_group(self._group)["members"]:
             ornis_bots.update(mid, {"group_depth": 0, "peer_depth": 0})     # a human spoke: the hops start again
@@ -1461,7 +1466,7 @@ class Bots(QObject):
             g = ornis_bots.create_group({"title": title, "description": description, "members": list(members or []),
                                          "lead": lead, "reply": reply, "folder": folder})
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
             return ""
         self._resandbox(g["members"])
         self.openGroup(g["id"])
@@ -1490,7 +1495,7 @@ class Bots(QObject):
             if "folder" in (fields or {}) or "members" in (fields or {}):
                 self._resandbox(g["members"])
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
             return False
         self._reload_group()
         self.changed.emit()

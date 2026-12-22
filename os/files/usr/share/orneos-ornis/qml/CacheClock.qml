@@ -86,6 +86,7 @@ AbstractButton {
                 spacing: 8
                 Icon { name: "clock"; size: 15; color: clock.state_ === "warm" ? clock.c.muted : clock.c.saffronInk }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: clock.line
                     wrapMode: Text.Wrap
@@ -94,6 +95,7 @@ AbstractButton {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: clock.hint
                 wrapMode: Text.Wrap
@@ -109,6 +111,7 @@ AbstractButton {
                 onToggled: clock.idleToggled(checked)
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t.code_cache_idle_hint
                 wrapMode: Text.Wrap

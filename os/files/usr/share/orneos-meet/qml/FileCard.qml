@@ -70,6 +70,7 @@ AbstractButton {
                     color: card.mine ? card.c.actionText : card.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: card.file.size > 0
                     text: app.size(card.file.size)
                     font.pixelSize: 11

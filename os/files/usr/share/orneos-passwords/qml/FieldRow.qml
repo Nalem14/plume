@@ -33,6 +33,8 @@ AbstractButton {
         if (hovered && secret) peek.restart()
         else { peek.stop(); peekShown = false }
     }
+    // out of sight (another network, the lock): dots again when it comes back
+    onVisibleChanged: if (!visible) { revealed = false; peekShown = false; peek.stop() }
     Timer { id: peek; interval: 550; onTriggered: field.peekShown = true }
 
     background: Rectangle {
@@ -52,6 +54,7 @@ AbstractButton {
             Layout.leftMargin: 16
             spacing: 3
             Text {
+                textFormat: Text.PlainText
                 text: field.label
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13
                 color: field.c.muted

@@ -65,6 +65,7 @@ Rectangle {
                     spacing: 6
                     Icon { name: "code"; size: 16; color: pane.c.famCommunicate }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: pane.title || app.t.preview_title
                         elide: Text.ElideRight
@@ -80,6 +81,7 @@ Rectangle {
                         border.width: 1; border.color: pane.c.line
                         Text {
                             id: langText
+                            textFormat: Text.PlainText
                             anchors.centerIn: parent
                             text: pane.lang
                             font.family: "JetBrains Mono"; font.pixelSize: 11
@@ -116,6 +118,7 @@ Rectangle {
                                     contentItem: Item {
                                         Text {
                                             id: tLbl
+                                            textFormat: Text.PlainText
                                             anchors.centerIn: parent
                                             text: tBtn.modelData.label
                                             font.family: "Schibsted Grotesk"; font.pixelSize: 12
@@ -197,6 +200,7 @@ Rectangle {
                         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
                         spacing: 12
                         Text {
+                            textFormat: Text.PlainText
                             Layout.alignment: Qt.AlignTop
                             text: {
                                 const n = Math.max(1, (pane.code || "").split("\n").length)

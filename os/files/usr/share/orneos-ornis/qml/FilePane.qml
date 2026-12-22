@@ -198,6 +198,7 @@ Rectangle {
                             color: pane.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: row.modelData.sizeText
                             font.family: "JetBrains Mono"; font.pixelSize: 11
                             color: pane.c.faint
@@ -369,6 +370,7 @@ Rectangle {
                 required property int index
                 width: ListView.view.width
                 Text {
+                    textFormat: Text.PlainText
                     width: lines.gutter; rightPadding: 10
                     horizontalAlignment: Text.AlignRight
                     text: index + 1
@@ -386,6 +388,7 @@ Rectangle {
                 }
             }
             footer: Text {
+                textFormat: Text.PlainText
                 visible: !!pane.info.truncated
                 width: lines.width; height: visible ? 30 : 0
                 leftPadding: lines.gutter; verticalAlignment: Text.AlignVCenter
@@ -423,6 +426,7 @@ Rectangle {
                     Icon { anchors.centerIn: parent; name: glyphIcon(pane.info.kind); size: 32; color: glyphColor(pane.info.kind) }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     text: pane.info.missing ? app.t.path_missing.replace("%1", pane.info.name || "") : app.t.lp_no_preview
@@ -431,6 +435,7 @@ Rectangle {
                     color: pane.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: !pane.info.missing
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
@@ -544,9 +549,9 @@ Rectangle {
                 OButton { kind: "secondary"; iconName: "close"; tip: app.t.lp_close; onClicked: large.close() }
             }
             OButton { anchors.left: parent.left; anchors.leftMargin: 12; anchors.verticalCenter: parent.verticalCenter
-                      kind: "secondary"; iconName: "chevronLeft"; tip: app.t.lp_back; onClicked: pane.siblingImage(-1) }
+                      kind: "secondary"; iconName: "chevronLeft"; tip: app.t.img_previous; onClicked: pane.siblingImage(-1) }
             OButton { anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter
-                      kind: "secondary"; iconName: "chevronRight"; onClicked: pane.siblingImage(1) }
+                      kind: "secondary"; iconName: "chevronRight"; tip: app.t.img_next; onClicked: pane.siblingImage(1) }
         }
     }
 }

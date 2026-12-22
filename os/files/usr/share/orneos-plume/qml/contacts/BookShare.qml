@@ -84,12 +84,14 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.topMargin: 8
         text: plume.t.book_shared_with
         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
         color: theme.c.muted
     }
     Text {
+        textFormat: Text.PlainText
         visible: !dialog.loading && dialog.shares.length === 0
         text: plume.t.book_share_none
         font.family: "Schibsted Grotesk"; font.pixelSize: 14

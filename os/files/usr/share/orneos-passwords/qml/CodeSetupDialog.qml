@@ -20,6 +20,7 @@ ODialog {
         entryId = id || ""
         uri = ""
         candidates = []
+        finder.text = ""
         if (value)
             take(value)
         open()
@@ -31,7 +32,7 @@ ODialog {
         uri = found.uri
         now = found
         if (!entryId)
-            candidates = vault.forOtp(found.uri)
+            candidates = vault.forOtp(found.uri, finder.text)
     }
     function attach(id) {
         vault.addCode(id, uri)
@@ -56,6 +57,7 @@ ODialog {
         Layout.fillWidth: true
         spacing: 12
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: dialog.now.issuer || dialog.now.account ? [dialog.now.issuer, dialog.now.account].filter(x => x).join(" · ") : app.t.otp_found
             font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
@@ -64,6 +66,7 @@ ODialog {
         RowLayout {
             spacing: 14
             Text {
+                textFormat: Text.PlainText
                 text: (dialog.now.code || "").replace(/^(\d{3})(\d{3,})$/, "$1 $2")
                 font.family: "JetBrains Mono"; font.pixelSize: 30; font.weight: Font.Medium; font.letterSpacing: 1
                 color: theme.c.text
@@ -72,6 +75,7 @@ ODialog {
             OButton { kind: "quiet"; iconName: "copy"; text: app.t.copy; onClicked: app.copy(dialog.now.code || "", "code") }
         }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: app.t.otp_check
             wrapMode: Text.WordWrap
@@ -82,11 +86,21 @@ ODialog {
 
         // where it goes (a link from the browser: the entries of that site first)
         Text {
+            textFormat: Text.PlainText
             visible: !dialog.entryId
             Layout.topMargin: 6
             text: app.t.otp_where
             font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
             color: theme.c.muted
+        }
+        // named otherwise than the code: found by hand
+        OTextField {
+            id: finder
+            visible: !dialog.entryId
+            Layout.fillWidth: true
+            iconName: "search"
+            placeholderText: app.t.search
+            onTextChanged: if (dialog.uri) dialog.candidates = vault.forOtp(dialog.uri, text)
         }
         Repeater {
             model: dialog.entryId ? [] : dialog.candidates
@@ -104,10 +118,10 @@ ODialog {
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 0
-                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: pick.modelData.label; font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.DemiBold; color: theme.c.text }
-                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: pick.modelData.username; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.muted }
+                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; text: pick.modelData.label; font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.DemiBold; color: theme.c.text }
+                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; text: pick.modelData.username; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.muted }
                     }
-                    Text { Layout.rightMargin: 10; text: app.t.otp_add_here; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.c.accent }
+                    Text { textFormat: Text.PlainText; Layout.rightMargin: 10; text: pick.modelData.code ? app.t.otp_replace_here : app.t.otp_add_here; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: pick.modelData.code ? theme.c.saffronInk : theme.c.accent }
                 }
             }
         }

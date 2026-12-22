@@ -61,6 +61,7 @@ Rectangle {
                 height: 48
                 readonly property date day: new Date(parent.data_.day + "T00:00")
                 Text {
+                    textFormat: Text.PlainText
                     anchors.bottom: parent.bottom; anchors.bottomMargin: 8
                     text: D.capitalize(list.loc.toString(parent.day, parent.day.getFullYear() === new Date().getFullYear() ? "dddd d MMMM" : "dddd d MMMM yyyy"))
                     font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.DemiBold
@@ -82,6 +83,7 @@ Rectangle {
                     spacing: 14
                     leftPadding: 8
                     Text {
+                        textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
                         width: 110
                         text: item.occ.task ? (item.occ.time || plume.t.task_due)
@@ -101,6 +103,7 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         width: item.width - 180
                         Text {
+                            textFormat: Text.PlainText
                             width: parent.width
                             text: item.occ.title || plume.t.untitled
                             elide: Text.ElideRight
@@ -109,6 +112,7 @@ Rectangle {
                             color: list.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: text !== ""
                             width: parent.width
                             text: item.occ.task ? plume.t.task_in.replace("%1", item.occ.listName || plume.t.tasks_app)
@@ -124,6 +128,7 @@ Rectangle {
     }
 
     Text {
+        textFormat: Text.PlainText
         anchors.centerIn: parent
         visible: list.items.length === 0
         text: list.emptyText

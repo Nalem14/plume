@@ -4,6 +4,7 @@ The account is the app password of Orneos Connect (cloud.account()); its files a
 reconnecting or signing out elsewhere shows here without a restart. A link Ornis gives opens where it lives:
 a note in Notes, a task in Tâches, a mail in Plume (links.py), a page of the cloud through the single sign-on.
 """
+import html
 import json
 import os
 import re
@@ -27,6 +28,7 @@ from ornis_core.strings import language, strings
 
 CONFIG = cloud.CFG.parent / "ornis.json"
 PREFS = {
+    "account": "",                      # whose conversations the lists below name (another account: they are emptied)
     "browser_keychain": False,          # the Code sessions may use the Trousseau in their browser (asked once)
     "browser_keychain_bots": [],        # the bots allowed once: here, out of reach of their sandbox (not in their profile)
     "local_tools": True,
@@ -70,7 +72,31 @@ PREFS = {
 }
 TEXT_SIZES = {"small": 14, "normal": 15, "large": 17}
 WIDTHS = {"narrow": 680, "normal": 780, "wide": 1000}
-_FENCE_RE = re.compile(r"```([A-Za-z0-9_+.-]*)[ \t]*\n([\s\S]*?)(?:```|$)")
+_FENCE_LINE = re.compile(r"([ \t]*)(`{3,}(?=[^`\n]*$)|~{3,})[ \t]*(.*?)[ \t]*$")
+
+
+def fences(text):
+    """The code blocks of a reply: (start, end, language, code), read line by line as Markdown does: « ```js title=x »,
+    « ~~~ », a block of four marks that shows three, one in a list (its indent left out), the last one still being
+    written. A pattern took the end of such a block for the start of one: code read as prose, and prose as code."""
+    out, at, opened = [], 0, None
+    for line in text.splitlines(keepends=True):
+        bare = line.rstrip("\r\n")
+        m = _FENCE_LINE.match(bare)
+        if opened is None:
+            if m:
+                word = re.match(r"\{?\.?([A-Za-z0-9_+#.-]*)", m.group(3)).group(1)
+                opened = (at, len(m.group(1)), m.group(2), word, [])
+        elif m and not m.group(3) and m.group(2)[0] == opened[2][0] and len(m.group(2)) >= len(opened[2]):
+            out.append((opened[0], at + len(bare), opened[3], "".join(opened[4])))
+            opened = None
+        else:
+            lead = len(line) - len(line.lstrip(" \t"))
+            opened[4].append(line[min(lead, opened[1]):])
+        at += len(line)
+    if opened is not None:
+        out.append((opened[0], len(text), opened[3], "".join(opened[4])))
+    return out
 
 
 def initials(name):
@@ -99,7 +125,7 @@ def _shown_code(code):
 # Web sources cited by the agent (« [site](url) », ornis/agent PERSONA) become numbered marks [1] [2], one number per
 # address in the whole reply, as the other assistants show them; a link to the cloud or written in the sentence
 # (more than five words) stays a link. The mark keeps its address: a click opens it, hovering shows the site.
-_CITE_RE = re.compile(r"(?:\(\s*)?\[([^\]\n]{1,48})\]\((https?://[^)\s]+)\)(?:\s*\))?")
+_CITE_RE = re.compile(r"(?:\(\s*)?\[([^\]\n]{1,48})\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)(?:\s*\))?")      # …/wiki/Paris_(Texas)
 _cloud_host = {}
 
 
@@ -262,7 +288,10 @@ def _resolve_local(ref: str, bases) -> Path | None:
     raw = re.sub(r":\d+(?::\d+)?$", "", str(ref or "").strip().strip("`"))
     if not raw:
         return None
-    path = Path(raw).expanduser()
+    try:
+        path = Path(raw).expanduser()
+    except RuntimeError:                         # « ~someone/… »: nobody of that name here
+        return None
     tries = [path] if path.is_absolute() else [Path(b) / path for b in bases if b] + [Path.home() / path]
     for candidate in tries:
         try:
@@ -314,9 +343,42 @@ _MD_IMAGE = re.compile(r"!\[([^\]]*)\]\(\s*<?([^)>\s]+)>?\s*\)")
 
 def _local_images_as_paths(text: str) -> str:
     """![plan](img/plan.png) of a reply: Qt would draw a broken picture (a relative file it cannot find). It becomes
-    the path as a link (`img/plan.png`), and the picture is shown under the reply (localImages)."""
-    return _MD_IMAGE.sub(lambda m: m.group(0) if re.match(r"^(?:https?|data|qrc):", m.group(2), re.I)
-                         else "`" + unquote(m.group(2).replace("file://", "")) + "`", text)
+    the path as a link (`img/plan.png`), and the picture is shown under the reply (localImages). One from the web
+    becomes its link (_no_remote_pictures says why)."""
+    def swap(m):
+        if re.match(r"^(?:data|qrc):", m.group(2), re.I):
+            return m.group(0)
+        if re.match(r"^https?:", m.group(2), re.I):
+            return f"[{m.group(1).strip() or 'image'}]({m.group(2)})"
+        return "`" + unquote(m.group(2).replace("file://", "")) + "`"
+    return _MD_IMAGE.sub(swap, text)
+
+
+def _no_remote_pictures(doc: QTextDocument):
+    """A picture from elsewhere never leaves with the reply: Qt would fetch it as soon as the text is drawn, so a page
+    or a mail that makes Ornis write ![x](https://elsewhere/?what-it-read) would send it there with nobody clicking.
+    The usual form is already a link (_local_images_as_paths); what is left (a reference, HTML) becomes its address."""
+    found = []
+    block = doc.begin()
+    while block.isValid():
+        it = block.begin()
+        while not it.atEnd():
+            frag = it.fragment()
+            if frag.isValid() and frag.charFormat().isImageFormat():
+                name = frag.charFormat().toImageFormat().name()
+                if not re.match(r"^(?:data|qrc):", name, re.I):
+                    found.append((frag.position(), frag.length(), name))
+            it += 1
+        block = block.next()
+    cursor = QTextCursor(doc)
+    for at, length, name in reversed(found):
+        cursor.setPosition(at)
+        cursor.setPosition(at + length, QTextCursor.MoveMode.KeepAnchor)
+        fmt = QTextCharFormat()
+        if re.match(r"^https?:", name, re.I):
+            fmt.setAnchor(True)
+            fmt.setAnchorHref(name)
+        cursor.insertText(name if len(name) < 60 else name[:57] + "…", fmt)
 
 
 def _local_kind(ext: str) -> str:
@@ -412,15 +474,34 @@ class App(QObject):
         for path in (cloud.CFG, cloud.TOKEN):
             if path.exists() and str(path) not in self._watcher.files():
                 self._watcher.addPath(str(path))
-        account = cloud.account()
+        account = cloud.account_now(self._account)
         if account != self._account:
             self._account = account
             self._profile = {}
+            _cloud_host.clear()
+            self._own_lists(account)
             self.accountChanged.emit()
             if account:
-                threading.Thread(target=lambda: self._profileRead.emit(cloud.userinfo(*account)), daemon=True).start()
+                threading.Thread(target=lambda: self._profileRead.emit((account, cloud.userinfo(*account))), daemon=True).start()
 
-    def _set_profile(self, profile):
+    def _own_lists(self, account):
+        """The pinned, archived, rated… conversations kept here for offline are one account's: never shown to another one,
+        nor sent to its cloud."""
+        who = f"{account[0]}|{account[1]}" if account else ""
+        before = str(self.pref("account") or "")
+        if not who or who == before:
+            return
+        if before:
+            for key in ("session", "pinned", "pins_dirty", "pins_synced", "archived", "archived_dirty", "votes", "ephemeral",
+                        "session_modes", "sections_folded"):
+                self._prefs[key] = self._config[key] = PREFS[key]
+        self._prefs["account"] = self._config["account"] = who
+        self._write()
+
+    def _set_profile(self, read):
+        account, profile = read
+        if account != self._account:
+            return                      # another account meanwhile
         self._profile = {"name": (profile or {}).get("displayname") or "", "email": (profile or {}).get("email") or ""}
         self.accountChanged.emit()
 
@@ -449,6 +530,10 @@ class App(QObject):
     def lang(self):
         return self._lang
 
+    @Slot(float, result=str)
+    def sizeText(self, size):
+        return _size_text(int(size or 0), self._lang)
+
     @Slot(str, int, result=str)
     def plural(self, key, count):
         one, _, many = self._t.get(key, "").partition("|")
@@ -475,8 +560,7 @@ class App(QObject):
 
     def _write(self):
         try:
-            CONFIG.parent.mkdir(parents=True, exist_ok=True)
-            CONFIG.write_text(json.dumps(self._config))
+            system.private_write(CONFIG, json.dumps(self._config))      # whole or not at all
         except OSError:
             pass
 
@@ -927,7 +1011,7 @@ class App(QObject):
             return cached
         out, seen = [], set()
         for ref in _image_refs(raw):
-            found = _resolve_local(ref, bases)
+            found = self._find_local(ref, bases)
             if found is None or not found.is_file() or str(found) in seen:
                 continue
             seen.add(str(found))
@@ -938,6 +1022,18 @@ class App(QObject):
         while len(self._images) > 300:
             self._images.pop(next(iter(self._images)))
         return out
+
+    def _find_local(self, ref, bases):
+        """_resolve_local, asked again only now and then: a reply being written is read at each step, and a picture that is
+        not there yet had the folders walked every time."""
+        now, known = time.monotonic(), self.__dict__.setdefault("_found_local", {})
+        found, until = known.get((ref, bases), (None, 0))
+        if now > until or (found is not None and not found.exists()):
+            found = _resolve_local(ref, bases)
+            known[(ref, bases)] = (found, now + (60 if found else 4))
+            while len(known) > 400:
+                known.pop(next(iter(known)))
+        return found
 
     @Slot(str)
     def openCloud(self, path):
@@ -1003,6 +1099,7 @@ class App(QObject):
         doc.setIndentWidth(22)
         doc.setMarkdown(_short_paths(_local_images_as_paths(ornis_chat.plain_math(text or ""))),
                         QTextDocument.MarkdownFeature.MarkdownDialectGitHub)
+        _no_remote_pictures(doc)
         cursor = QTextCursor(doc)
         tables, codes = [], []                     # code blocks: [last block position, their text]
         block = doc.begin()
@@ -1105,16 +1202,16 @@ class App(QObject):
     def _message_blocks(self, raw):
         raw = split_followups(raw)[0]     # its « → … » line: buttons, not text
         numbers = {}                    # the reply's web sources: one number per address, in order
-        if "```" not in raw:
+        cuts = fences(raw)
+        if not cuts:
             return [_prose(number_sources(raw, numbers))] if raw.strip() else []
         blocks = []
         pos = 0
-        for m in _FENCE_RE.finditer(raw):
-            before = raw[pos:m.start()].strip("\n")
+        for start, end, lang, code in cuts:
+            before = raw[pos:start].strip("\n")
             if before.strip():
                 blocks.append(_prose(number_sources(before, numbers)))
-            lang = (m.group(1) or "").strip()
-            code = m.group(2).rstrip("\n")
+            code = code.rstrip("\n")
             low = lang.lower()
             previewable = low in ("markdown", "md", "html", "svg", "mermaid", "json", "csv", "txt", "python", "py", "js", "ts", "sh", "bash", "sql", "css", "qml", "php") or len(code.splitlines()) >= 4
             kind = artifact_kind(low, code)
@@ -1131,7 +1228,7 @@ class App(QObject):
                 "artifact": kind,
                 "title": artifact_title(kind, code, self._t) if kind else "",
             })
-            pos = m.end()
+            pos = end
         tail = raw[pos:].strip("\n")
         if tail.strip():
             blocks.append(_prose(number_sources(tail, numbers)))
@@ -1235,7 +1332,8 @@ class App(QObject):
             system.notify(str(title or "Ornis"), body[:180], lambda: self._clicked.emit(session_id))
             return
         cmd = ["notify-send", "--app-name=Ornis", "--icon=eu.orneos.ornis", "--hint=string:desktop-entry:eu.orneos.assistant",
-               f"--action=default={self._t['open']}", "--wait", str(title or "Ornis"), body[:180] + ("…" if len(body) > 180 else "")]
+               f"--action=default={self._t['open']}", "--wait",
+               "--", str(title or "Ornis"), html.escape(body[:180] + ("…" if len(body) > 180 else ""), quote=False)]
 
         def run():
             try:

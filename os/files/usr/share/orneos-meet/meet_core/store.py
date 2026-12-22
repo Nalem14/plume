@@ -53,6 +53,10 @@ class Store:
                 self.db.execute("DELETE FROM messages")
                 self.set_meta("gapless", "1")
 
+    def close(self):
+        with self.lock:
+            self.db.close()
+
     # ---- meta --------------------------------------------------------------------------------------------
     def meta(self, key, default=""):
         with self.lock:
@@ -110,8 +114,10 @@ class Store:
                                    (token, limit)).fetchall()
         return [json.loads(r[0]) for r in reversed(rows)]
 
-    def put_messages(self, token, messages):
-        if not messages:
+    def put_messages(self, token, messages, updates=()):
+        """updates: messages changed (a reaction, an edit), written over the copy kept here only. One older than this
+        copy never enters it: it would stand alone at its start, and what is between was never asked again."""
+        if not messages and not updates:
             return
         with self.lock:
             self.db.execute("BEGIN")
@@ -124,6 +130,8 @@ class Store:
                     ref = m.get("referenceId")
                     if ref:
                         self.db.execute("DELETE FROM outbox WHERE ref = ?", (ref,))
+                for m in updates:
+                    self.db.execute("UPDATE messages SET data = ? WHERE token = ? AND id = ?", (json.dumps(m), token, int(m["id"])))
                 # only the last KEEP stay on this computer
                 self.db.execute("DELETE FROM messages WHERE token = ? AND id NOT IN "
                                 "(SELECT id FROM messages WHERE token = ? ORDER BY id DESC LIMIT ?)",
@@ -199,16 +207,23 @@ class Store:
             self.db.execute("DELETE FROM messages WHERE token = ?", (token,))
         self.put_messages(token, messages)
 
+    def message(self, token, message_id):
+        with self.lock:
+            row = self.db.execute("SELECT data FROM messages WHERE token = ? AND id = ?", (token, int(message_id))).fetchone()
+        return json.loads(row[0]) if row else None
+
     def last_id(self, token):
         with self.lock:
             row = self.db.execute("SELECT MAX(id) FROM messages WHERE token = ?", (token,)).fetchone()
         return int(row[0] or 0)
 
     # ---- outbox ------------------------------------------------------------------------------------------
-    def queue(self, token, text, reply_to=0, silent=False, reply_token=""):
-        """reply_token: a private reply's conversation of origin (kept with the message: sent after a restart too)."""
+    def queue(self, token, text, reply_to=0, silent=False, reply_token="", **more):
+        """reply_token: a private reply's conversation of origin (kept with the message: sent after a restart too).
+        more: thread (an answer in a thread), title (the first message of one), file (a file of this computer to share,
+        `message` its caption) with name, mime, voice, and path once it is in the cloud."""
         ref = uuid.uuid4().hex
-        body = {"message": text, "replyTo": reply_to, "silent": silent}
+        body = {"message": text, "replyTo": reply_to, "silent": silent, **{k: v for k, v in more.items() if v}}
         if reply_token:
             body["replyToToken"] = reply_token
         with self.lock:
@@ -224,6 +239,13 @@ class Store:
                 rows = self.db.execute("SELECT * FROM outbox ORDER BY at, rowid").fetchall()
         return [{"ref": r["ref"], "token": r["token"], "at": r["at"], "tries": r["tries"], "failed": bool(r["failed"]),
                  **json.loads(r["body"])} for r in rows]
+
+    def note(self, ref, **more):
+        """Something to remember about a message on its way (the cloud's path of a file sent, not shared yet)."""
+        with self.lock:
+            row = self.db.execute("SELECT body FROM outbox WHERE ref = ?", (ref,)).fetchone()
+            if row:
+                self.db.execute("UPDATE outbox SET body = ? WHERE ref = ?", (json.dumps({**json.loads(row[0]), **more}), ref))
 
     def sent(self, ref):
         with self.lock:

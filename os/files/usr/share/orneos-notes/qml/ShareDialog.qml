@@ -43,6 +43,7 @@ ODialog {
     Timer { id: debounce; interval: 350; onTriggered: { dialog.searching = true; notes.findRecipients(dialog.key, search.text) } }
 
     Text {
+        textFormat: Text.PlainText
         visible: dialog.received
         Layout.fillWidth: true
         text: app.t.shared_by.replace("%1", dialog.from.owner || "") + "\n" + (dialog.from.editable ? app.t.shared_by_edit : app.t.shared_by_read)
@@ -63,6 +64,7 @@ ODialog {
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: !dialog.received
         Layout.fillWidth: true
         text: app.t.share_lead
@@ -72,6 +74,7 @@ ODialog {
         color: dialog.c.muted
     }
     Text {
+        textFormat: Text.PlainText
         visible: !notes.online
         Layout.fillWidth: true
         text: app.t.error_offline_action
@@ -111,6 +114,7 @@ ODialog {
                     implicitWidth: 30; implicitHeight: 30; radius: 15
                     color: dialog.c.tint
                     Text {
+                        textFormat: Text.PlainText
                         visible: person.modelData.type === 0
                         anchors.centerIn: parent
                         text: (w => (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : "")).toUpperCase())(String(person.modelData.name || "?").trim().split(/\s+/))
@@ -125,20 +129,22 @@ ODialog {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 0
-                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: person.modelData.name; font.family: "Schibsted Grotesk"; font.pixelSize: 15; color: dialog.c.text }
+                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; text: person.modelData.name; font.family: "Schibsted Grotesk"; font.pixelSize: 15; color: dialog.c.text }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                         text: dialog.kindOf(person.modelData.type) || person.modelData.sub || person.modelData.with
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: dialog.c.muted
                     }
                 }
-                Text { Layout.rightMargin: 10; text: app.t.share_add; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: dialog.c.accent }
+                Text { textFormat: Text.PlainText; Layout.rightMargin: 10; text: app.t.share_add; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: dialog.c.accent }
             }
         }
     }
 
     Text {
+        textFormat: Text.PlainText
         visible: dialog.people.length > 0
         Layout.topMargin: 4
         text: app.t.shared_with
@@ -153,6 +159,7 @@ ODialog {
             spacing: 10
             Icon { name: modelData.type === 0 ? "user" : modelData.type === 4 ? "mail" : "people"; size: 18; color: dialog.c.muted }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: modelData.name + (dialog.kindOf(modelData.type) ? "  ·  " + dialog.kindOf(modelData.type) : "")
                 elide: Text.ElideRight

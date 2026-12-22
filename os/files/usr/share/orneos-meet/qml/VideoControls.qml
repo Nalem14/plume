@@ -76,6 +76,7 @@ Item {
                 color: Qt.alpha("#050B16", 0.86)
                 Text {
                     id: hoverTime
+                    textFormat: Text.PlainText
                     anchors.centerIn: parent
                     text: app.duration(Math.floor(parent.t / 1000))
                     font.pixelSize: 11; font.weight: Font.DemiBold; font.features: { "tnum": 1 }; color: "white"
@@ -115,6 +116,7 @@ Item {
                 onClicked: bar.audio.muted = !bar.audio.muted
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.leftMargin: 4
                 text: app.duration(Math.floor((seekArea.pressed ? seekArea.at : bar.player.position) / 1000))
                       + (bar.length > 0 ? "  /  " + app.duration(Math.round(bar.length / 1000)) : "")

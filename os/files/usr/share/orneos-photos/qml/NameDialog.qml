@@ -34,11 +34,20 @@ ODialog {
             photos.shareWith(ids, text)
             win.clearChoice()
         } else if (mode === "album-rename") photos.renameAlbum(ref, text)
-        else photos.renamePerson(ref, text)
+        else {
+            const other = photos.personNamed(text, ref)
+            if (other) {
+                const person = ref
+                samePerson.ask(app.t.person_same_title.replace("%1", text), app.t.person_same_text,
+                               [{ id: "cancel", text: app.t.cancel }, { id: "yes", text: app.t.person_same_yes, kind: "primary" }],
+                               () => photos.mergePerson(person, other))
+            } else photos.renamePerson(ref, text)
+        }
         close()
     }
 
     Text {
+        textFormat: Text.PlainText
         visible: (dialog.mode === "album-new" || dialog.mode === "share") && dialog.ids.length > 0
         Layout.fillWidth: true
         text: app.plural(dialog.mode === "share" ? "share_album_lead" : "album_new_with", dialog.ids.length)
@@ -52,6 +61,7 @@ ODialog {
         placeholderText: dialog.mode === "person" ? app.t.person_name_placeholder : app.t.album_name_placeholder
         onAccepted: dialog.accept()
     }
+    ChoiceDialog { id: samePerson }
     footer: [
         Item { Layout.fillWidth: true },
         OButton { text: app.t.cancel; onClicked: dialog.close() },

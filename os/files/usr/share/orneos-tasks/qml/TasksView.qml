@@ -34,9 +34,16 @@ Item {
         selected = key
         if (inspect) inspected = key
     }
+    // a list or a view asked for (a shortcut, the menu): the search, if any, gives way
+    function go(view) { sidebar.setSearch(""); tasks.setView(view) }
     function remove(keys) {
         if (!keys.length) return
         if (keys.indexOf(inspected) >= 0) inspected = ""
+        // the next task takes the selection, so that the keyboard goes on from there
+        const at = tasks.rows.findIndex(r => keys.indexOf(r.key) >= 0)
+        const next = at < 0 ? null : tasks.rows.slice(at).concat(tasks.rows.slice(0, at).reverse())
+                                          .find(r => !r.empty && keys.indexOf(r.key) < 0 && keys.indexOf(tasks.detail(r.key).parentKey) < 0)
+        if (keys.indexOf(selected) >= 0) selected = next ? next.key : ""
         tasks.delete(keys)
         list.chosen = []
     }
@@ -64,7 +71,7 @@ Item {
         function onShowRequested(ref) { const k = tasks.resolve(ref); if (k) win.select(k, true) }
         function onActionRequested(action, value) {
             if (action === "new") { win.bringUp(); list.focusAdd() }
-            else if (action === "view") tasks.setView(value)
+            else if (action === "view") win.go(value)
             else if (action === "search") sidebar.setSearch(value)
         }
     }
@@ -77,21 +84,24 @@ Item {
             else if (message) toast.show(message)
         }
         function onViewChanged() { list.editing = "" }
+        // deleted on another device: its details go with it
+        function onChanged() { if (win.inspected && !tasks.detail(win.inspected).key) win.inspected = "" }
     }
 
     Shortcut { sequence: "Ctrl+N"; enabled: win.shown; onActivated: list.focusAdd() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: win.shown; onActivated: listDialog.ask(null) }
     Shortcut { sequence: "Ctrl+F"; enabled: win.shown; onActivated: sidebar.focusSearch() }
     Shortcut { sequence: "Ctrl+,"; enabled: win.shown; onActivated: settings.open() }
-    Shortcut { sequence: "Ctrl+1"; enabled: win.shown && win.viewKeys; onActivated: tasks.setView("today") }
-    Shortcut { sequence: "Ctrl+2"; enabled: win.shown && win.viewKeys; onActivated: tasks.setView("scheduled") }
-    Shortcut { sequence: "Ctrl+3"; enabled: win.shown && win.viewKeys; onActivated: tasks.setView("all") }
-    Shortcut { sequence: "Ctrl+4"; enabled: win.shown && win.viewKeys; onActivated: tasks.setView("flagged") }
+    Shortcut { sequence: "Ctrl+1"; enabled: win.shown && win.viewKeys; onActivated: win.go("today") }
+    Shortcut { sequence: "Ctrl+2"; enabled: win.shown && win.viewKeys; onActivated: win.go("scheduled") }
+    Shortcut { sequence: "Ctrl+3"; enabled: win.shown && win.viewKeys; onActivated: win.go("all") }
+    Shortcut { sequence: "Ctrl+4"; enabled: win.shown && win.viewKeys; onActivated: win.go("flagged") }
     Shortcut { sequence: "Ctrl+Shift+F"; enabled: win.shown && win.selected !== ""; onActivated: tasks.toggleFlag(win.selected) }
     Shortcut { sequence: "Ctrl+T"; enabled: win.shown && win.selected !== ""; onActivated: tasks.setDue(list.targets(), "today") }
     Shortcut { sequence: "Ctrl+W"; enabled: win.visible; onActivated: win.closeWanted() }
     Shortcut { sequence: "F5"; enabled: win.shown; onActivated: tasks.refresh() }
-    Shortcut { sequence: "Ctrl+/"; enabled: win.shown; onActivated: shortcutsDialog.open() }
+    function openShortcuts() { shortcutsDialog.open() }
+    Shortcut { sequences: ["Ctrl+/", "F1"]; enabled: win.shown; onActivated: win.openShortcuts() }
 
     RowLayout {
         anchors.fill: parent
@@ -166,7 +176,7 @@ Item {
 
     Toast { id: toast }
     ProblemDialog { id: problem }
-    ListDialog { id: listDialog }
+    ListDialog { id: listDialog; onMade: sidebar.setSearch("") }
     MoveDialog { id: moveDialog }
     LinkPicker {
         id: linkPicker
@@ -180,7 +190,10 @@ Item {
     ListShareDialog { id: shareDialog }
     NameDialog { id: nameDialog }
     SectionDialog { id: sectionDialog }
-    SmartListDialog { id: smartDialog }
+    SmartListDialog {
+        id: smartDialog
+        onRemoved: rule => toast.show(app.t.smart_deleted.replace("%1", rule.name), app.t.undo, () => tasks.saveSmartList(rule), 8)
+    }
     ShortcutsDialog { id: shortcutsDialog; viewKeys: win.viewKeys }
     SettingsDialog { id: settings }
 }

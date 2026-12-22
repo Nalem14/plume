@@ -76,6 +76,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.bottomMargin: 12; Layout.topMargin: 4
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 Layout.leftMargin: 4
                 text: app.t.app_name
@@ -84,6 +85,7 @@ Rectangle {
                 color: side.c.famCommunicate
             }
             Text {
+                textFormat: Text.PlainText
                 visible: meet.state === "offline"
                 text: app.t.offline
                 font.pixelSize: 12; color: side.c.saffronInk
@@ -99,7 +101,7 @@ Rectangle {
                 iconName: "search"
                 placeholderText: app.t.search_conversations
                 onTextChanged: meet.setQuery(text)
-                Keys.onDownPressed: list.forceActiveFocus()
+                Keys.onDownPressed: { list.forceActiveFocus(); if (list.currentIndex < 0 || !list.go(0)) { list.currentIndex = -1; list.go(1) } }
                 Keys.onReturnPressed: { const r = meet.rooms.find(x => !x.header); if (r) side.openRoom(r.token) }
             }
             OButton {
@@ -197,7 +199,7 @@ Rectangle {
                         spacing: 6
                         Rectangle { Layout.leftMargin: 9; implicitWidth: 7; implicitHeight: 7; radius: 3.5; color: tagChip.tone }
                         Text { textFormat: Text.PlainText; text: tagChip.modelData.name; font.pixelSize: 12; color: side.c.text }
-                        Text { Layout.rightMargin: 9; visible: tagChip.modelData.count > 0; text: tagChip.modelData.count; font.pixelSize: 11; color: side.c.faint }
+                        Text { textFormat: Text.PlainText; Layout.rightMargin: 9; visible: tagChip.modelData.count > 0; text: tagChip.modelData.count; font.pixelSize: 11; color: side.c.faint }
                     }
                 }
             }
@@ -221,7 +223,7 @@ Rectangle {
                 visible: meet.filter !== "all" && !side.showThreads
                 implicitHeight: 20; implicitWidth: allText.implicitWidth
                 onClicked: meet.setFilter("all")
-                contentItem: Text { id: allText; text: app.t.show_all; font.pixelSize: 12; color: side.c.action }
+                contentItem: Text { id: allText; textFormat: Text.PlainText; text: app.t.show_all; font.pixelSize: 12; color: side.c.action }
             }
         }
 
@@ -237,6 +239,7 @@ Rectangle {
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
             Text {
+                textFormat: Text.PlainText
                 visible: threadList.count === 0
                 anchors { left: parent.left; right: parent.right; top: parent.top; margins: 8 }
                 text: app.t.no_threads
@@ -287,7 +290,7 @@ Rectangle {
                                     anchors.centerIn: parent
                                     spacing: 3
                                     Icon { name: "reply"; size: 11; color: side.c.action }
-                                    Text { id: replies; text: trow.modelData.replies; font.pixelSize: 11; font.weight: Font.DemiBold; color: side.c.action }
+                                    Text { id: replies; textFormat: Text.PlainText; text: trow.modelData.replies; font.pixelSize: 11; font.weight: Font.DemiBold; color: side.c.action }
                                 }
                             }
                         }
@@ -322,8 +325,22 @@ Rectangle {
             spacing: 2
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-            keyNavigationEnabled: true
-            Keys.onReturnPressed: if (currentIndex >= 0 && !meet.rooms[currentIndex].header) side.openRoom(meet.rooms[currentIndex].token)
+            // ↑ ↓ go from one conversation to the next, over the titles; the row they stand on shows it
+            keyNavigationEnabled: false
+            function go(d) {
+                const rows = meet.rooms
+                let i = currentIndex + d
+                while (d !== 0 && i >= 0 && i < rows.length && rows[i].header) i += d
+                if (i < 0 || i >= rows.length || rows[i].header) return false
+                currentIndex = i
+                positionViewAtIndex(i, ListView.Contain)
+                return true
+            }
+            Keys.onDownPressed: go(1)
+            Keys.onUpPressed: if (!go(-1)) search.forceActiveFocus()
+            Keys.onReturnPressed: open()
+            Keys.onEnterPressed: open()
+            function open() { const r = meet.rooms[currentIndex]; if (r && !r.header) side.openRoom(r.token) }
 
             delegate: Item {
                 id: cell
@@ -447,6 +464,13 @@ Rectangle {
                         visible: !row.active
                         color: row.hovered ? side.c.hover : "transparent"
                     }
+                    Rectangle {
+                        anchors.fill: parent; z: 2
+                        radius: 10
+                        visible: list.activeFocus && list.currentIndex === row.index
+                        color: "transparent"
+                        border.width: 2; border.color: side.c.action
+                    }
                     Surface {
                         anchors.fill: parent
                         visible: row.active
@@ -502,6 +526,7 @@ Rectangle {
                                 color: side.c.ok
                                 Text {
                                     id: callLabel
+                                    textFormat: Text.PlainText
                                     anchors.centerIn: parent
                                     text: app.t.call_ongoing
                                     font.pixelSize: 11; font.weight: Font.DemiBold
@@ -544,7 +569,7 @@ Rectangle {
                 }
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    onTapped: { side.openRoom(row.modelData.token); roomMenu.room = row.modelData; side.menuRow = row; roomMenu.popupAt(row) }
+                    onTapped: { roomMenu.room = row.modelData; side.menuRow = row; roomMenu.popupAt(row) }
                 }
                 // a group dragged onto a section (its title, or next to one of its conversations), as on the web
                 DragHandler {
@@ -567,8 +592,8 @@ Rectangle {
                 contentItem: RowLayout {
                     spacing: 10
                     Icon { Layout.leftMargin: 14; name: "archive"; size: 16; color: side.c.muted }
-                    Text { Layout.fillWidth: true; text: app.t.filter_archived; font.pixelSize: 13; color: side.c.muted }
-                    Text { Layout.rightMargin: 12; text: side.counts.archived || 0; font.family: "JetBrains Mono"; font.pixelSize: 12; color: side.c.faint }
+                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.filter_archived; font.pixelSize: 13; color: side.c.muted }
+                    Text { textFormat: Text.PlainText; Layout.rightMargin: 12; text: side.counts.archived || 0; font.family: "JetBrains Mono"; font.pixelSize: 12; color: side.c.faint }
                 }
             }
 
@@ -775,39 +800,41 @@ Rectangle {
         OMenuItem {
             text: roomMenu.room.favorite ? app.t.unfavorite : app.t.favorite
             iconName: "star"
-            onTriggered: meet.setFavorite(!roomMenu.room.favorite)
+            onTriggered: meet.setFavorite(!roomMenu.room.favorite, roomMenu.room.token)
         }
-        OMenuItem { text: app.t.call_audio; iconName: "phone"; onTriggered: side.callRoom(roomMenu.room.token, false) }
-        OMenuItem { text: app.t.call_video; iconName: "video"; onTriggered: side.callRoom(roomMenu.room.token, true) }
+        OMenuItem { text: app.t.call_audio; iconName: "phone"; visible: !!roomMenu.room.canCall; onTriggered: side.callRoom(roomMenu.room.token, false) }
+        OMenuItem { text: app.t.call_video; iconName: "video"; visible: !!roomMenu.room.canCall; onTriggered: side.callRoom(roomMenu.room.token, true) }
         OMenuItem {
             text: roomMenu.room.muted ? app.t.unmute_conversation : app.t.mute_conversation
             iconName: "bell"
-            onTriggered: meet.setNotify(roomMenu.room.muted ? 0 : 3)
+            onTriggered: meet.setNotify(roomMenu.room.muted ? 0 : 3, roomMenu.room.token)
         }
         OMenuItem {
             text: roomMenu.room.archived ? app.t.unarchive : app.t.archive
             iconName: "archive"
-            onTriggered: meet.setArchived(!roomMenu.room.archived)
+            onTriggered: meet.setArchived(!roomMenu.room.archived, roomMenu.room.token)
         }
-        OMenuItem { text: app.t.mark_unread; iconName: "inbox"; onTriggered: meet.markUnread() }
-        OMenuItem { text: app.t.copy_link; iconName: "link"; onTriggered: { app.copy(meet.room.link); toastOf(app.t.link_copied) } }
-        OMenuItem { text: app.t.rs_tags; iconName: "tag"; visible: !!(meet.room.can || {}).tags; onTriggered: side.roomSettingsWanted("me") }
+        OMenuItem { readonly property bool unread: roomMenu.room.unread > 0 || !!roomMenu.room.mention
+                    text: unread ? app.t.mark_read : app.t.mark_unread; iconName: unread ? "check" : "inbox"
+                    onTriggered: unread ? meet.markRead(roomMenu.room.token) : meet.markUnread(roomMenu.room.token) }
+        OMenuItem { text: app.t.copy_link; iconName: "link"; onTriggered: { app.copy(roomMenu.room.link); toastOf(app.t.link_copied) } }
+        OMenuItem { text: app.t.rs_tags; iconName: "tag"; visible: meet.canTag; onTriggered: { side.openRoom(roomMenu.room.token); side.roomSettingsWanted("me") } }
         OMenuItem { text: app.t.file_into; iconName: "folder"; visible: meet.ownSections && meet.sectioned && meet.roomKind(roomMenu.room.token || "") === "groups"
                     onTriggered: { fileMenu.token = roomMenu.room.token; fileMenu.popupAt(side.menuRow || list) } }
-        OMenuItem { text: app.t.settings_conversation; iconName: "settings"; onTriggered: side.roomSettingsWanted("") }
+        OMenuItem { text: app.t.settings_conversation; iconName: "settings"; onTriggered: { side.openRoom(roomMenu.room.token); side.roomSettingsWanted("") } }
         OMenuItem {
             text: app.t.leave_conversation; iconName: "export"; danger: true
-            visible: meet.room.canLeave !== false
-            onTriggered: choice.ask(app.t.leave_conversation, app.t.leave_lead, [
+            visible: roomMenu.room.canLeave !== false
+            onTriggered: choice.ask(app.t.leave_conversation + " : " + roomMenu.room.name, app.t.leave_lead, [
                 { id: "cancel", text: app.t.cancel }, { id: "leave", text: app.t.leave, kind: "danger" }],
-                id => { if (id === "leave") meet.leaveRoom() })
+                id => { if (id === "leave") meet.leaveRoom(roomMenu.room.token) })
         }
         OMenuItem {
             text: app.t.delete_conversation; iconName: "trash"; danger: true
-            visible: meet.room.canDelete === true
+            visible: roomMenu.room.canDelete === true
             onTriggered: choice.ask(app.t.delete_conversation, app.t.delete_lead, [
                 { id: "cancel", text: app.t.cancel }, { id: "delete", text: app.t.delete_for_all, kind: "danger" }],
-                id => { if (id === "delete") meet.deleteRoom() })
+                id => { if (id === "delete") meet.deleteRoom(roomMenu.room.token) })
         }
     }
     function toastOf(text) { app.toast(text) }

@@ -168,12 +168,12 @@ Rectangle {
                             OMenuItem { text: app.t.fmt_subheading; iconName: "format"; onTriggered: text.setBlock("subheading") }
                             OMenuItem { text: app.t.fmt_body; iconName: "note"; onTriggered: text.setBlock("body") }
                             Rectangle { width: parent.width; height: 1; color: pane.c.hairline }
-                            OMenuItem { text: app.t.fmt_bold + "   Ctrl+B"; iconName: "bold"; onTriggered: text.wrap("**") }
-                            OMenuItem { text: app.t.fmt_italic + "   Ctrl+I"; iconName: "italic"; onTriggered: text.wrap("*") }
-                            OMenuItem { text: app.t.fmt_strike + "   Ctrl+Maj+X"; iconName: "strike"; onTriggered: text.wrap("~~") }
+                            OMenuItem { text: app.t.fmt_bold; hint: "Ctrl+B"; iconName: "bold"; onTriggered: text.wrap("**") }
+                            OMenuItem { text: app.t.fmt_italic; hint: "Ctrl+I"; iconName: "italic"; onTriggered: text.wrap("*") }
+                            OMenuItem { text: app.t.fmt_strike; hint: "Ctrl+Maj+X"; iconName: "strike"; onTriggered: text.wrap("~~") }
                             OMenuItem { text: app.t.fmt_code; iconName: "code"; onTriggered: text.wrap("`") }
-                            OMenuItem { text: app.t.fmt_link + "   Ctrl+K"; iconName: "link"; onTriggered: text.insertLink() }
-                            OMenuItem { text: app.t.link_to + "   Ctrl+Maj+K"; iconName: "note"; onTriggered: linkPicker.start() }
+                            OMenuItem { text: app.t.fmt_link; hint: "Ctrl+K"; iconName: "link"; onTriggered: text.insertLink() }
+                            OMenuItem { text: app.t.link_to; hint: "Ctrl+Maj+K"; iconName: "note"; onTriggered: linkPicker.start() }
                             Rectangle { width: parent.width; height: 1; color: pane.c.hairline }
                             OMenuItem { text: app.t.fmt_bullets; iconName: "listBullet"; onTriggered: text.setBlock("bullet") }
                             OMenuItem { text: app.t.fmt_numbers; iconName: "listNumber"; onTriggered: text.setBlock("number") }
@@ -282,7 +282,7 @@ Rectangle {
                         OMenuItem { text: app.t.share_tasks; iconName: "bell"; onTriggered: pane.tasksRequested(pane.key) }
                         OMenuItem { text: app.t.copy_text; iconName: "copy"; onTriggered: { text.area.selectAll(); text.area.copy(); text.area.deselect(); toastRequest(app.t.copied) } }
                         Rectangle { width: parent.width; height: 1; color: pane.c.hairline }
-                        OMenuItem { text: app.t.print + "   Ctrl+P"; iconName: "pdf"; onTriggered: { text.flush(); notes.printNote(pane.key) } }
+                        OMenuItem { text: app.t.print; hint: "Ctrl+P"; iconName: "pdf"; onTriggered: { text.flush(); notes.printNote(pane.key) } }
                         OMenuItem { text: app.t.export_pdf; iconName: "pdf"; onTriggered: { exporter.kind = "pdf"; exporter.open() } }
                         OMenuItem { text: app.t.export_md; iconName: "export"; onTriggered: { exporter.kind = "md"; exporter.open() } }
                         OMenuItem { text: app.t.open_cloud; iconName: "cloud"; onTriggered: notes.openInCloud(pane.key) }
@@ -324,6 +324,7 @@ Rectangle {
                         Keys.onEscapePressed: pane.closeFind()
                     }
                     Text {
+                        textFormat: Text.PlainText
                         visible: findField.text !== ""
                         text: text.found.length ? (text.found.indexOf(text.foundAt) + 1) + "/" + text.found.length : app.t.find_none
                         font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -384,6 +385,7 @@ Rectangle {
                 topPadding: 18; bottomPadding: 10
                 spacing: 10
                 Text {
+                    textFormat: Text.PlainText
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: pane.trashed ? app.t.deleted_on.replace("%1", app.long(pane.d.modified))
                                        : app.long(pane.d.modified) + (pane.d.words ? "  ·  " + app.plural("words_count", pane.d.words) : "")
@@ -413,6 +415,7 @@ Rectangle {
                         spacing: 10
                         Icon { name: "warning"; size: 16; color: pane.c.saffronInk }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: conflictBanner.isCopy ? app.t.conflict_copy_banner.replace("%1", (pane.d.conflictOf || {}).title || "")
                                                         : app.t.conflict_original_banner
@@ -439,6 +442,7 @@ Rectangle {
                         spacing: 8
                         Icon { anchors.verticalCenter: parent.verticalCenter; name: pane.trashed ? "trash" : "lock"; size: 16; color: pane.c.saffronInk }
                         Text {
+                            textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
                             text: pane.trashed ? (pane.d.loading ? app.t.loading_deleted : app.t.trashed_banner) : app.t.readonly_banner
                             font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -497,6 +501,7 @@ Rectangle {
                                 spacing: 6
                                 Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "image"; size: 26; color: pane.c.faint }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: shot.modelData.url ? "" : (notes.online ? app.t.image_loading : app.t.image_offline)
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: pane.c.faint
                                 }
@@ -527,6 +532,7 @@ Rectangle {
                             leftPadding: 12
                             Icon { anchors.verticalCenter: parent.verticalCenter; name: "clip"; size: 15; color: pane.c.muted }
                             Text {
+                                textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: Math.min(implicitWidth, 240)
                                 text: fileChip.modelData.name
@@ -546,6 +552,7 @@ Rectangle {
                 spacing: 4
                 visible: !pane.trashed && (pane.d.backlinks || []).length > 0
                 Text {
+                    textFormat: Text.PlainText
                     text: app.t.backlinks
                     font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
                     font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
@@ -568,6 +575,7 @@ Rectangle {
                             leftPadding: 8
                             Icon { anchors.verticalCenter: parent.verticalCenter; name: "note"; size: 15; color: pane.c.tintText }
                             Text {
+                                textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: back.modelData.title
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 14
@@ -689,9 +697,7 @@ Rectangle {
 
     // what Ornis wrote, to put in the note (QML calls these from OrnisPanel)
     function replaceText(content) {
-        text.area.selectAll()
-        text.area.remove(0, text.area.length)
-        text.area.insert(0, content)
+        text.replaceRange(0, text.area.length, String(content))
         text.flush()
     }
     function insertBelowTitle(content) {

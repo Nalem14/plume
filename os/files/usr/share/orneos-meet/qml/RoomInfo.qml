@@ -6,6 +6,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "components"
+import "emoji.js" as Emoji
 
 Rectangle {
     id: info
@@ -99,6 +100,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.leftMargin: 18; Layout.rightMargin: 10; Layout.topMargin: 10
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t.details
                 font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
@@ -138,7 +140,7 @@ Rectangle {
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
                     text: info.room.type === 1 ? (info.room.statusMessage || "")
-                          : [app.t["rs_type_" + (info.room.type || 2)] || "", info.room.type === 6 ? "" : app.plural("participants", meet.participants.length)]
+                          : [app.t["rs_type_" + (info.room.type || 2)] || "", info.room.type === 6 || !meet.participants.length ? "" : app.plural("participants", meet.participants.length)]
                             .filter(x => x).join(" · ")
                     visible: text !== ""
                     horizontalAlignment: Text.AlignHCenter
@@ -161,7 +163,7 @@ Rectangle {
                     Layout.alignment: Qt.AlignHCenter
                     implicitHeight: 20; implicitWidth: moreText.implicitWidth
                     onClicked: info.longDescription = !info.longDescription
-                    contentItem: Text { id: moreText; text: info.longDescription ? app.t.rs_less : app.t.rs_more; font.pixelSize: 12; color: info.c.action }
+                    contentItem: Text { id: moreText; textFormat: Text.PlainText; text: info.longDescription ? app.t.rs_less : app.t.rs_more; font.pixelSize: 12; color: info.c.action }
                 }
                 // a moderator without a description is invited to write one
                 AbstractButton {
@@ -169,7 +171,7 @@ Rectangle {
                     Layout.alignment: Qt.AlignHCenter
                     implicitHeight: 22; implicitWidth: addDescription.implicitWidth
                     onClicked: info.settingsWanted("general")
-                    contentItem: Text { id: addDescription; text: app.t.add_description; font.pixelSize: 12; color: info.c.action }
+                    contentItem: Text { id: addDescription; textFormat: Text.PlainText; text: app.t.add_description; font.pixelSize: 12; color: info.c.action }
                 }
 
                 RowLayout {
@@ -196,7 +198,7 @@ Rectangle {
                         anchors.margins: 3
                         spacing: 3
                         Repeater {
-                            model: [{ id: "people", text: info.room.type === 6 ? app.t.rs_tab_people_short : app.t.rs_tab_people + " · " + meet.participants.length },
+                            model: [{ id: "people", text: info.room.type === 6 ? app.t.rs_tab_people_short : app.t.rs_tab_people + (meet.participants.length ? " · " + meet.participants.length : "") },
                                     { id: "shared", text: app.t.rs_tab_shared }]
                             AbstractButton {
                                 id: tabButton
@@ -248,13 +250,13 @@ Rectangle {
                             spacing: 10
                             Rectangle { Layout.leftMargin: 4; implicitWidth: 32; implicitHeight: 32; radius: 16; color: info.c.tint
                                 Icon { anchors.centerIn: parent; name: "plus"; size: 16; color: info.c.tintText } }
-                            Text { text: app.t.add_people; font.pixelSize: 14; color: info.c.action }
+                            Text { textFormat: Text.PlainText; text: app.t.add_people; font.pixelSize: 14; color: info.c.action }
                         }
                     }
                     Repeater {
                         model: {
-                            const q = peopleFilter.text.trim().toLowerCase()
-                            return q ? meet.participants.filter(p => (p.name + " " + p.address).toLowerCase().indexOf(q) >= 0) : meet.participants
+                            const q = Emoji.fold(peopleFilter.text.trim())
+                            return q ? meet.participants.filter(p => Emoji.fold(p.name + " " + p.address).indexOf(q) >= 0) : meet.participants
                         }
                         AbstractButton {
                             id: person
@@ -358,7 +360,7 @@ Rectangle {
                                     Layout.topMargin: 10
                                     implicitHeight: 20; implicitWidth: allText.implicitWidth
                                     onClicked: meet.loadShared(kind.modelData)
-                                    contentItem: Text { id: allText; text: app.t.show_all; font.pixelSize: 12; color: info.c.action }
+                                    contentItem: Text { id: allText; textFormat: Text.PlainText; text: app.t.show_all; font.pixelSize: 12; color: info.c.action }
                                 }
                             }
                             // pictures and videos: a grid of squares

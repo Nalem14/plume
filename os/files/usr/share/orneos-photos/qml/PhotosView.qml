@@ -32,6 +32,7 @@ Item {
     signal fullScreenWanted(bool on)
 
     function bringUp() { raiseWanted() }
+    function flush() { viewer.flush() }  // the window closes: what was being typed is kept
     function isChosen(id) { return chosen.indexOf(id) >= 0 }
     function clearChoice() { chosen = []; anchorIndex = -1 }
     // a click on a photo: alone it opens; with Ctrl, or while photos are chosen, it joins or leaves the choice
@@ -39,9 +40,7 @@ Item {
         const mod = app.modifier()
         if (mod === "shift" && anchorIndex >= 0) {
             const range = photos.between(anchorIndex, index)
-            const next = chosen.slice()
-            for (const id of range) if (next.indexOf(id) < 0) next.push(id)
-            chosen = next
+            chosen = Array.from(new Set(chosen.concat(range)))
             return
         }
         if (mod === "ctrl" || forceChoose || chosen.length > 0) {
@@ -73,6 +72,8 @@ Item {
             return
         }
         photos.runSearch({ query: q })
+        // « IMG_2031 »: a file's name, found here; anything else, Ornis reads it
+        if (/\d/.test(q) && q.indexOf(" ") < 0 && photos.order.length > 0) return
         ornis.search(q)
     }
     function openView(v) { clearChoice(); photos.setView(v) }
@@ -109,8 +110,10 @@ Item {
     Connections {
         target: photos
         function onViewChanged() {
-            if (win.chosen.length && photos.view !== "trash")
-                win.chosen = win.chosen.filter(id => photos.order.indexOf(id) >= 0)
+            if (!win.chosen.length || photos.view === "trash") return
+            const here = new Set(photos.order)       // read once: ten thousand photos chosen froze the window
+            const kept = win.chosen.filter(id => here.has(id))
+            if (kept.length !== win.chosen.length) win.chosen = kept
         }
         function onDone(what, ok, message) {
             if (!ok) problem.tell(message)
@@ -138,6 +141,8 @@ Item {
     Shortcut { sequence: "Ctrl+1"; enabled: win.shown && win.viewKeys; onActivated: { win.openView("library"); photos.setMode("years") } }
     Shortcut { sequence: "Ctrl+2"; enabled: win.shown && win.viewKeys; onActivated: { win.openView("library"); photos.setMode("months") } }
     Shortcut { sequence: "Ctrl+3"; enabled: win.shown && win.viewKeys; onActivated: { win.openView("library"); photos.setMode("all") } }
+    function openShortcuts() { shortcutSheet.open() }
+    Shortcut { sequences: ["Ctrl+/", "F1"]; enabled: win.shown; onActivated: win.openShortcuts() }
     Shortcut { sequence: "F5"; enabled: win.shown; onActivated: photos.refresh() }
 
     RowLayout {
@@ -280,6 +285,7 @@ Item {
                 spacing: 10
                 Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "import"; size: 34; color: win.c.famMedia }
                 Text {
+                    textFormat: Text.PlainText
                     text: app.t.drop_import.replace("%1", photos.folders[0] || "/Photos")
                     font.family: "Schibsted Grotesk"; font.pixelSize: 17; font.weight: Font.DemiBold
                     color: win.c.text
@@ -324,7 +330,7 @@ Item {
     Editor {
         id: editor
         anchors.fill: parent
-        onSaved: (fileid, shownId) => { if (viewer.opened) viewer.show(shownId) }
+        onSaved: (fileid, shownId) => { if (viewer.opened && viewer.fileid === fileid) viewer.show(shownId) }
     }
 
     AlbumMenu { id: albumMenu; onNewAlbum: ids => nameDialog.ask("album-new", "", "", ids) }
@@ -346,6 +352,17 @@ Item {
     MergeDialog { id: mergeDialog }
     ShareDialog { id: shareDialog }
     SettingsDialog { id: settings }
+    // the keys are bound above, in PhotoGrid.qml and in Viewer.qml: change both together
+    ShortcutSheet {
+        id: shortcutSheet
+        title: app.t.shortcuts_title
+        groups: [
+            { title: app.t.kb_library, keys: [["Ctrl+F", app.t.kb_find], [app.t.key_enter, app.t.kb_open], [app.t.key_space, app.t.kb_choose], ["Ctrl+A", app.t.kb_all], [".", app.t.kb_favorite], [app.t.key_delete, app.t.kb_delete],
+                ["Ctrl++ · Ctrl+-", app.t.kb_zoom], ["Ctrl+I", app.t.import_action], ["Ctrl+,", app.t.settings], ["Ctrl+/ · F1", app.t.kb_help]] },
+            { title: app.t.kb_viewer, keys: [["← · →", app.t.kb_prev_next], [".", app.t.kb_favorite], ["E", app.t.edit], ["R · " + app.t.key_shift + "+R", app.t.kb_rotate], ["I", app.t.details], ["F", app.t.kb_full],
+                ["S", app.t.slideshow], [app.t.key_space, app.t.kb_play], ["Ctrl+C", app.t.kb_copy]] }
+        ]
+    }
     ImportDialog { id: importDialog }
     ChoiceDialog { id: albumDelete }
     ProblemDialog { id: problem }

@@ -42,6 +42,13 @@ def _vault():
 def _base(host: str) -> str:
     """mastodon.social, www.linkedin.com → linkedin.com: the site, not one of its servers."""
     parts = [p for p in str(host or "").lower().strip(".").split(".") if p]
+    try:                                      # as Mots de passe: two sites of github.io are two owners, never one login
+        from passwords_core import sites  # noqa: PLC0415
+        name = sites.site(".".join(parts))
+        if name.count(".") != 1 or name in sites.SHARED:
+            return name
+    except ImportError:
+        pass
     if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in ("co", "com", "org", "net", "gouv", "ac", "gov"):
         return ".".join(parts[-3:])
     return ".".join(parts[-2:])

@@ -16,6 +16,7 @@ var paths = {
     "chevronLeft": "M14 6l-6 6 6 6",
     "chevronRight": "M10 6l6 6-6 6",
     "chevronDown": "M7 10l5 5 5-5",
+    "chevronUp": "M7 14l5-5 5 5",
     "close": "M6 6l12 12 M18 6L6 18",
     "check": "M5 12l5 5 9-10",
     "inbox": "M3 5h18v14H3z M3 13h5l1 3h6l1-3h5",

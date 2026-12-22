@@ -23,6 +23,7 @@ AbstractButton {
             Icon { anchors.verticalCenter: parent.verticalCenter; name: "offline"; size: 13; color: badge.c.saffronInk }
             Text {
                 id: label
+                textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
                 text: (notes.pending > 0 ? app.t.offline_pending.replace("%1", notes.pending) : app.t.offline)
                       + (notes.syncedAt ? " · " + app.t.synced_at.replace("%1", app.ago(notes.syncedAt)) : "")

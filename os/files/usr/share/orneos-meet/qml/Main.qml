@@ -6,6 +6,8 @@ import QtQuick.Window
 
 ApplicationWindow {
     id: window
+    // the tooltips are one shared text: plain, like every other (a name or a subject with HTML would load its pictures)
+    Item { Component.onCompleted: ToolTip.toolTip.contentItem.textFormat = Text.PlainText }
     width: app.windowSize.width
     height: app.windowSize.height
     minimumWidth: 720
@@ -17,7 +19,7 @@ ApplicationWindow {
     font.pixelSize: 14
 
     onClosing: close => {
-        app.saveWindow(width, height)
+        if (window.visibility === Window.Windowed) app.saveWindow(width, height)
         close.accepted = false
         window.hide()
     }
@@ -33,6 +35,11 @@ ApplicationWindow {
             window.requestActivate()
         }
         onCloseWanted: window.close()
-        onFullScreenWanted: on => window.visibility = on ? Window.FullScreen : Window.Windowed
+        property int before: Window.Windowed
+        onFullScreenWanted: on => {
+            if (on) { if (window.visibility !== Window.FullScreen) before = window.visibility; window.showFullScreen() }
+            else if (before === Window.Maximized) window.showMaximized()
+            else window.showNormal()
+        }
     }
 }

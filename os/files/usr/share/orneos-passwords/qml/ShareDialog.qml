@@ -32,7 +32,14 @@ ODialog {
     }
     Connections {
         target: vault
-        function onRecipientsReady(rows) { dialog.found = rows; dialog.searching = false; dialog.asked = search.text.trim() }
+        function onRecipientsReady(query, rows) {
+            if (query.trim() !== search.text.trim())        // the answer to a search since changed
+                return
+            const has = (dialog.d.shares || []).map(s => s.user)
+            dialog.found = rows.filter(r => has.indexOf(r.id) < 0)
+            dialog.searching = false
+            dialog.asked = rows.length && !dialog.found.length ? "" : query.trim()
+        }
         function onChanged() { if (dialog.opened && dialog.entryId) dialog.d = vault.detail(dialog.entryId) }
         function onDone(what, ok, message) {
             if (what === "recipients") dialog.searching = false
@@ -41,6 +48,7 @@ ODialog {
     Timer { id: debounce; interval: 350; onTriggered: { dialog.searching = true; vault.findRecipients(search.text) } }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.share_lead
         wrapMode: Text.WordWrap
@@ -49,6 +57,7 @@ ODialog {
         color: theme.c.muted
     }
     Text {
+        textFormat: Text.PlainText
         visible: !vault.online
         Layout.fillWidth: true
         text: app.t.error_offline_action
@@ -62,18 +71,19 @@ ODialog {
         iconName: "search"
         placeholderText: app.t.share_search
         enabled: vault.online
-        onTextChanged: { if (text.trim().length >= 2) debounce.restart(); else dialog.found = [] }
+        onTextChanged: { if (text.trim().length >= 2) debounce.restart(); else { debounce.stop(); dialog.searching = false; dialog.found = [] } }
     }
     OSwitch { id: canEdit; text: app.t.share_allow_edit }
     OSwitch { id: canShare; text: app.t.share_allow_share }
     RowLayout {
         Layout.fillWidth: true
         spacing: 12
-        Text { Layout.fillWidth: true; text: app.t.share_for; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: theme.c.text }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.share_for; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: theme.c.text }
         OComboBox { id: howLong; implicitWidth: 190; model: dialog.lengths }
     }
     OrnisThinking { visible: dialog.searching; text: app.t.share_searching }
     Text {
+        textFormat: Text.PlainText
         visible: !dialog.searching && dialog.asked.length >= 2 && dialog.asked === search.text.trim() && dialog.found.length === 0
         Layout.fillWidth: true
         text: app.t.share_nobody
@@ -98,20 +108,21 @@ ODialog {
                     Layout.leftMargin: 8
                     implicitWidth: 30; implicitHeight: 30; radius: 15
                     color: theme.c.tint
-                    Text { anchors.centerIn: parent; text: (w => (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : "")).toUpperCase())(String(person.modelData.name || "?").trim().split(/\s+/)); font.family: "Schibsted Grotesk"; font.weight: Font.DemiBold; color: theme.c.tintText }
+                    Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: (w => (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : "")).toUpperCase())(String(person.modelData.name || "?").trim().split(/\s+/)); font.family: "Schibsted Grotesk"; font.weight: Font.DemiBold; color: theme.c.tintText }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 0
-                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: person.modelData.name; font.family: "Schibsted Grotesk"; font.pixelSize: 15; color: theme.c.text }
-                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: person.modelData.id; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.muted }
+                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; text: person.modelData.name; font.family: "Schibsted Grotesk"; font.pixelSize: 15; color: theme.c.text }
+                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; text: person.modelData.id; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.muted }
                 }
-                Text { Layout.rightMargin: 10; text: app.t.share_add; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.c.accent }
+                Text { textFormat: Text.PlainText; Layout.rightMargin: 10; text: app.t.share_add; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.c.accent }
             }
         }
     }
 
     Text {
+        textFormat: Text.PlainText
         visible: (dialog.d.shares || []).length > 0
         Layout.topMargin: 8
         text: app.t.shared_with
@@ -130,6 +141,7 @@ ODialog {
                 spacing: 0
                 Text { Layout.fillWidth: true; text: modelData.name; textFormat: Text.PlainText; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 15; color: theme.c.text }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                     text: [modelData.editable ? app.t.share_can_edit : app.t.share_read_only, modelData.shareable ? app.t.share_can_share : "",

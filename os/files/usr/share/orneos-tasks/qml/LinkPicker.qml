@@ -69,6 +69,7 @@ ODialog {
                     Layout.fillWidth: true
                     spacing: 0
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: row.modelData.title || "…"
                         elide: Text.ElideRight
@@ -76,6 +77,7 @@ ODialog {
                         color: dialog.c.text
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: app.t["link_kind_" + row.modelData.kind] + (row.modelData.sub ? " · " + row.modelData.sub : "")
                         elide: Text.ElideRight
@@ -86,6 +88,7 @@ ODialog {
             }
         }
         Text {
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             visible: dialog.found.length === 0
             text: app.t.link_none

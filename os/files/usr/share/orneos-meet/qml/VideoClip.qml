@@ -45,11 +45,15 @@ FocusScope {
     Accessible.role: Accessible.Button
     Accessible.name: (file.name || "") + (knownMs ? ", " + app.duration(Math.round(knownMs / 1000)) : "")
 
-    Component.onCompleted: prepare()
-    onKeyChanged: prepare()
-    function prepare() {
-        if (key) voice.prepareVideo(key, String(file.id || ""), String(file.path || ""), String(file.name || "video.mp4"), String(file.local || ""))
+    Component.onCompleted: prepare(false)
+    onKeyChanged: { source = ""; poster = ""; info = ({}); failed = false; wanted = false; started = false; prepare(false) }
+    // asked: a click; before one, a heavy video stays in the cloud (its size on the card)
+    function prepare(asked) {
+        if (key) voice.prepareVideo(key, String(file.id || ""), String(file.path || ""), String(file.name || "video.mp4"), String(file.local || ""),
+                                    Number(file.size || 0), asked)
     }
+    readonly property bool heavy: source === "" && !wanted && !failed && Number(file.size || 0) > 60 * 1024 * 1024 && !file.local
+    property bool unplayable: false      // here, but this computer cannot read it: another app may
     Connections {
         target: voice
         function onVideoPrepared(k, url, posterUrl, meta) {
@@ -71,8 +75,9 @@ FocusScope {
     }
     function toggle() {
         forceActiveFocus()
-        if (failed) { openWanted(); return }
-        if (!source) { wanted = !wanted; if (wanted) prepare(); return }
+        if (unplayable) { openWanted(); return }
+        if (failed) { failed = false; wanted = true; prepare(true); return }     // not fetched (offline): once more
+        if (!source) { wanted = !wanted; if (wanted) prepare(true); return }
         wanted = true
         if (playing) player.pause()
         else {
@@ -102,7 +107,7 @@ FocusScope {
         playbackRate: voice.speed
         audioOutput: AudioOutput { id: sound }
         videoOutput: clip.full ? fullOut : inlineOut
-        onErrorOccurred: { clip.failed = true; clip.wanted = false; clip.started = false }
+        onErrorOccurred: { clip.failed = clip.unplayable = true; clip.wanted = false; clip.started = false }
         onMediaStatusChanged: if (mediaStatus === MediaPlayer.EndOfMedia) { clip.ended = true; clip.wanted = false }
         onPlaybackStateChanged: if (playbackState === MediaPlayer.PlayingState) clip.ended = false
     }
@@ -138,7 +143,7 @@ FocusScope {
         }
         // waiting for the first frame: a slow light passing, never a black box
         Rectangle {
-            visible: !posterImage.visible && !clip.failed
+            visible: !posterImage.visible && !clip.failed && !clip.heavy
             width: parent.width * 0.6; height: parent.height
             opacity: 0.5
             gradient: Gradient {
@@ -221,9 +226,9 @@ FocusScope {
         anchors.centerIn: parent
         visible: !clip.started || clip.ended || clip.busy || clip.failed
         solid: true
-        iconName: clip.failed ? "openExternal" : clip.ended ? "repeat" : "play"
+        iconName: clip.unplayable ? "openExternal" : clip.failed ? "refresh" : clip.ended ? "repeat" : "play"
         filled: !clip.failed && !clip.ended
-        tip: clip.failed ? app.t.video_open_app : clip.ended ? app.t.video_replay : app.t.video_play
+        tip: clip.unplayable ? app.t.video_open_app : clip.failed ? app.t.retry : clip.heavy ? app.t.video_load.replace("%1", app.size(clip.file.size)) : clip.ended ? app.t.video_replay : app.t.video_play
         opacity: clip.busy ? 0.0 : 1
         onClicked: clip.toggle()
     }
@@ -250,19 +255,20 @@ FocusScope {
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: clip.failed
         anchors { horizontalCenter: parent.horizontalCenter; top: parent.verticalCenter; topMargin: 36 }
         width: parent.width - 32
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.WordWrap
-        text: app.t.video_failed
+        text: clip.unplayable ? app.t.video_failed : app.t.video_unfetched
         font.pixelSize: 12; color: Qt.alpha("white", 0.85)
     }
 
     // the length, before it plays (bottom left), and the kind of video
     Rectangle {
         anchors { left: parent.left; bottom: parent.bottom; margins: 10 }
-        visible: (!clip.started || clip.ended) && clip.knownMs > 0
+        visible: (!clip.started || clip.ended) && (clip.knownMs > 0 || clip.heavy)
         width: lengthRow.implicitWidth + 14; height: 24; radius: 12
         color: Qt.alpha("#050B16", 0.62)
         Row {
@@ -271,8 +277,9 @@ FocusScope {
             spacing: 5
             Icon { anchors.verticalCenter: parent.verticalCenter; name: /capsule-screen/.test(clip.file.name || "") ? "screen" : "video"; size: 13; color: "white" }
             Text {
+                textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
-                text: app.duration(Math.max(1, Math.round(clip.knownMs / 1000)))
+                text: clip.knownMs > 0 ? app.duration(Math.max(1, Math.round(clip.knownMs / 1000))) : app.size(clip.file.size)
                 font.pixelSize: 12; font.weight: Font.DemiBold; font.features: { "tnum": 1 }; color: "white"
             }
         }

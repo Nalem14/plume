@@ -7,6 +7,7 @@ import QtQuick.Layouts
 import "components"
 
 ODialog {
+    guard: true
     id: dialog
     readonly property var c: theme.c
     readonly property var p: chat.profile
@@ -23,6 +24,7 @@ ODialog {
         nameField.text = p.name || ""
         aboutField.text = p.about || ""
         styleField.text = p.style || ""
+        remember()
     }
     Connections {
         target: chat
@@ -30,6 +32,7 @@ ODialog {
     }
 
     component Label_: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.topMargin: 6
         wrapMode: Text.Wrap
@@ -37,6 +40,7 @@ ODialog {
         color: dialog.c.text
     }
     component Lead: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -60,6 +64,7 @@ ODialog {
                 Layout.fillWidth: true
                 spacing: 1
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: row.item.title || "—"
                     elide: Text.ElideRight
@@ -67,6 +72,7 @@ ODialog {
                     color: dialog.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     visible: !!row.item.text
                     text: String(row.item.text || "").replace(/^#+\s*/gm, "").replace(/\s+/g, " ")

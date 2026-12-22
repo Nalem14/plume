@@ -54,7 +54,7 @@ ODialog {
                 background: Rectangle { radius: 15; color: dialog.c.tint }
                 contentItem: RowLayout {
                     spacing: 4
-                    Text { textFormat: Text.PlainText; id: chipText; Layout.leftMargin: 12; text: parent.parent.modelData.name; font.pixelSize: 13; color: dialog.c.tintText }
+                    Text { id: chipText; textFormat: Text.PlainText; Layout.leftMargin: 12; text: parent.parent.modelData.name; font.pixelSize: 13; color: dialog.c.tintText }
                     Icon { name: "close"; size: 12; color: dialog.c.tintText }
                 }
             }
@@ -67,7 +67,16 @@ ODialog {
         iconName: "search"
         placeholderText: app.t.search_people
         onTextChanged: searchTimer.restart()
-        Keys.onReturnPressed: if (meet.people.length) dialog.toggle(meet.people[0])
+        // Enter: the first of the people found for these very words (the list may still be of the words before)
+        property bool entered: false
+        onAccepted: {
+            if (text.trim() === "") { if (dialog.chosen.length) dialog.create(); return }
+            entered = true
+            if (meet.peopleFor === text.trim()) take(); else { searchTimer.stop(); meet.searchPeople(text) }
+        }
+        onTextEdited: entered = false
+        function take() { if (entered && meet.people.length) dialog.toggle(meet.people[0]); entered = false }
+        Connections { target: meet; enabled: search.entered; function onPeopleChanged() { if (meet.peopleFor === search.text.trim()) search.take() } }
         Timer { id: searchTimer; interval: 250; onTriggered: meet.searchPeople(search.text) }
     }
     ListView {
@@ -105,7 +114,8 @@ ODialog {
         }
     }
     Text {
-        visible: search.text.length > 1 && meet.people.length === 0
+        textFormat: Text.PlainText
+        visible: search.text.trim().length > 1 && meet.people.length === 0 && meet.peopleFor === search.text.trim()
         Layout.leftMargin: 22
         text: app.t.no_people
         font.pixelSize: 13; color: dialog.c.muted
@@ -123,8 +133,8 @@ ODialog {
         ColumnLayout {
             spacing: 0
             Layout.fillWidth: true
-            Text { text: app.t.public_link; color: dialog.c.text; font.pixelSize: 14 }
-            Text { text: app.t.public_link_lead; color: dialog.c.muted; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Text { textFormat: Text.PlainText; text: app.t.public_link; color: dialog.c.text; font.pixelSize: 14 }
+            Text { textFormat: Text.PlainText; text: app.t.public_link_lead; color: dialog.c.muted; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
         }
     }
     footer: [

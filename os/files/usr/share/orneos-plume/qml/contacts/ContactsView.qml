@@ -156,7 +156,7 @@ Rectangle {
 
         // ---- side: new, all, duplicates, books, groups, import / export ----
         Rectangle {
-            Layout.preferredWidth: 240
+            Layout.preferredWidth: view.width < 960 ? 200 : 240
             Layout.fillHeight: true
             color: view.c.chrome
             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: view.c.hairline }
@@ -197,6 +197,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 0
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: item.text
                             elide: Text.ElideRight
@@ -204,6 +205,7 @@ Rectangle {
                             color: view.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: item.detail !== ""
                             Layout.fillWidth: true
                             text: item.detail
@@ -213,6 +215,7 @@ Rectangle {
                         }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         visible: item.count >= 0
                         Layout.rightMargin: 10
                         text: item.count
@@ -230,6 +233,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.leftMargin: 12; Layout.topMargin: 16; Layout.bottomMargin: 2
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: label.text
                     font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium; font.letterSpacing: 0.8
@@ -249,6 +253,7 @@ Rectangle {
                 anchors.margins: 12; anchors.topMargin: 14
                 spacing: 2
                 Text {
+                    textFormat: Text.PlainText
                     Layout.leftMargin: 4; Layout.bottomMargin: 10
                     text: plume.t.contacts
                     font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
@@ -357,7 +362,7 @@ Rectangle {
 
         // ---- the list ----
         Rectangle {
-            Layout.preferredWidth: 340
+            Layout.preferredWidth: Math.round(Math.max(240, Math.min(340, (view.width - 200) * 0.42)))   // the card keeps its room
             Layout.fillHeight: true
             color: view.c.card
             z: 1
@@ -373,6 +378,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 1
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: people.group || (people.book ? (people.books.find(b => b.id === people.book) || {}).name || "" : plume.t.all_contacts)
                             elide: Text.ElideRight
@@ -381,6 +387,7 @@ Rectangle {
                             Accessible.role: Accessible.Heading
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: plume.t.contacts_count.replace("%1", list.count)
                             font.family: "JetBrains Mono"; font.pixelSize: 12
                             color: view.c.muted
@@ -436,6 +443,7 @@ Rectangle {
                             width: ListView.view.width; height: 30
                             Rectangle { width: parent.width; height: 1; color: view.c.hairline; visible: y > 0 }
                             Text {
+                                textFormat: Text.PlainText
                                 x: 18; anchors.bottom: parent.bottom; anchors.bottomMargin: 4
                                 text: parent.section
                                 font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -458,10 +466,17 @@ Rectangle {
                             Accessible.name: name
                             Accessible.selected: chosen
                             Rectangle {
+                                // a card inside the column, as the lines of Courrier
                                 anchors.fill: parent
+                                anchors.leftMargin: 6; anchors.rightMargin: 6; anchors.topMargin: 1; anchors.bottomMargin: 1
+                                radius: 10
                                 color: row.chosen ? Qt.tint(view.c.card, Qt.alpha(view.c.famCommunicate, view.many ? 0.12 : 0.07))
                                      : area.containsMouse ? view.c.hover : "transparent"
-                                Band { visible: row.chosen; height: parent.height; color: view.c.famCommunicate }
+                                Rectangle {
+                                    visible: row.chosen && !view.many
+                                    x: 0; y: 12; width: 3; height: parent.height - 24; radius: 1.5
+                                    color: view.c.famCommunicate
+                                }
                             }
                             RowLayout {
                                 anchors.fill: parent
@@ -472,6 +487,7 @@ Rectangle {
                                     Layout.rightMargin: 14
                                     spacing: 1
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         text: row.name
                                         elide: Text.ElideRight
@@ -480,6 +496,7 @@ Rectangle {
                                         color: view.c.text
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         visible: text !== ""
                                         Layout.fillWidth: true
                                         text: row.subtitle
@@ -501,6 +518,7 @@ Rectangle {
                                 Drag.hotSpot.x: 12; Drag.hotSpot.y: 15
                                 Text {
                                     id: proxyText
+                                    textFormat: Text.PlainText
                                     anchors.centerIn: parent
                                     text: proxy.ids.length > 1 ? plume.t.selected_count.replace("%1", proxy.ids.length) : row.name
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -533,15 +551,26 @@ Rectangle {
                             }
                         }
                         Skeleton { anchors.fill: parent; anchors.margins: 20; visible: people.waiting; tone: view.c.line; rows: 8; Accessible.name: plume.t.loading }
-                        Text {
+                        Column {
                             anchors.centerIn: parent
-                            width: parent.width - 40
-                            horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.Wrap
+                            width: Math.min(280, parent.width - 40)
                             visible: list.count === 0 && !people.waiting
-                            text: people.group && !filter.text ? plume.t.group_empty_hint : people.total === 0 ? plume.t.no_contacts : plume.t.no_match
-                            font.family: "Schibsted Grotesk"; font.pixelSize: 15
-                            color: view.c.muted
+                            spacing: 14
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                width: 52; height: 52; radius: 14
+                                color: view.c.tint
+                                Icon { anchors.centerIn: parent; size: 24; color: view.c.tintText; name: filter.text ? "search" : "people" }
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
+                                text: people.group && !filter.text ? plume.t.group_empty_hint : people.total === 0 ? plume.t.no_contacts : plume.t.no_match
+                                font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.Medium
+                                color: view.c.muted
+                            }
                         }
                     }
                     // the letters of the list, to jump (a long list only)
@@ -554,13 +583,14 @@ Rectangle {
                         Repeater {
                             model: letterIndex.visible ? people.letters : []
                             Text {
+                                textFormat: Text.PlainText
                                 required property var modelData
                                 width: 16
                                 height: Math.min(18, (list.height - 8) / Math.max(1, people.letters.length))
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                                 text: modelData.letter
-                                font.family: "JetBrains Mono"; font.pixelSize: 10; font.weight: Font.Medium
+                                font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
                                 color: letterArea.containsMouse ? view.c.famCommunicate : view.c.muted
                                 Accessible.role: Accessible.Button
                                 Accessible.name: plume.t.letter_index.replace("%1", modelData.letter)
@@ -598,12 +628,26 @@ Rectangle {
                 }
             }
 
-            Text {
+            Column {
                 anchors.centerIn: parent
+                width: Math.min(320, parent.width - 40)
                 visible: !sheet.visible
-                text: plume.t.pick_contact
-                font.family: "Schibsted Grotesk"; font.pixelSize: 16
-                color: view.c.muted
+                spacing: 16
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 60; height: 60; radius: 16
+                    color: view.c.tint
+                    Icon { anchors.centerIn: parent; name: "user"; size: 28; color: view.c.tintText }
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: plume.t.pick_contact
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 16; font.weight: Font.Medium
+                    color: view.c.muted
+                }
             }
 
             // several cards selected: what can be done to all of them
@@ -625,6 +669,7 @@ Rectangle {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     text: plume.t.selected_count.replace("%1", view.selected.length)
@@ -632,6 +677,7 @@ Rectangle {
                     color: view.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
@@ -674,16 +720,18 @@ Rectangle {
                 ScrollBar.vertical: ScrollBar {}
                 ColumnLayout {
                     id: dupCol
-                    x: 40; y: 28
-                    width: parent.width - 80
+                    x: page.narrow ? 20 : 40; y: 28
+                    width: parent.width - 2 * x
                     spacing: 12
                     Text {
+                        textFormat: Text.PlainText
                         text: plume.t.dup_title
                         font.family: "Schibsted Grotesk"; font.pixelSize: 28; font.weight: Font.Bold; font.letterSpacing: -0.4
                         color: view.c.text
                         Accessible.role: Accessible.Heading
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: plume.t.dup_hint
                         wrapMode: Text.Wrap
@@ -699,10 +747,11 @@ Rectangle {
                             radius: 10
                             color: view.c.card
                             border.width: 1; border.color: view.c.line
-                            RowLayout {
+                            GridLayout {
                                 id: dupRow
                                 anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 14 }
-                                spacing: 12
+                                columns: page.narrow ? 2 : 3
+                                columnSpacing: 12; rowSpacing: 10
                                 Icon { name: "duplicate"; size: 20; color: view.c.famCommunicate }
                                 ColumnLayout {
                                     Layout.fillWidth: true
@@ -717,6 +766,7 @@ Rectangle {
                                         color: view.c.text
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         elide: Text.ElideRight
                                         text: plume.t["dup_reason_" + modelData.reason] + " · " + plume.t.group_members.replace("%1", modelData.ids.length)
@@ -724,9 +774,15 @@ Rectangle {
                                         color: view.c.muted
                                     }
                                 }
-                                OButton { kind: "quiet"; text: plume.t.dup_keep; onClicked: people.notDuplicates(modelData.key) }
-                                OButton { kind: "quiet"; iconName: "eye"; implicitWidth: 34; tip: plume.t.open_card; onClicked: { view.showDuplicates = false; view.selected = modelData.ids.slice(); view.currentId = modelData.ids[0] } }
-                                OButton { kind: "primary"; text: plume.t.dup_merge; onClicked: view.merge(modelData.ids) }
+                                Flow {                            // under the names in a narrow window, wrapped if need be
+                                    Layout.columnSpan: page.narrow ? 2 : 1
+                                    Layout.fillWidth: page.narrow
+                                    Layout.preferredWidth: page.narrow ? -1 : dupKeep.implicitWidth + dupMerge.implicitWidth + 34 + 2 * spacing
+                                    spacing: 8
+                                    OButton { id: dupMerge; kind: "primary"; text: plume.t.dup_merge; onClicked: view.merge(modelData.ids) }
+                                    OButton { id: dupKeep; kind: "quiet"; text: plume.t.dup_keep; onClicked: people.notDuplicates(modelData.key) }
+                                    OButton { kind: "quiet"; iconName: "eye"; implicitWidth: 34; tip: plume.t.open_card; onClicked: { view.showDuplicates = false; view.selected = modelData.ids.slice(); view.currentId = modelData.ids[0] } }
+                                }
                             }
                         }
                     }
@@ -743,22 +799,27 @@ Rectangle {
 
                 ColumnLayout {
                     id: page
-                    x: 40; y: 28
-                    width: parent.width - 80
+                    // a window on half a screen: narrower margins, the buttons of the card under its name
+                    readonly property bool narrow: sheet.width < 560
+                    x: narrow ? 20 : 40; y: narrow ? 20 : 28
+                    width: parent.width - 2 * x
                     spacing: 0
 
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 20
-                        Avatar { initials: view.card.initials || ""; tint: view.card.tint || 0; photo: view.card.photoView || ""; size: 76 }
+                        columns: page.narrow ? 2 : 3
+                        columnSpacing: page.narrow ? 14 : 20
+                        rowSpacing: 14
+                        Avatar { initials: view.card.initials || ""; tint: view.card.tint || 0; photo: view.card.photoView || ""; size: page.narrow ? 56 : 76 }
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 2
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: view.card.fn || ""
                                 wrapMode: Text.Wrap
-                                font.family: "Schibsted Grotesk"; font.pixelSize: 28; font.weight: Font.Bold; font.letterSpacing: -0.4
+                                font.family: "Schibsted Grotesk"; font.pixelSize: page.narrow ? 22 : 28; font.weight: Font.Bold; font.letterSpacing: -0.4
                                 color: view.c.text
                             }
                             Text {
@@ -780,10 +841,11 @@ Rectangle {
                                     anchors.centerIn: parent
                                     spacing: 5
                                     Icon { anchors.verticalCenter: parent.verticalCenter; name: "people"; size: 13; color: view.c.tintText }
-                                    Text { anchors.verticalCenter: parent.verticalCenter; text: plume.t.orneos_account; font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: view.c.tintText }
+                                    Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: plume.t.orneos_account; font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: view.c.tintText }
                                 }
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 visible: text !== ""
                                 Layout.fillWidth: true
                                 text: [view.card.title, view.card.org].filter(x => x).join(" · ")
@@ -792,13 +854,18 @@ Rectangle {
                                 color: view.c.muted
                             }
                         }
-                        OButton { kind: "primary"; iconName: "edit"; text: plume.t.edit; onClicked: editor.openEdit(view.card) }
-                        OButton { visible: !view.card.readonly; kind: "quiet"; iconName: "trash"; implicitWidth: 34; danger: true; tip: plume.t.delete; onClicked: view.remove() }
-                        OButton {
-                            id: cardMore
-                            kind: "quiet"; iconName: "more"; implicitWidth: 34
-                            tip: plume.t.more_actions
-                            onClicked: contactMenu.openFor(view.currentId, cardMore, 0, cardMore.height + 6)
+                        RowLayout {
+                            Layout.columnSpan: page.narrow ? 2 : 1
+                            Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
+                            spacing: page.narrow ? 8 : 20
+                            OButton { kind: "primary"; iconName: "edit"; text: plume.t.edit; onClicked: editor.openEdit(view.card) }
+                            OButton { visible: !view.card.readonly; kind: "quiet"; iconName: "trash"; implicitWidth: 34; danger: true; tip: plume.t.delete; onClicked: view.remove() }
+                            OButton {
+                                id: cardMore
+                                kind: "quiet"; iconName: "more"; implicitWidth: 34
+                                tip: plume.t.more_actions
+                                onClicked: contactMenu.openFor(view.currentId, cardMore, 0, cardMore.height + 6)
+                            }
                         }
                     }
 
@@ -817,6 +884,7 @@ Rectangle {
                             spacing: 8
                             Icon { anchors.verticalCenter: parent.verticalCenter; name: "gift"; size: 16; color: view.c.saffronInk }
                             Text {
+                                textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                                 readonly property int d: parent.parent.days
                                 readonly property int a: parent.parent.anniv
@@ -831,13 +899,14 @@ Rectangle {
                     }
 
                     // quick actions
-                    RowLayout {
-                        Layout.topMargin: 22
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.topMargin: page.narrow ? 18 : 22
                         spacing: 10
                         component Action: AbstractButton {
                             id: act
                             property string iconName
-                            implicitWidth: 92; implicitHeight: 64
+                            implicitWidth: page.narrow ? Math.floor((page.width - 20) / 3) : 92; implicitHeight: 64
                             hoverEnabled: true
                             opacity: enabled ? 1 : 0.4
                             Accessible.name: text
@@ -851,6 +920,7 @@ Rectangle {
                                 spacing: 6
                                 Icon { anchors.horizontalCenter: parent.horizontalCenter; name: act.iconName; size: 20; color: view.c.accent }
                                 Text {
+                                    textFormat: Text.PlainText
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     text: act.text
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium
@@ -910,7 +980,8 @@ Rectangle {
                                 Layout.fillWidth: true
                                 spacing: 16
                                 Text {
-                                    Layout.preferredWidth: 110
+                                    textFormat: Text.PlainText
+                                    Layout.preferredWidth: page.narrow ? 84 : 110
                                     Layout.alignment: Qt.AlignTop
                                     Layout.topMargin: 13
                                     text: reading.label
@@ -999,7 +1070,7 @@ Rectangle {
                                 ColumnLayout {
                                     required property string modelData
                                     Layout.fillWidth: true; spacing: 0
-                                    Reading { label: plume.t.website; value: modelData; link: /^[a-z][a-z0-9+.-]*:/i.test(modelData) ? modelData : "https://" + modelData }
+                                    Reading { label: plume.t.website; value: modelData; link: /^https?:\/\//i.test(modelData) ? modelData : /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(modelData) ? "" : "https://" + modelData }
                                     Line {}
                                 }
                             }
@@ -1008,7 +1079,8 @@ Rectangle {
                                 Layout.fillWidth: true
                                 spacing: 16
                                 Text {
-                                    Layout.preferredWidth: 110
+                                    textFormat: Text.PlainText
+                                    Layout.preferredWidth: page.narrow ? 84 : 110
                                     text: plume.t.groups_label
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 14
                                     color: view.c.muted
@@ -1024,7 +1096,7 @@ Rectangle {
                                             height: 24; radius: 12
                                             width: chipText.implicitWidth + 20
                                             color: view.c.okTint
-                                            Text { id: chipText; anchors.centerIn: parent; text: modelData; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium; color: view.c.okInk }
+                                            Text { id: chipText; textFormat: Text.PlainText; anchors.centerIn: parent; text: modelData; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium; color: view.c.okInk }
                                         }
                                     }
                                 }
@@ -1055,6 +1127,7 @@ Rectangle {
                             Layout.topMargin: 14
                             spacing: 8
                             component SideTitle: Text {
+                                textFormat: Text.PlainText
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.8
                                 color: view.c.muted
                             }
@@ -1068,7 +1141,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     implicitHeight: 58
                                     hoverEnabled: true
-                                    onClicked: plume.setModule("calendar")
+                                    onClicked: plume.openItem("event", modelData.ref, "")
                                     background: Rectangle { radius: 8; color: up.hovered ? view.c.hover : "transparent"; border.width: 1; border.color: view.c.line }
                                     contentItem: RowLayout {
                                         spacing: 12
@@ -1076,12 +1149,14 @@ Rectangle {
                                             Layout.leftMargin: 12
                                             Layout.preferredWidth: 36
                                             Text {
+                                                textFormat: Text.PlainText
                                                 anchors.horizontalCenter: parent.horizontalCenter
                                                 text: view.loc.dayName(up.when.getDay(), Locale.ShortFormat).toUpperCase().replace(".", "") + "."
                                                 font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
                                                 color: view.c.accent
                                             }
                                             Text {
+                                                textFormat: Text.PlainText
                                                 anchors.horizontalCenter: parent.horizontalCenter
                                                 text: up.when.getDate()
                                                 font.family: "JetBrains Mono"; font.pixelSize: 18
@@ -1091,6 +1166,7 @@ Rectangle {
                                         Column {
                                             Layout.fillWidth: true
                                             Text {
+                                                textFormat: Text.PlainText
                                                 width: parent.width
                                                 text: up.modelData.title
                                                 elide: Text.ElideRight
@@ -1098,6 +1174,7 @@ Rectangle {
                                                 color: view.c.text
                                             }
                                             Text {
+                                                textFormat: Text.PlainText
                                                 width: parent.width
                                                 text: (up.modelData.allDay ? plume.t.all_day : Qt.formatTime(up.when, "HH:mm")) + (up.modelData.location ? " · " + up.modelData.location : "")
                                                 elide: Text.ElideRight
@@ -1128,6 +1205,7 @@ Rectangle {
                                             spacing: 6
                                             Icon { name: mailRow.modelData.incoming ? "inbox" : "send"; size: 13; color: view.c.muted }
                                             Text {
+                                                textFormat: Text.PlainText
                                                 Layout.fillWidth: true
                                                 text: (mailRow.modelData.incoming ? plume.t.mail_received : plume.t.mail_sent) + " · "
                                                       + view.loc.toString(new Date(mailRow.modelData.date), "d MMM")
@@ -1205,8 +1283,12 @@ Rectangle {
         fileMode: FileDialog.SaveFile
         defaultSuffix: "vcf"
         nameFilters: ["vCard (*.vcf)"]
-        onAccepted: plume.toast(plume.t.exported_contacts.replace("%1", ids.length
-            ? people.exportIds(selectedFile.toString(), ids) : people.exportFile(selectedFile.toString(), group, contactId)))
+        onAccepted: {
+            const path = selectedFile.toString()
+            const n = ids.length ? people.exportIds(path, ids) : people.exportFile(path, group, contactId)
+            plume.toast(n < 0 ? plume.t.save_failed.replace("%1", decodeURIComponent(path.split("/").pop()))
+                              : plume.t.exported_contacts.replace("%1", n))
+        }
     }
     PromptDialog { id: prompt }
     BookShare { id: bookShare }
@@ -1340,6 +1422,7 @@ Rectangle {
             onTriggered: { view.select(contactMenu.card.contactId); view.completeWithOrnis() }
         }
         Text {
+            textFormat: Text.PlainText
             visible: !contactMenu.card.readonly
             leftPadding: 10; topPadding: 10; bottomPadding: 4
             text: plume.t.groups_label

@@ -24,6 +24,7 @@ Switch {
         }
     }
     contentItem: Text {
+        textFormat: Text.PlainText
         leftPadding: sw.indicator.width + sw.spacing
         text: sw.text; font: sw.font; color: sw.c.text
         verticalAlignment: Text.AlignVCenter

@@ -26,7 +26,7 @@ import time
 import urllib.parse
 
 from meet_core import richtext
-from concurrent.futures import ThreadPoolExecutor
+from meet_core.pool import Pool
 
 from PySide6.QtCore import Property, QBuffer, QByteArray, QIODevice, QObject, QSize, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QFont, QImage, QImageReader, QPainter, QPainterPath
@@ -46,6 +46,33 @@ def trim(limit=LIMIT):
             if total <= limit:
                 break
             total -= p.stat().st_size
+            p.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+FILES_LIMIT = 1024 * 1024 * 1024
+
+
+def trim_files(keep=(), limit=FILES_LIMIT):
+    """The files of the conversations opened, heard or watched here (originals, voice messages, videos, GIFs): the oldest
+    go past the limit, they come back from the cloud. keep: those still to be sent, never touched."""
+    keep = {str(k) for k in keep}
+    try:
+        files = []
+        for name in ("meet-files", "meet-voice", "meet-gifs"):
+            for p in (system.CACHE / name).rglob("*"):
+                if p.is_file():
+                    st = p.stat()
+                    if p.name.endswith(".part") and time.time() - st.st_mtime > 86400:      # a download cut by a crash
+                        p.unlink(missing_ok=True)
+                    elif str(p) not in keep:
+                        files.append((max(st.st_mtime, st.st_atime), st.st_size, p))
+        total = sum(size for _, size, _ in files)
+        for _, size, p in sorted(files, key=lambda f: f[0]):
+            if total <= limit:
+                break
+            total -= size
             p.unlink(missing_ok=True)
     except OSError:
         pass
@@ -123,7 +150,7 @@ class Pictures(QObject):
     def __init__(self, talk_fn):
         super().__init__()
         self._talk = talk_fn               # () -> api.Talk or None (the account can change)
-        self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="meet-images")
+        self._pool = Pool(4, "meet-images")
         self._ready = {}                   # key -> (file:// address, written at)
         self._pending = set()
         self._failed = {}                  # key -> when (tried again a minute later)
@@ -167,7 +194,7 @@ class Pictures(QObject):
         stale = ready is not None and address.startswith("user/") and time.time() - ready[1] > AVATAR_TTL
         if (ready is None or stale) and key not in self._pending and time.time() - self._failed.get(key, 0) > RETRY:
             self._pending.add(key)
-            self._pool.submit(self._make, address, side, key)
+            self._pool.submit(lambda: self._make(address, side, key))
         return ready[0] if ready else ""
 
     def _finished(self, key, url):

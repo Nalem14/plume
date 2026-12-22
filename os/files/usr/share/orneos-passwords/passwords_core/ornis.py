@@ -77,6 +77,7 @@ class Ornis(QObject):
 
         def run():
             answer, error = self._run_task(account, prompt)
+            error = error or ("" if answer else "failed")
             if not error and answer:
                 self._cache[key] = answer
             message = "" if not error else self._app.t["ornis_quota" if error == "quota" else

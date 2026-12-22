@@ -30,6 +30,14 @@ def _logos() -> Path:
     return path
 
 
+class Refused(ValueError):
+    """The cloud's own no (not a network that failed): its code, and words for the person."""
+
+    def __init__(self, status, text):
+        super().__init__(text)
+        self.status = int(status)
+
+
 class Connectors(QObject):
     changed = Signal()                  # the catalogue, the accounts, the switches of Orneos's own services
     journalChanged = Signal()
@@ -60,6 +68,24 @@ class Connectors(QObject):
         self._poll = QTimer(self)
         self._poll.setInterval(1500)
         self._poll.timeout.connect(self._follow)
+        self._user = self._who()
+        app.accountChanged.connect(self._account_changed)
+
+    def _who(self):
+        return tuple((self._app.account() or ())[:2])
+
+    def _account_changed(self):
+        """Another account of Orneos: its own connected services, never the previous one's."""
+        if self._who() == self._user:
+            return
+        self._user = self._who()
+        self.stopFollowing()
+        self._data, self._journal_rows, self._journal_more = {}, [], False
+        self._set_busy("")
+        self.changed.emit()
+        self.journalChanged.emit()
+        if self._user:
+            self.load()
 
     # ---- transport -------------------------------------------------------------------------------------------------
     def _cloud(self):
@@ -84,7 +110,7 @@ class Connectors(QObject):
         error = inner.get("error") if isinstance(inner, dict) else ""
         message = inner.get("message") if isinstance(inner, dict) else ""
         t = self._app._t
-        raise ValueError(message or t.get("cx_err_" + str(error or ""), "") or t["cx_err_generic"].replace("%1", str(status)))
+        raise Refused(status, message or t.get("cx_err_" + str(error or ""), "") or t["cx_err_generic"].replace("%1", str(status)))
 
     def _bg(self, kind, fn):
         def run():
@@ -131,11 +157,17 @@ class Connectors(QObject):
         if not self._data:
             self._set_busy("load")
 
+        user = self._user
+
         def work():
             try:
-                self._loaded.emit(self._api("GET", ""))
+                got = self._api("GET", "")
+                if user == self._user:
+                    self._loaded.emit(got)
             except ValueError as err:
                 self._loaded.emit({"_error": str(err)})
+            except Exception:  # noqa: BLE001 - always an answer: else « Chargement » would stay
+                self._loaded.emit({"_error": self._app._t["cx_err_offline"]})
         threading.Thread(target=work, name="ornis-connectors", daemon=True).start()
 
     def _on_loaded(self, data):
@@ -173,7 +205,8 @@ class Connectors(QObject):
                 cl = self._cloud()
                 status, raw, headers = cl.request("GET", "/index.php/apps/orneos/connectors/logo/" + cid,
                                                   headers={"Accept": "image/*"}, timeout=20)
-            except Exception:  # noqa: BLE001 - offline: the letter stays
+            except Exception:  # noqa: BLE001 - offline: the letter stays, asked again at the next opening
+                self._asked_logos.discard(cid)
                 return
             if status == 200 and raw and str(headers.get("content-type", "")).startswith("image/") \
                     and "svg" not in str(headers.get("content-type", "")):
@@ -253,8 +286,10 @@ class Connectors(QObject):
             def work(flow=flow, name=name):
                 try:
                     st = self._api("GET", "/flows/" + flow)
-                except ValueError:
-                    st = {"status": "gone"}
+                except Refused as err:
+                    st = {"status": "gone" if err.status in (403, 404, 410) else "pending"}
+                except Exception:  # noqa: BLE001 - a network that blinks: asked again at the next beat
+                    st = {"status": "pending"}
                 self._done.emit("flow", dict(st, _flow=flow, _name=name))
             threading.Thread(target=work, name="ornis-connectors-flow", daemon=True).start()
 
@@ -327,6 +362,8 @@ class Connectors(QObject):
         res = res if isinstance(res, dict) else {}
         if kind == "flow":
             flow, status = res.get("_flow"), str(res.get("status") or "")
+            if flow not in self._flows:
+                return                          # two answers crossed, or the person stopped following it
             if status in ("done", "error", "gone", "refused"):
                 self._flows.pop(flow, None)
                 if not self._flows:

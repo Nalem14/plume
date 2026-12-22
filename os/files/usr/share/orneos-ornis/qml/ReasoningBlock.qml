@@ -45,6 +45,7 @@ ColumnLayout {
             }
             Text {
                 id: label
+                textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
                 text: block.live ? app.t.reasoning_live : (block.autoLive && block.seconds > 0 ? app.t.code_reasoning_duration.replace("%1", block.seconds) : app.t.reasoning_done) + (block.joined ? " · " + block.steps.summary : "")
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -67,6 +68,7 @@ ColumnLayout {
 
     // folded and thinking: the last two lines go by, so one sees it work without reading it all
     Text {
+        textFormat: Text.PlainText
         visible: block.live && !block.open
         Layout.fillWidth: true
         Layout.leftMargin: 20

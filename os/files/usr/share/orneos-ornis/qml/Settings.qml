@@ -74,6 +74,7 @@ Popup {
 
     // a heading between groups
     component Heading: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.topMargin: 14
         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -91,6 +92,7 @@ Popup {
         Layout.fillWidth: true
         spacing: 12
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: choice.label
             font.family: "Schibsted Grotesk"; font.pixelSize: 14
@@ -127,6 +129,7 @@ Popup {
                         }
                         contentItem: Text {
                             id: segText
+                            textFormat: Text.PlainText
                             text: seg.modelData.text
                             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                             font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -154,6 +157,7 @@ Popup {
             onToggled: app.setPref(option.pref, checked)
         }
         Text {
+            textFormat: Text.PlainText
             visible: option.hint !== ""
             Layout.fillWidth: true
             leftPadding: 46
@@ -170,6 +174,7 @@ Popup {
         Layout.fillWidth: true
         spacing: 12
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: key.label
             wrapMode: Text.Wrap
@@ -182,6 +187,7 @@ Popup {
             border.width: 1; border.color: dialog.c.line
             Text {
                 id: keyText
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 text: dialog.keyName(key.keys)
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Medium
@@ -221,6 +227,7 @@ Popup {
                     name: tb.modelData.icon; size: 17; color: tb.current ? dialog.c.tintText : dialog.c.muted
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: tb.modelData.text
                     elide: Text.ElideRight
@@ -264,6 +271,7 @@ Popup {
                 anchors.fill: parent; anchors.margins: 12; anchors.topMargin: 18
                 spacing: 2
                 Text {
+                    textFormat: Text.PlainText
                     Layout.leftMargin: 10; Layout.bottomMargin: 12
                     text: app.t.settings
                     font.family: "Schibsted Grotesk"; font.pixelSize: 18; font.weight: Font.DemiBold
@@ -275,6 +283,7 @@ Popup {
                 }
                 Item { Layout.fillHeight: true }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true; Layout.leftMargin: 10; Layout.rightMargin: 10
                     text: app.t.settings_where
                     wrapMode: Text.Wrap
@@ -293,6 +302,7 @@ Popup {
                 Layout.leftMargin: dialog.narrow ? 20 : 28; Layout.rightMargin: 12
                 Layout.topMargin: 14; Layout.bottomMargin: 6
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: dialog.narrow ? app.t.settings : dialog.tabs[dialog.tab].text
                     elide: Text.ElideRight
@@ -354,6 +364,7 @@ Popup {
                 }
                 Page {   // Personalisation
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t.profile_lead
                 wrapMode: Text.Wrap
@@ -362,6 +373,7 @@ Popup {
             }
             OButton { text: app.t.profile_open; iconName: "user"; onClicked: dialog.profileRequested() }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 Layout.topMargin: 10
                 text: app.t.commands_lead
@@ -374,6 +386,7 @@ Popup {
                 }
                 Page {   // this computer
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: app.computerEnvironment
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium
@@ -381,6 +394,7 @@ Popup {
                     }
             Option { label: app.t.local_tools; hint: app.t.local_tools_hint; pref: "local_tools" }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t.computer_lead
                 wrapMode: Text.Wrap
@@ -395,6 +409,7 @@ Popup {
                           { value: "full", text: app.t.computer_full }]
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t["computer_" + app.computerMode + "_hint"]
                       + (app.computerUntil ? " " + app.t.computer_until.replace("%1", app.computerUntil) : "")
@@ -421,6 +436,7 @@ Popup {
                 }
                 Page {   // the conversations
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t.data_lead
                 wrapMode: Text.Wrap

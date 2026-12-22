@@ -125,9 +125,9 @@ Rectangle {
                 Layout.alignment: Qt.AlignHCenter
                 implicitWidth: 104; implicitHeight: 104; radius: 52
                 gradient: Gradient { GradientStop { position: 0; color: "#2A47B8" } GradientStop { position: 1; color: "#002FA7" } }
-                Text { anchors.centerIn: parent; text: app.profile.initials || ""; font.pixelSize: 38; font.weight: Font.DemiBold; color: "white" }
+                Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: app.profile.initials || ""; font.pixelSize: 38; font.weight: Font.DemiBold; color: "white" }
             }
-            Text { Layout.alignment: Qt.AlignHCenter; text: stage.s.hasVideo === false ? app.t.no_camera : app.t.camera_is_off; color: stage.inkMuted; font.pixelSize: 14 }
+            Text { textFormat: Text.PlainText; Layout.alignment: Qt.AlignHCenter; text: stage.s.hasVideo === false ? app.t.no_camera : app.t.camera_is_off; color: stage.inkMuted; font.pixelSize: 14 }
         }
     }
     // the page speaks to Python through the bridge of the call (window.bridge)
@@ -173,7 +173,7 @@ Rectangle {
                 anchors.right: parent.right; anchors.top: parent.top; anchors.margins: -2
                 implicitWidth: Math.max(18, badgeText.implicitWidth + 8); implicitHeight: 18; radius: 9
                 color: "#F0A202"
-                Text { id: badgeText; anchors.centerIn: parent; text: round.badge > 99 ? "99+" : round.badge; font.pixelSize: 10; font.weight: Font.Bold; color: "#1A1200" }
+                Text { id: badgeText; textFormat: Text.PlainText; anchors.centerIn: parent; text: round.badge > 99 ? "99+" : round.badge; font.pixelSize: 10; font.weight: Font.Bold; color: "#1A1200" }
             }
         }
         opacity: enabled ? 1 : 0.4
@@ -196,6 +196,7 @@ Rectangle {
             width: parent.width - 48
             spacing: 14
             Text {
+                textFormat: Text.PlainText
                 text: app.t.ready_kicker
                 font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
                 font.capitalization: Font.AllUppercase; font.letterSpacing: 0.9
@@ -219,6 +220,7 @@ Rectangle {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.leftMargin: stage.inCall.length ? 18 : 0
                     text: stage.inCall.length === 0 ? app.t.nobody_yet
                           : stage.inCall.length === 1 ? app.t.one_in_call.replace("%1", stage.inCall[0].name)
@@ -338,7 +340,7 @@ Rectangle {
                         border.width: cancelJoin.visualFocus ? 2 : 1
                         border.color: cancelJoin.visualFocus ? "#F0A202" : Qt.rgba(1, 1, 1, 0.16)
                     }
-                    contentItem: Text { id: cancelText; text: app.t.cancel; font.pixelSize: 15; font.weight: Font.DemiBold
+                    contentItem: Text { id: cancelText; textFormat: Text.PlainText; text: app.t.cancel; font.pixelSize: 15; font.weight: Font.DemiBold
                         color: stage.ink; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 }
                 AbstractButton {
@@ -364,7 +366,7 @@ Rectangle {
                         spacing: 8
                         Item { Layout.fillWidth: true }
                         Icon { name: "video"; size: 20; color: "white" }
-                        Text { text: app.t.join_now; font.pixelSize: 16; font.weight: Font.DemiBold; color: "white" }
+                        Text { textFormat: Text.PlainText; text: app.t.join_now; font.pixelSize: 16; font.weight: Font.DemiBold; color: "white" }
                         Item { Layout.fillWidth: true }
                     }
                 }
@@ -409,7 +411,7 @@ Rectangle {
                 visible: !!meet.room.breakout
                 implicitWidth: brText.implicitWidth + 16; implicitHeight: 22; radius: 11
                 color: Qt.rgba(0.49, 0.58, 1, 0.22)
-                Text { id: brText; anchors.centerIn: parent; text: app.t.kind_breakout; font.pixelSize: 11; font.weight: Font.DemiBold; color: "#C3CEFF" }
+                Text { id: brText; textFormat: Text.PlainText; anchors.centerIn: parent; text: app.t.kind_breakout; font.pixelSize: 11; font.weight: Font.DemiBold; color: "#C3CEFF" }
             }
             // the call is recorded (or about to be): seen by everyone in it
             Rectangle {
@@ -429,10 +431,11 @@ Rectangle {
                         SequentialAnimation on opacity { running: recPill.visible && recPill.st >= 3; loops: Animation.Infinite
                             NumberAnimation { to: 0.3; duration: 600 } NumberAnimation { to: 1; duration: 600 } }
                     }
-                    Text { id: recText; text: recPill.st <= 2 ? app.t.rec_on : app.t.rec_starting; font.pixelSize: 11; font.weight: Font.DemiBold; color: "#FFD0D4" }
+                    Text { id: recText; textFormat: Text.PlainText; text: recPill.st <= 2 ? app.t.rec_on : app.t.rec_starting; font.pixelSize: 11; font.weight: Font.DemiBold; color: "#FFD0D4" }
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 visible: calls.elapsed > 0
                 text: app.duration(calls.elapsed)
                 font.family: "JetBrains Mono"; font.pixelSize: 13; color: stage.inkMuted
@@ -468,6 +471,7 @@ Rectangle {
             Rectangle { implicitWidth: 1; implicitHeight: 18; color: stage.glassLine }
             Icon { name: "people"; size: 15; color: stage.inkMuted }
             Text {
+                textFormat: Text.PlainText
                 text: (stage.s.people || []).length + 1
                 font.family: "JetBrains Mono"; font.pixelSize: 13; color: stage.inkMuted
             }
@@ -588,7 +592,7 @@ Rectangle {
             anchors.centerIn: parent
             spacing: 10
             BusyIndicator { running: parent.parent.visible; implicitWidth: 22; implicitHeight: 22 }
-            Text { text: app.t.call_reconnecting; color: "#FFE2A8"; font.pixelSize: 13; font.weight: Font.DemiBold }
+            Text { textFormat: Text.PlainText; text: app.t.call_reconnecting; color: "#FFE2A8"; font.pixelSize: 13; font.weight: Font.DemiBold }
         }
         Accessible.role: Accessible.AlertMessage
         Accessible.name: app.t.call_reconnecting
@@ -615,6 +619,7 @@ Rectangle {
             spacing: 10
             Icon { name: "warning"; size: 18; color: "#F6C9C7"; Layout.alignment: Qt.AlignTop }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 Layout.maximumWidth: 640
                 text: soundAlert.text; color: "#F6C9C7"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -645,6 +650,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.leftMargin: 6
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: app.plural("in_call_count", stage.callPeople.length)
                     font.pixelSize: 14; font.weight: Font.DemiBold; color: stage.ink

@@ -24,7 +24,15 @@ Rectangle {
     property bool compact: false
     property var reply: null
     property var editing: null
-    property string token: meet.current
+    // in a thread (ThreadPane): the same field, without what belongs to the conversation (voice, polls, later…)
+    property int thread: 0
+    property bool inThread: false
+    readonly property string room: meet.current
+    property string token: inThread ? room + "/" + thread : room        // what its drafts are kept under
+    readonly property var rows: inThread ? meet.threadMessages : meet.messages
+    function say(text, answered, quiet) {
+        if (inThread) meet.sendInThread(text, answered); else meet.send(text, answered, quiet)
+    }
     property bool suggesting: false
     property var attachments: []          // files waiting to leave with the message: fileInfo maps
     property bool silent: false           // the next message leaves without notifying anyone
@@ -33,7 +41,7 @@ Rectangle {
     property bool holding: false
     property double holdStart: 0
     function holdToRecord() {
-        if (!voice.available || voice.recording || voice.recordingVideo || composer.editing) return
+        if (inThread || !voice.available || voice.recording || voice.recordingVideo || composer.editing) return
         voice.record()
         holding = true
         holdStart = Date.now()
@@ -49,27 +57,79 @@ Rectangle {
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Escape && voice.recording) { holding = false; voice.finish(false); event.accepted = true }
     }
-    readonly property bool pollsAllowed: meet.room.type === 2 || meet.room.type === 3   // Talk: group and public only
+    // × or Escape above the field: the answer or the change is let be, what was written before comes back
+    function letBe() { if (editing) stopEditing(); else { reply = null; saveDraft() } }
+    readonly property bool pollsAllowed: !inThread && meet.room.type === 2 || meet.room.type === 3   // Talk: group and public only
     signal laterWanted(string text)
+    signal scheduledWanted(var message)
     signal suggestWanted()
     signal command(string id, string arg)
     color: "transparent"
     implicitHeight: column.implicitHeight + 24
 
-    function insertText(text) { field.text = text; focusText(); field.cursorPosition = field.length }
+    // added to what is written, never in its place
+    function insertText(text) {
+        const before = field.text.replace(/\s+$/, "")
+        field.text = before ? before + (before.indexOf("\n") >= 0 ? "\n" : " ") + text : text
+        focusText(); field.cursorPosition = field.length
+    }
+    // a message scheduled from the field: it leaves the field then only (the window may have been closed instead)
+    function scheduled(room, text) {
+        if (room === token && !editing && field.text.trim() === text) { field.text = ""; reply = null }
+    }
 
     function focusText() { field.forceActiveFocus() }
-    function replyTo(message) { editing = null; reply = message; focusText() }
-    function edit(message) { reply = null; editing = message; field.text = message.plain; focusText(); field.cursorPosition = field.length }
-    function addFiles(links) {
-        const list = attachments.slice()
+    function replyTo(message) { stopEditing(); reply = message; saveDraft(); focusText() }
+    // what was being written before « Modifier »: it comes back once the message is changed, or let be
+    property var before: null
+    function edit(message) {
+        if (!editing) { saveDraft(); before = { text: field.text, reply: reply } }
+        reply = null; editing = message
+        field.text = message.typed !== undefined ? message.typed : message.plain
+        focusText(); field.cursorPosition = field.length
+    }
+    function stopEditing() {
+        if (!editing) return
+        const b = before || { text: "", reply: null }
+        editing = null; before = null
+        field.text = b.text; reply = b.reply
+        field.cursorPosition = field.length
+    }
+    function withFiles(list, links) {
+        list = list.slice()
         for (const link of links) {
             const info = meet.fileInfo(String(link))
             if (info.url && !list.some(a => a.url === info.url)) list.push(info)
         }
-        attachments = list
-        focusText()
+        return list
     }
+    function addFiles(links) { attachments = withFiles(attachments, links); focusText() }
+
+    // ---- what the cloud refused after we moved on: never lost, given back above the field ----
+    property var given: ({})              // conversation -> [{what, data}]
+    readonly property var givenHere: given[token] || []
+    function giveBack(what, room, data) {
+        if (room === token && field.text === "" && !editing && !attachments.length && (what === "edit" || what === "schedule")) {
+            take({ what: what, data: data }); return
+        }
+        const all = Object.assign({}, given)
+        all[room] = (all[room] || []).concat([{ what: what, data: data }])
+        given = all
+    }
+    function dropGiven(i) {
+        const all = Object.assign({}, given)
+        all[token] = givenHere.filter((g, n) => n !== i)
+        given = all
+    }
+    function take(g) {
+        if (g.what === "edit") {
+            const i = rows.indexOf(String(g.data.id))
+            edit(Object.assign({}, i >= 0 ? rows.get(i) : { id: g.data.id, plain: g.data.text }, { typed: g.data.text }))
+        } else if (g.what === "schedule") laterWanted(g.data.text)
+        else if (g.what === "scheduled") scheduledWanted(g.data)
+        else if (g.what === "poll") pollDialog.start(g.data)
+    }
+    Connections { target: meet; enabled: !composer.inThread; function onGivenBack(what, room, data) { composer.giveBack(what, room, data) } }
     function insertLinks(items) {
         const text = items.filter(i => i && i.url).map(i => "[" + (i.title || i.url) + "](" + i.url + ")").join("\n")
         if (text) { field.insert(field.cursorPosition, (field.text && !field.text.endsWith("\n") ? " " : "") + text); focusText() }
@@ -161,32 +221,81 @@ Rectangle {
         if (!text && !attachments.length) return
         if (!editing && !attachments.length && commands.run(text)) return
         text = Emoji.emoticons(text)
-        if (editing) meet.edit(editing.id, text)
-        else if (attachments.length) { meet.sendFiles(attachments.map(a => a.url), text, reply ? reply.id : 0); attachments = [] }
-        else meet.send(text, reply ? reply.id : 0, silent)
+        if (editing) {
+            if (field.text.trim() !== String(editing.plain || "").trim()) meet.edit(editing.id, text)
+            mentions.close()
+            stopEditing()
+            return
+        }
+        if (attachments.length) {
+            const urls = attachments.map(a => a.url)
+            attachments = []
+            if (inThread) meet.sendFilesInThread(urls, text, reply ? reply.id : 0)
+            else meet.sendFiles(urls, text, reply ? reply.id : 0, silent)
+        } else say(text, reply ? reply.id : 0, silent)
         silent = false
         field.text = ""
         reply = null
-        editing = null
         mentions.close()
         typingStop.stop()
         meet.setTyping(false)
     }
 
-    // the draft of each conversation
+    // the draft of each conversation: its text and the message answered are kept on this computer; the files waiting,
+    // a message being changed and « sans notifier », while the app runs
     property string draftToken: ""
-    Component.onCompleted: { draftToken = token; markMentions() }
-    onTokenChanged: {
-        // the last keys of the conversation left, not yet written: to its draft, not to the new one
-        if (draftTimer.running && !editing && draftToken) {
-            draftTimer.stop()
-            meet.saveDraft(field.text, reply ? reply.id : 0, draftToken)
-        }
-        draftToken = token
-        reply = null; editing = null; attachments = []; silent = false
-        field.text = meet.room.draft || ""
+    property var kept: ({})
+    Component.onCompleted: arrive()
+    function saveDraft() {
+        draftTimer.stop()
+        if (!draftToken || editing || inThread) return
+        meet.saveDraft(field.text, reply && !reply.fromToken ? reply.id : 0, draftToken)
     }
-    Timer { id: draftTimer; interval: 600; onTriggered: if (!composer.editing) meet.saveDraft(field.text, composer.reply ? composer.reply.id : 0) }
+    onTokenChanged: { leave(); arrive() }
+    function leave() {
+        // the last keys of the conversation left, not yet written: to its draft, not to the new one
+        const thread_ = draftToken.indexOf("/") > 0
+        if (draftTimer.running) saveDraft()
+        if (draftToken) {
+            if (attachments.length || editing || reply || silent || (thread_ && field.text))
+                kept[draftToken] = { attachments: attachments, reply: reply, editing: editing, text: editing || thread_ ? field.text : "", before: before, silent: silent }
+            else delete kept[draftToken]
+        }
+        draftToken = ""
+        holding = false
+        mentions.close()
+        typingStop.stop()
+    }
+    function arrive() {
+        const k = kept[token] || {}
+        delete kept[token]
+        attachments = k.attachments || []; silent = !!k.silent
+        reply = k.reply || null; editing = k.editing || null; before = k.before || null
+        field.text = editing || inThread ? k.text || "" : (meet.room.draft || "")
+        field.cursorPosition = field.length
+        draftToken = token
+        draftTimer.stop()
+        answered = !reply && !editing && !inThread ? meet.room.draftReply || 0 : 0
+        findAnswered()
+        markMentions()
+    }
+    // the message a draft answers, once the conversation's messages are here
+    property int answered: 0
+    function findAnswered() {
+        if (!answered) return
+        const i = meet.messages.indexOf(String(answered))
+        if (i < 0) return
+        answered = 0
+        if (!reply && !editing) reply = meet.messages.get(i)
+    }
+    Connections {
+        target: meet.messages
+        enabled: composer.answered > 0
+        function onModelReset() { composer.findAnswered() }
+        function onRowsInserted() { composer.findAnswered() }
+    }
+    Connections { target: meet; function onQuitting() { composer.saveDraft() } }
+    Timer { id: draftTimer; interval: 600; onTriggered: composer.saveDraft() }
     // « … écrit » for the others: on while keys come, off 4 s after the last one (or when sent)
     Timer { id: typingStop; interval: 4000; onTriggered: meet.setTyping(false) }
 
@@ -236,7 +345,35 @@ Rectangle {
             OButton {
                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; anchors.rightMargin: 4
                 kind: "quiet"; iconName: "close"; height_: 28; tip: app.t.cancel
-                onClicked: { if (composer.editing) field.text = ""; composer.reply = null; composer.editing = null }
+                onClicked: composer.letBe()
+            }
+        }
+
+        // refused by the cloud once we had moved on: what was typed, to take back
+        Repeater {
+            model: composer.givenHere
+            Rectangle {
+                id: back
+                required property var modelData
+                required property int index
+                Layout.fillWidth: true
+                implicitHeight: 40
+                radius: 8
+                color: composer.c.saffronTint
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12; anchors.rightMargin: 4
+                    spacing: 6
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: app.t.given_back.replace("%1", String(back.modelData.data.text || back.modelData.data.question || "").replace(/\s*\n\s*/g, " · "))
+                        elide: Text.ElideRight
+                        font.pixelSize: 13; font.weight: Font.DemiBold; color: composer.c.saffronInk
+                    }
+                    OButton { kind: "quiet"; height_: 30; text: app.t.take_back; onClicked: { const g = back.modelData; composer.dropGiven(back.index); composer.take(g) } }
+                    OButton { kind: "quiet"; height_: 30; iconName: "close"; iconSize: 12; tip: app.t.close; onClicked: composer.dropGiven(back.index) }
+                }
             }
         }
 
@@ -252,7 +389,7 @@ Rectangle {
                 x: 10; anchors.verticalCenter: parent.verticalCenter
                 spacing: 6
                 Icon { name: "bell"; size: 13; color: composer.c.saffronInk; anchors.verticalCenter: parent.verticalCenter }
-                Text { text: app.t.silent_next; font.pixelSize: 12; font.weight: Font.DemiBold; color: composer.c.saffronInk; anchors.verticalCenter: parent.verticalCenter }
+                Text { textFormat: Text.PlainText; text: app.t.silent_next; font.pixelSize: 12; font.weight: Font.DemiBold; color: composer.c.saffronInk; anchors.verticalCenter: parent.verticalCenter }
             }
             AbstractButton {
                 anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
@@ -314,7 +451,7 @@ Rectangle {
 
         // recording a voice message (pause, stop to hear it first) or an async video capsule
         RowLayout {
-            visible: voice.recording || voice.recordingVideo
+            visible: !composer.inThread && (voice.recording || voice.recordingVideo)
             Layout.fillWidth: true
             Layout.preferredHeight: 40
             spacing: 10
@@ -326,14 +463,14 @@ Rectangle {
                     NumberAnimation { to: 0.25; duration: 600 } NumberAnimation { to: 1; duration: 600 } }
             }
             Text { textFormat: Text.PlainText; text: app.duration(voice.elapsed) + (voice.recordingVideo ? " / 2:00" : ""); font.family: "JetBrains Mono"; font.pixelSize: 15; color: composer.c.text }
-            Text { Layout.fillWidth: true; text: voice.recordingVideo ? (voice.recordingMode === "screen" ? app.t.screen_capsule : app.t.video_capsule) : voice.paused ? app.t.voice_paused : composer.holding ? app.t.voice_release : app.t.recording; font.pixelSize: 13; color: composer.c.muted; elide: Text.ElideRight }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: voice.recordingVideo ? (voice.recordingMode === "screen" ? app.t.screen_capsule : app.t.video_capsule) : voice.paused ? app.t.voice_paused : composer.holding ? app.t.voice_release : app.t.recording; font.pixelSize: 13; color: composer.c.muted; elide: Text.ElideRight }
             OButton { visible: voice.recording; kind: "quiet"; iconName: voice.paused ? "mic" : "pause"; tip: voice.paused ? app.t.voice_resume : app.t.voice_pause_rec; onClicked: voice.toggle_pause() }
             OButton { visible: voice.recording; kind: "quiet"; iconName: "stop"; tip: app.t.voice_review_tip; onClicked: { composer.holding = false; voice.stop_for_review() } }
             OButton { kind: "primary"; iconName: "send"; text: app.t.send; onClicked: { composer.holding = false; voice.recordingVideo ? voice.stop_video(true) : voice.finish(true) } }
         }
         // a recording stopped to be heard before it goes
         RowLayout {
-            visible: voice.review !== "" && !voice.recording && !voice.recordingVideo
+            visible: !composer.inThread && voice.review !== "" && !voice.recording && !voice.recordingVideo
             Layout.fillWidth: true
             Layout.preferredHeight: 40
             spacing: 10
@@ -354,11 +491,18 @@ Rectangle {
         }
         Connections {
             target: voice
-            function onRecordedVideo(path) { composer.addFiles([path]); field.forceActiveFocus() }
+            enabled: !composer.inThread
+            // for the conversation it was recorded in, the open one or not
+            function onRecordedVideo(path, room) {
+                if (!room || room === composer.token) { composer.addFiles([path]); return }
+                const k = composer.kept[room] || {}
+                k.attachments = composer.withFiles(k.attachments || [], [path])
+                composer.kept[room] = k
+            }
         }
 
         RowLayout {
-            visible: !voice.recording && !voice.recordingVideo && voice.review === ""
+            visible: composer.inThread || !voice.recording && !voice.recordingVideo && voice.review === ""
             Layout.fillWidth: true
             spacing: 6
             OButton {
@@ -379,9 +523,9 @@ Rectangle {
                     anchors.margins: 2
                     TextArea {
                         id: field
-                        objectName: "composerField"
+                        objectName: composer.inThread ? "threadField" : "composerField"
                         // narrow: « Écrire… » alone (the name of the conversation would wrap the line)
-                        placeholderText: meet.room.name && composer.width >= 520 ? app.t.write_to.replace("%1", meet.room.name) : app.t.write
+                        placeholderText: composer.inThread ? app.t.reply_in_thread : meet.room.name && composer.width >= 520 ? app.t.write_to.replace("%1", meet.room.name) : app.t.write
                         placeholderTextColor: composer.c.faint
                         wrapMode: TextArea.Wrap
                         font.pixelSize: 14
@@ -419,16 +563,17 @@ Rectangle {
                             }
                             if (event.key === Qt.Key_Escape) {
                                 if (mentions.opened) mentions.close()
-                                else if (composer.reply || composer.editing) { if (composer.editing) field.text = ""; composer.reply = null; composer.editing = null }
+                                else if (composer.reply || composer.editing) composer.letBe()
                                 event.accepted = true
                                 return
                             }
                             if (event.key === Qt.Key_Up && field.text === "") {
                                 // the last of ours, to change it (as in Talk)
-                                const rows = meet.messages
+                                const rows = composer.rows
                                 for (let i = rows.rowCount() - 1; i >= 0 && i > rows.rowCount() - 40; i--) {
                                     const m = rows.get(i)
-                                    if (m.self && !m.deleted && m.id > 0 && !m.files.length) { composer.edit(m); event.accepted = true; return }
+                                    if (m.self && !m.deleted && !m.system && m.id > 0 && !m.files.length && !m.poll
+                                            && (meet.room.type === 6 || Date.now() / 1000 - m.time < 86400)) { composer.edit(m); event.accepted = true; return }
                                 }
                             }
                             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -456,7 +601,7 @@ Rectangle {
             }
             OButton {
                 id: capsuleButton
-                visible: (voice.videoAvailable || voice.screenAvailable) && field.text.trim() === "" && !composer.editing && !composer.attachments.length
+                visible: !composer.inThread && (voice.videoAvailable || voice.screenAvailable) && field.text.trim() === "" && !composer.editing && !composer.attachments.length
                 Layout.alignment: Qt.AlignBottom
                 kind: "quiet"; iconName: "video"; tip: app.t.video_capsule
                 onClicked: {
@@ -475,26 +620,26 @@ Rectangle {
                 }
             }
             OButton {
-                visible: voice.available && field.text.trim() === "" && !composer.editing && !composer.attachments.length
+                visible: !composer.inThread && voice.available && field.text.trim() === "" && !composer.editing && !composer.attachments.length
                 Layout.alignment: Qt.AlignBottom
                 kind: "quiet"; iconName: "mic"; tip: app.t.voice_message + "  (" + app.t.voice_hold_key + ")"
                 onClicked: voice.record()
             }
             OButton {
-                visible: !(voice.available && field.text.trim() === "" && !composer.editing && !composer.attachments.length)
+                visible: composer.inThread || !(voice.available && field.text.trim() === "" && !composer.editing && !composer.attachments.length)
                 Layout.alignment: Qt.AlignBottom
                 kind: "primary"; iconName: composer.editing ? "check" : "send"
-                tip: (composer.editing ? app.t.save : app.t.send) + (composer.editing ? "" : " · " + app.t.hold_for_later)
+                tip: (composer.editing ? app.t.save : app.t.send) + (composer.editing || composer.inThread ? "" : " · " + app.t.hold_for_later)
                 enabled: field.text.trim() !== "" || composer.attachments.length > 0
                 onClicked: composer.send()
-                onPressAndHold: if (!composer.editing) { composer.laterWanted(field.text.trim()); field.text = "" }
+                onPressAndHold: if (!composer.editing && !composer.inThread) composer.laterWanted(field.text.trim())
             }
         }
     }
 
     EmojiPicker {
         id: emoji
-        objectName: "composerEmoji"
+        objectName: composer.inThread ? "threadEmoji" : "composerEmoji"
         onPicked: e => { field.insert(field.cursorPosition, e); field.forceActiveFocus() }
     }
 
@@ -502,11 +647,11 @@ Rectangle {
         id: addMenu
         OMenuItem { text: app.t.share_file; iconName: "clip"; onTriggered: files.open() }
         OMenuItem { text: app.t.new_poll; iconName: "list"; visible: composer.pollsAllowed; onTriggered: pollDialog.start() }
-        OMenuItem { text: app.t.send_later; iconName: "clock"; onTriggered: { composer.laterWanted(field.text.trim()); field.text = "" } }
-        OMenuItem { text: app.t.suggest_replies; iconName: "ornis"; enabled: !composer.suggesting; onTriggered: composer.suggestWanted() }
-        OMenuItem { text: app.t.new_thread; iconName: "chat"; visible: !!meet.room.threads; onTriggered: threadDialog.open() }
+        OMenuItem { text: app.t.send_later; iconName: "clock"; visible: !composer.inThread; onTriggered: composer.laterWanted(composer.editing ? "" : field.text.trim()) }
+        OMenuItem { text: app.t.suggest_replies; iconName: "ornis"; visible: !composer.inThread; enabled: !composer.suggesting; onTriggered: composer.suggestWanted() }
+        OMenuItem { text: app.t.new_thread; iconName: "chat"; visible: !composer.inThread && !!meet.room.threads; onTriggered: threadDialog.open() }
         // with a text: it leaves now, silently; without: the next message will (a chip above the field says so)
-        OMenuItem { text: app.t.silent_send; iconName: "bell"
+        OMenuItem { text: app.t.silent_send; iconName: "bell"; visible: !composer.inThread
                     onTriggered: { if (field.text.trim()) { composer.silent = true; composer.send() } else { composer.silent = true; composer.focusText() } } }
     }
 
@@ -523,7 +668,7 @@ Rectangle {
     // the formatting of the text selected, above it (a group only): it never takes the focus from the field
     Rectangle {
         id: formatBar
-        objectName: "formatBar"
+        objectName: composer.inThread ? "threadFormatBar" : "formatBar"
         // where the selection begins: read once when the selection changes (never a binding on the field's text or
         // width, which lays the text out again at each change)
         property rect at: Qt.rect(0, 0, 0, 0)
@@ -573,7 +718,7 @@ Rectangle {
 
     GifPicker {
         id: gifs
-        onPicked: url => { meet.send(url, composer.reply ? composer.reply.id : 0, false); composer.reply = null; composer.focusText() }
+        onPicked: url => { composer.say(url, composer.reply ? composer.reply.id : 0, false); composer.reply = null; composer.focusText() }
     }
 
     // a new thread: its title, then the message as its first one
@@ -586,7 +731,7 @@ Rectangle {
             threadTitle.text = threadText.text.split("\n")[0].slice(0, 60)
             threadTitle.forceActiveFocus(); threadTitle.selectAll()
         }
-        Text { Layout.fillWidth: true; text: app.t.new_thread_lead; wrapMode: Text.WordWrap; font.pixelSize: 13; color: composer.c.muted }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.new_thread_lead; wrapMode: Text.WordWrap; font.pixelSize: 13; color: composer.c.muted }
         OTextField { id: threadTitle; Layout.fillWidth: true; placeholderText: app.t.thread_title; onAccepted: threadText.forceActiveFocus() }
         OTextArea { id: threadText; Layout.fillWidth: true; Layout.preferredHeight: 110; placeholderText: app.t.thread_first }
         footer: [
@@ -595,7 +740,7 @@ Rectangle {
                 id: startThread
                 kind: "primary"; text: app.t.create
                 enabled: threadText.text.trim() !== ""
-                onClicked: { meet.startThread(threadTitle.text, Emoji.emoticons(threadText.text.trim()), true); field.text = ""; threadDialog.close() }
+                onClicked: { meet.startThread(threadTitle.text, Emoji.emoticons(composer.encode(threadText.text.trim())), true); if (!composer.editing) field.text = ""; threadDialog.close() }
             }
         ]
     }
@@ -627,7 +772,8 @@ Rectangle {
             return list.find(c => c.names.indexOf(w) >= 0 || Emoji.fold(name(c)) === w)
         }
         // what this conversation can do: Talk takes polls in group and public conversations only, threads where it has them
-        function usable(c) { return (c.id !== "poll" || composer.pollsAllowed) && (c.id !== "thread" || !!meet.room.threads) }
+        readonly property var threaded: ["gif", "file", "code", "shrug"]
+        function usable(c) { if (composer.inThread) return threaded.indexOf(c.id) >= 0; return (c.id !== "poll" || composer.pollsAllowed) && (c.id !== "thread" || !!meet.room.threads) }
         function matching(q) {
             q = Emoji.fold(q)
             return list.filter(c => usable(c) && (c.names.some(n => n.indexOf(q) === 0) || Emoji.fold(name(c)).indexOf(q) === 0))
@@ -644,9 +790,9 @@ Rectangle {
             else if (c.id === "file") files.open()
             else if (c.id === "thread") { field.text = arg; threadDialog.open() }
             else if (c.id === "silent") { composer.silent = true; if (arg) { field.text = arg; composer.send() } }
-            else if (c.id === "later") composer.laterWanted(arg)
+            else if (c.id === "later") { field.text = arg; composer.laterWanted(arg) }
             else if (c.id === "code") { field.text = "```\n\n```"; field.cursorPosition = 4 }
-            else if (c.id === "shrug") { meet.send((arg ? arg + " " : "") + "¯\\_(ツ)_/¯", composer.reply ? composer.reply.id : 0, false); composer.reply = null }
+            else if (c.id === "shrug") { composer.say((arg ? arg + " " : "") + "¯\\_(ツ)_/¯", composer.reply ? composer.reply.id : 0, false); composer.reply = null }
             else composer.command(c.id, arg)
             return true
         }
@@ -690,8 +836,8 @@ Rectangle {
             mode = "mention"
             if (!m) { close(); return }
             start = field.cursorPosition - m[2].length - 1
-            const q = m[2].toLowerCase()
-            const people = meet.participants.filter(p => !p.self && !p.group && (!p.bot || p.mayWake) && (p.name.toLowerCase().indexOf(q) >= 0 || p.actorId.toLowerCase().indexOf(q) >= 0))
+            const q = Emoji.fold(m[2])
+            const people = meet.participants.filter(p => !p.self && !p.group && (!p.bot || p.mayWake) && (Emoji.fold(p.name).indexOf(q) >= 0 || Emoji.fold(p.actorId).indexOf(q) >= 0))
             const all = meet.room.type !== 1 && "all".indexOf(q) === 0 ? [{ actorId: "all", name: app.t.mention_all, actorType: "users", avatar: "" }] : []
             matches = all.concat(people).slice(0, 8)
             place()

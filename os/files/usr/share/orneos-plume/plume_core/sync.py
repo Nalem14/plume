@@ -5,30 +5,37 @@ Reading: every 30 seconds while the Agenda or Contacts is in front (each round i
 nothing changed: the collections' sync tokens), every 2 minutes while Plume shows another module, every 5
 minutes behind; and at once when the Agenda comes to the front after 15 seconds without news. Each
 collection asks the server only what changed since its token (RFC 6578), then fetches those objects.
-Writing is optimistic: the cache changes at once (the window redraws), the server follows; when it
-refuses (conflict, rights), the collection is read again and the window is told.
+Writing is optimistic: the cache changes at once (the window redraws), and the write waits on disk
+(davqueue.py) until the server has answered: offline, during a maintenance or after a crash, it leaves later, before
+anything is read. When the server refuses (rights) or the object changed there meanwhile, both changes are kept
+when they can be, else the server's version comes back and the window is told.
 """
 import json
 import os
 import threading
 import time
 import traceback
-import unicodedata
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from plume_core import ical, vcard
 from plume_core.dav import Client, DavError
+from plume_core.davqueue import DavQueue, owner_key
+from plume_core.store import fold
 
 EVERY_MS = 5 * 60 * 1000
 PACE_MS = {"front": 30 * 1000, "open": 2 * 60 * 1000, "behind": EVERY_MS}
+RETRY_MS = 30 * 1000            # writes wait: the cloud is asked again this often, whatever is in front
+AWAY = (0, 401, 408, 423, 425, 429, 502, 503, 504)      # no answer, or "later": the write is kept
+TRIES = 6                       # a server error on one write (500): that many times, then its version comes back
 ADDRESSES_EVERY = 3600          # seconds: who "me" is in invitations hardly ever changes
 
 
 def sort_key(name):
-    base = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower().strip()
-    return base or "~"
+    """Accents aside (« Élodie » among the E); a name in another alphabet after them, in its own order."""
+    return fold(name).strip() or "~"
 
 
 class Sync(QObject):
@@ -37,6 +44,7 @@ class Sync(QObject):
     busyChanged = Signal()
     failed = Signal(str)
     reached = Signal(str, bool)                # the cloud answered (or not): Plume.reached
+    _later = Signal()                          # writes still wait: try again in RETRY_MS (from the worker)
 
     def __init__(self, plume, store):
         super().__init__()
@@ -53,10 +61,18 @@ class Sync(QObject):
         self._read_at = 0.0              # monotonic: the end of the last full read
         self._addresses_at = 0.0
         self._queued = False             # a read waits in the worker: another one is not added
-        # writes of an object not yet answered: the next write of it takes the etag the previous one leaves
-        # (Alt+→ twice, Ctrl+Z then Ctrl+Z: with the etag of the cache, the second was refused as a conflict and lost)
-        self._writing = {}
-        self._writing_lock = threading.Lock()
+        self._queue = DavQueue()
+        # names in another alphabet all sorted as "~" before (22/12)
+        for row in store.query("SELECT id, name FROM contacts WHERE sort_key = '~' AND name <> ''"):
+            store.execute("UPDATE contacts SET sort_key = ? WHERE id = ?", (sort_key(row["name"]), row["id"]))
+        self._told = ""                  # what the window was told about the cloud (once, not at every round)
+        self._again = QTimer(self)
+        self._again.setSingleShot(True)
+        self._again.setInterval(RETRY_MS)
+        self._again.timeout.connect(self.refresh)
+        # a slot of this object, queued: the signal comes from the worker, a timer only starts in its own thread
+        self._later.connect(self._try_later, Qt.ConnectionType.QueuedConnection)
+        self._lock = threading.Lock()
         self._written = {}               # the etag each write got back (a deletion right after one needs it)
         self._replaced = {}              # etags our own writes replaced: a write still based on one takes the new
         plume.accountChanged.connect(self._account_changed)
@@ -119,23 +135,50 @@ class Sync(QObject):
         if time.monotonic() - self._read_at >= seconds:
             self.refresh()
 
+    def _owner(self):
+        return owner_key(self._account)
+
+    def waiting(self):
+        """How many changes the cloud has not heard of yet."""
+        return self._queue.waiting(self._owner())
+
+    @Slot()
+    def _try_later(self):
+        if not self._again.isActive():
+            self._again.start()
+
+    def _tell(self, kind):
+        """Said once: a cloud out of reach is not announced again at every round (the header shows it)."""
+        if self._told != kind:
+            self._told = kind
+            self.failed.emit(kind)
+
     def _submit(self, fn, *args):
         def run():
             try:
                 fn(*args)
+                self._told = ""
                 self.reached.emit("dav", True)
             except DavError as error:
-                if error.status in (401, 403) and fn is self._sync_all:
-                    self.failed.emit("auth")
+                if error.status in (401, 403) and fn in (self._sync_all, self._flush):
+                    self._tell("auth")
                 elif error.status == 0:
                     self.reached.emit("dav", False)
-                    self.failed.emit("offline")
+                    if self.waiting():
+                        self._tell("offline")       # a change waits: it will leave with the network
+                elif fn in (self._sync_all, self._flush):
+                    self._tell("server")
                 else:
                     self.failed.emit("server")
             except Exception:
                 traceback.print_exc()
                 self.failed.emit("server")
-        return self._pool.submit(run)
+            if self.waiting():
+                self._later.emit()
+        try:
+            return self._pool.submit(run)
+        except RuntimeError:
+            return None                              # quitting: what is written waits on disk for the next start
 
     # ---- reading ------------------------------------------------------------------------------------
     def _sync_all(self):
@@ -143,6 +186,7 @@ class Sync(QObject):
         client = self.client()
         if client is None:
             return
+        self._flush()                               # what was changed here first: the reading then agrees with it
         self._busy = True
         self.busyChanged.emit()
         try:
@@ -192,10 +236,13 @@ class Sync(QObject):
         remote = client.collections(home, kind)
         rows = {r["href"]: r for r in self._store.query("SELECT * FROM collections WHERE kind = ?", (kind,))}
         changed = False
+        touched = {client.path(h) for h in self._queue.touched(self._owner())}
         for gone in set(rows) - {c["href"] for c in remote}:
             self._store.execute("DELETE FROM collections WHERE href = ?", (gone,))
             changed = True
         for col in remote:
+            if client.path(col["href"]) in touched:
+                continue                             # renamed or deleted here since: the cloud has yet to hear of it
             row = rows.get(col["href"])
             values = (col["name"], col["color"], col["order"], int(col["readonly"]), int(col["shared"]), col["owner_name"])
             if row is None:
@@ -242,7 +289,11 @@ class Sync(QObject):
         stale = {h: e for h, e in changed.items() if local.get(local_paths.get(client.path(h), h)) != e}
         fetched = client.multiget(href, stale.keys(), kind) if stale else {}
         rows = []
+        # changed here while this was read: mine stays, its own write brings both together
+        touched = {client.path(h) for h in self._queue.touched(self._owner())}
         for ref, (etag, data) in fetched.items():
+            if client.path(ref) in touched:
+                continue
             ref = local_paths.get(client.path(ref), ref)
             if kind == "calendar":
                 info = ical.index(data, self.addresses)
@@ -267,7 +318,7 @@ class Sync(QObject):
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(collection_id, href) DO UPDATE SET etag = excluded.etag, "
                 "uid = excluded.uid, name = excluded.name, sort_key = excluded.sort_key, org = excluded.org, "
                 "emails = excluded.emails, phones = excluded.phones, categories = excluded.categories, vcard = excluded.vcard", rows)
-        gone = [(collection_id, local_paths.get(client.path(h), h)) for h in deleted]
+        gone = [(collection_id, local_paths.get(client.path(h), h)) for h in deleted if client.path(h) not in touched]
         if gone:
             self._store.many(f"DELETE FROM {table} WHERE collection_id = ? AND href = ?", gone)
         self._store.execute("UPDATE collections SET sync_token = ? WHERE id = ?", (new_token or "", collection_id))
@@ -291,16 +342,12 @@ class Sync(QObject):
 
     def create_calendar(self, name, color, url=""):
         """A new calendar, or one followed from a link (url): it shows once the cloud has made it."""
-        def run():
-            client, home = self.client(), self._calendar_home()
-            if client is None or not home:
-                return
-            if url:
-                client.subscribe(home, url, name, color)
-            else:
-                client.make_calendar(home, name, color)
-            self._sync_all()
-        self._submit(run)
+        home = self._calendar_home()
+        if not home:
+            return
+        href = home.rstrip("/") + "/" + uuid.uuid4().hex[:12] + "/"
+        self._write("calmake", "", href, href, json.dumps({"name": name, "color": color, "url": url}))
+        self.refresh()
 
     def update_calendar(self, collection_id, name=None, color=None):
         row = self._store.query("SELECT * FROM collections WHERE id = ?", (collection_id,))
@@ -312,16 +359,8 @@ class Sync(QObject):
             self._store.execute("UPDATE collections SET color = ? WHERE id = ?", (color, collection_id))
         self.calendarsChanged.emit()
         href = row[0]["href"]
-
-        def run():
-            client = self.client()
-            if client is None:
-                return
-            try:
-                client.update_calendar(href, name, color)
-            finally:
-                self._sync_all()            # refused: the cloud's name and colour come back
-        self._submit(run)
+        self._write("calprops", "", href, href, json.dumps({"name": name, "color": color}))
+        self.refresh()                      # refused: the cloud's name and colour come back
 
     def delete_calendar(self, collection_id):
         """Gone from the list now; the cloud keeps it in its trash bin (30 days)."""
@@ -332,16 +371,8 @@ class Sync(QObject):
         self._store.execute("DELETE FROM events WHERE collection_id = ?", (collection_id,))
         self._store.execute("DELETE FROM collections WHERE id = ?", (collection_id,))
         self.calendarsChanged.emit()
-
-        def run():
-            client = self.client()
-            if client is None:
-                return
-            try:
-                client.delete(href)
-            finally:
-                self._sync_all()
-        self._submit(run)
+        self._write("caldelete", "", href, href)
+        self.refresh()
 
     # ---- writing ------------------------------------------------------------------------------------
     def save_event(self, collection_id, href, ics, etag):
@@ -349,6 +380,8 @@ class Sync(QObject):
         info = ical.index(ics, self.addresses)
         if info is None:
             return False
+        before = self._store.query("SELECT ics FROM events WHERE collection_id = ? AND href = ?", (collection_id, href))
+        base = before[0]["ics"] if before else ""
         self._store.execute(
             "INSERT INTO events (collection_id, href, etag, uid, title, start_ts, end_ts, recurring, pending, ics) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(collection_id, href) DO UPDATE SET uid = excluded.uid, "
@@ -357,11 +390,13 @@ class Sync(QObject):
             (collection_id, href, etag or "", info["uid"], info["title"], info["start_ts"], info["end_ts"],
              int(info["recurring"]), int(info["pending"]), ics))
         self.calendarsChanged.emit()
-        self.push(collection_id, href, ics, "text/calendar; charset=utf-8", etag, "events")
+        self.push(collection_id, href, ics, etag, "events", base)
         return True
 
-    def save_contact(self, collection_id, href, card_text, etag):
+    def save_contact(self, collection_id, href, card_text, etag, base=""):
         card = vcard.parse(card_text)
+        before = self._store.query("SELECT vcard FROM contacts WHERE collection_id = ? AND href = ?", (collection_id, href))
+        base = base or (before[0]["vcard"] if before else "")
         self._store.execute(
             "INSERT INTO contacts (collection_id, href, etag, uid, name, sort_key, org, emails, phones, categories, vcard) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(collection_id, href) DO UPDATE SET uid = excluded.uid, "
@@ -371,7 +406,7 @@ class Sync(QObject):
              json.dumps([e["value"] for e in card["emails"]]), json.dumps([p["value"] for p in card["phones"]]),
              json.dumps(card["categories"]), card_text))
         self.contactsChanged.emit()
-        self.push(collection_id, href, card_text, "text/vcard; charset=utf-8", etag, "contacts")
+        self.push(collection_id, href, card_text, etag, "contacts", base)
 
     def delete(self, table, collection_id, href, etag):
         self._store.execute(f"DELETE FROM {table} WHERE collection_id = ? AND href = ?", (collection_id, href))
@@ -383,149 +418,241 @@ class Sync(QObject):
         self._store.execute("UPDATE events SET collection_id = ?, href = ?, etag = '' WHERE collection_id = ? AND href = ?",
                             (target_id, target_href, collection_id, href))
         self.calendarsChanged.emit()
+        self._write("move", "events", self._href_of(collection_id), href, dest=target_href, base=self._href_of(target_id))
 
-        def run():
-            client = self.client()
-            try:
-                etag = client.move(href, target_href)
-                self._store.execute("UPDATE events SET etag = ? WHERE collection_id = ? AND href = ?",
-                                    (etag, target_id, target_href))
-            except DavError as error:
-                self.failed.emit("offline" if error.status == 0 else "save")
-                self._store.execute("UPDATE events SET collection_id = ?, href = ? WHERE collection_id = ? AND href = ?",
-                                    (collection_id, href, target_id, target_href))
-                self._restore(client, collection_id, href, "events")
-        self._submit(run)
+    def _write(self, kind, table, home, href, data="", etag=None, dest="", base=""):
+        """On disk first, then to the cloud as soon as the worker is free."""
+        if self._account is None:
+            return
+        self._queue.add(self._owner(), kind, table, home, href, data, etag, dest, base)
+        self._submit(self._flush)
 
-    def _hold(self, table, collection_id, href):
-        """One more write of this object on its way; True when another one already is."""
-        key = (table, collection_id, href)
-        with self._writing_lock:
-            busy = self._writing.get(key, 0) > 0
-            self._writing[key] = self._writing.get(key, 0) + 1
-        return busy
-
-    def _outdated(self, table, collection_id, href, etag):
-        with self._writing_lock:
-            return etag in self._replaced.get((table, collection_id, href), ())
+    def _outdated(self, href, etag):
+        with self._lock:
+            return etag in self._replaced.get(href, ())
 
     def _etag_now(self, table, collection_id, href):
         """The etag of this object as known now: the cache's, else the one the last write got back."""
         rows = self._store.query(f"SELECT etag FROM {table} WHERE collection_id = ? AND href = ?", (collection_id, href))
         if rows and rows[0]["etag"]:
             return rows[0]["etag"]
-        with self._writing_lock:
-            return self._written.get((table, collection_id, href), "")
+        with self._lock:
+            return self._written.get(href, "")
 
-    def _release(self, table, collection_id, href):
-        key = (table, collection_id, href)
-        with self._writing_lock:
-            left = self._writing.get(key, 1) - 1
-            if left > 0:
-                self._writing[key] = left
-            else:
-                self._writing.pop(key, None)
+    def _wrote(self, href, old, new):
+        with self._lock:
+            self._written.pop(href, None)
+            self._written[href] = new
+            if old:
+                past = self._replaced.setdefault(href, set())
+                past.add(old)
+                if len(past) > 50:
+                    past.pop()
+            if len(self._written) > 500:
+                self._written.pop(next(iter(self._written)))
 
-    def push(self, collection_id, href, data, content_type, etag, table):
-        """PUT data (create when etag is empty), then keep the server's new etag. etag None: the one the
-        cache holds when the write leaves (a change right after a creation waits for its etag); so it is too
-        when an earlier write of the same object is still on its way (the etag known here is already old)."""
-        if self._hold(table, collection_id, href) and etag:
-            etag = None
-        elif etag and self._outdated(table, collection_id, href, etag):
+    def push(self, collection_id, href, data, etag, table, base=""):
+        """PUT data (create when etag is ""), then keep the server's new etag. etag None: the one known when the
+        write leaves; so it is too when an earlier write of the same object is still on its way."""
+        if etag and self._outdated(href, etag):
             etag = None                  # read just before our last write of it came back: its etag is the new one
-
-        def run():
-            try:
-                write()
-            finally:
-                self._release(table, collection_id, href)
-
-        def write():
-            client = self.client()
-            nonlocal etag
-            if etag is None:
-                etag = self._etag_now(table, collection_id, href)
-            try:
-                new_etag = client.put(href, data, content_type, etag or None)
-                self._store.execute(f"UPDATE {table} SET etag = ? WHERE collection_id = ? AND href = ?",
-                                    (new_etag, collection_id, href))
-                with self._writing_lock:
-                    key = (table, collection_id, href)
-                    self._written[key] = new_etag
-                    if etag:
-                        old = self._replaced.setdefault(key, set())
-                        old.add(etag)
-                        if len(old) > 50:
-                            old.pop()
-                    if len(self._written) > 500:
-                        self._written.pop(next(iter(self._written)))
-            except DavError as error:
-                # a card changed elsewhere meanwhile: both changes kept (People.merge_conflict)
-                merge = getattr(self, "on_conflict", None) if table == "contacts" and error.status == 412 else None
-                if merge and merge(client, collection_id, href, data):
-                    return
-                self.failed.emit("conflict" if error.status == 412 else "offline" if error.status == 0 else "save")
-                self._restore(client, collection_id, href, table)
-        self._submit(run)
+        self._write("put", table, self._href_of(collection_id), href, data, etag, base=base)
 
     def remove(self, collection_id, href, etag, table):
-        if self._hold(table, collection_id, href) or (etag and self._outdated(table, collection_id, href, etag)):
-            etag = None                  # read when the deletion leaves, after the write before it
+        self._write("delete", table, self._href_of(collection_id), href,
+                    etag=None if not etag or self._outdated(href, etag) else etag)
 
-        def run():
+    # ---- sending what waits -----------------------------------------------------------------------------
+    def _flush(self):
+        """Every write that waits, in order. Raises DavError when the cloud is out of reach: they all stay."""
+        client, owner = self.client(), self._owner()
+        if client is None:
+            return
+        while owner == self._owner() and (op := self._queue.claim(owner)) is not None:
             try:
-                drop()
-            finally:
-                self._release(table, collection_id, href)
-
-        def drop():
-            nonlocal etag
-            client = self.client()
-            if etag is None:
-                etag = self._etag_now(table, collection_id, href)
-            try:
-                client.delete(href, etag or None)
+                self._send(client, op)
             except DavError as error:
-                self.failed.emit("conflict" if error.status == 412 else "offline" if error.status == 0 else "save")
-                self._restore(client, collection_id, href, table)
-        self._submit(run)
+                self._queue.release(op["id"])
+                if error.status in AWAY:
+                    raise
+                if op["tries"] + 1 < TRIES:
+                    raise                            # the server failed on it: again in a while
+                self._refused(client, op, error)
+            except BaseException:
+                # a bug on this one write must neither block the others for good nor lose it at once
+                self._queue.release(op["id"])
+                if op["tries"] + 1 < TRIES:
+                    raise
+                traceback.print_exc()
+                self._refused(client, op, DavError(500))
+
+    def _send(self, client, op):
+        """One write. Returns once it is settled (done, merged or refused); raises when it has to wait."""
+        kind, href = op["kind"], op["href"]
+        try:
+            if kind == "put":
+                self._send_put(client, op)
+            elif kind == "delete":
+                etag = op["etag"] or self._etag_now(op["tbl"], self._id_of(op["home"]), href)
+                client.delete(href, etag or None)
+                self._queue.done(op)
+            elif kind == "move":
+                self._send_move(client, op)
+            else:
+                values = json.loads(op["data"] or "{}")
+                if kind == "caldelete":
+                    client.delete(href)
+                elif kind == "calprops":
+                    client.update_calendar(href, values.get("name"), values.get("color"))
+                elif values.get("url"):
+                    client.subscribe(href, values["url"], values["name"], values["color"])
+                else:
+                    client.make_calendar(href, values["name"], values["color"])
+                self._queue.done(op)
+        except DavError as error:
+            if error.status in AWAY or error.status >= 500 and error.status not in (501, 507):
+                raise
+            if kind == "calmake" and error.status == 405 and op["tries"]:
+                self._queue.done(op)                 # made the first time, its answer lost
+                return
+            self._refused(client, op, error)
+
+    def _send_put(self, client, op):
+        href, table, data = op["href"], op["tbl"], op["data"]
+        collection_id = self._id_of(op["home"])
+        etag = op["etag"] if op["etag"] is not None else self._etag_now(table, collection_id, href)
+        content = "text/calendar; charset=utf-8" if table == "events" else "text/vcard; charset=utf-8"
+        try:
+            new = client.put(href, data, content, etag or None)
+        except DavError as error:
+            if error.status not in (404, 412):
+                raise
+            found = client.multiget(op["home"], [href], "calendar" if table == "events" else "addressbook")
+            if not found:
+                # deleted elsewhere since, changed here: what I wrote is kept, unless it is all gone (a calendar)
+                if error.status == 404:
+                    raise
+                new = client.put(href, data, content, None)
+            else:
+                theirs_etag, theirs = next(iter(found.values()))
+                if _same(theirs, data):              # it had arrived: only the answer was lost
+                    new = theirs_etag
+                else:
+                    ours = op["own"] or op["tries"] and not etag or op["sent"] and _same(theirs, op["sent"])
+                    merged = data if ours else (self._merge(table, op["base"], data, theirs)
+                                                or self._merge(table, op["sent"], data, theirs))
+                    if not merged:
+                        raise
+                    new = client.put(href, merged, content, theirs_etag or None)
+                    if merged != data and not self._queue.pending(op["owner"], href, op["id"]):
+                        self._keep(table, collection_id, href, new, merged)
+        self._wrote(href, etag, new)
+        self._store.execute(f"UPDATE {table} SET etag = ? WHERE collection_id = ? AND href = ?", (new, collection_id, href))
+        self._queue.done(op, new)
+
+    def _merge(self, table, base, mine, theirs):
+        """Changed here and in the cloud: both changes in one, "" when they are about the same thing."""
+        if not base:
+            return ""
+        try:
+            return ical.merge(base, mine, theirs) if table == "events" else vcard.merge(base, mine, theirs)
+        except Exception:
+            traceback.print_exc()
+            return ""
+
+    def _send_move(self, client, op):
+        source, target = op["href"], op["dest"]
+        try:
+            etag = client.move(source, target)
+        except DavError as error:
+            if error.status not in (404, 412) or not op["tries"]:
+                raise
+            found = client.multiget(op["base"], [target], "calendar")
+            if not found:
+                raise
+            etag = next(iter(found.values()))[0]     # moved the first time, its answer lost
+        self._wrote(target, "", etag)
+        self._store.execute("UPDATE events SET etag = ? WHERE collection_id = ? AND href = ?", (etag, self._id_of(op["base"]), target))
+        self._queue.done(op, etag)
+
+    def _refused(self, client, op, error):
+        """The cloud said no for good: its version comes back here, and the window is told."""
+        self._queue.done(op)
+        self.failed.emit("conflict" if error.status == 412 else "save")
+        if op["kind"] == "move":
+            source, target = self._id_of(op["home"]), self._id_of(op["base"])
+            self._store.execute("UPDATE OR REPLACE events SET collection_id = ?, href = ? WHERE collection_id = ? AND href = ?",
+                                (source, op["href"], target, op["dest"]))
+            self._restore(client, source, op["href"], "events")
+        elif op["kind"] in ("put", "delete"):
+            self._restore(client, self._id_of(op["home"]), op["href"], op["tbl"])
+        elif op["kind"] != "calmake":
+            # a calendar: read again whole, as the cloud has it
+            self._store.execute("UPDATE collections SET sync_token = '' WHERE href = ?", (op["href"],))
+            self._later.emit()
+
+    def _keep(self, table, collection_id, href, etag, data):
+        """This version of an object in the cache (a calendar the cache does not hold yet is read whole later)."""
+        if not collection_id:
+            return
+        if table == "events":
+            info = ical.index(data, self.addresses)
+            if info:
+                self._store.execute(
+                    "INSERT INTO events (collection_id, href, etag, uid, title, start_ts, end_ts, recurring, pending, ics) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(collection_id, href) DO UPDATE SET etag = excluded.etag, "
+                    "uid = excluded.uid, title = excluded.title, start_ts = excluded.start_ts, end_ts = excluded.end_ts, "
+                    "recurring = excluded.recurring, pending = excluded.pending, ics = excluded.ics",
+                    (collection_id, href, etag, info["uid"], info["title"], info["start_ts"], info["end_ts"],
+                     int(info["recurring"]), int(info["pending"]), data))
+        else:
+            card = vcard.parse(data)
+            self._store.execute(
+                "INSERT INTO contacts (collection_id, href, etag, uid, name, sort_key, org, emails, phones, categories, vcard) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(collection_id, href) DO UPDATE SET etag = excluded.etag, "
+                "uid = excluded.uid, name = excluded.name, sort_key = excluded.sort_key, org = excluded.org, "
+                "emails = excluded.emails, phones = excluded.phones, categories = excluded.categories, vcard = excluded.vcard",
+                (collection_id, href, etag, card["uid"], card["fn"], sort_key(card["fn"]), card["org"],
+                 json.dumps([e["value"] for e in card["emails"]]), json.dumps([p["value"] for p in card["phones"]]),
+                 json.dumps(card["categories"]), data))
+        (self.calendarsChanged if table == "events" else self.contactsChanged).emit()
 
     def _restore(self, client, collection_id, href, table):
         """After a refused write: the server's version of this object again, or nothing if it has none."""
         kind = "calendar" if table == "events" else "addressbook"
+        if not collection_id or self._queue.pending(self._owner(), href):
+            return                       # its calendar is gone, or a later change of it is still to be sent
         try:
             found = client.multiget(self._href_of(collection_id), [href], kind)
-        except DavError:
-            found = None
-        if found is not None and not found:
-            self._store.execute(f"DELETE FROM {table} WHERE collection_id = ? AND href = ?", (collection_id, href))
-        elif found:
-            etag, data = next(iter(found.values()))
-            if table == "events":
-                info = ical.index(data, self.addresses)
-                if info:
-                    self._store.execute(
-                        "UPDATE events SET etag = ?, uid = ?, title = ?, start_ts = ?, end_ts = ?, recurring = ?, "
-                        "pending = ?, ics = ? WHERE collection_id = ? AND href = ?",
-                        (etag, info["uid"], info["title"], info["start_ts"], info["end_ts"], int(info["recurring"]),
-                         int(info["pending"]), data, collection_id, href))
-            else:
-                card = vcard.parse(data)
-                self._store.execute(
-                    "UPDATE contacts SET etag = ?, uid = ?, name = ?, sort_key = ?, org = ?, emails = ?, phones = ?, "
-                    "categories = ?, vcard = ? WHERE collection_id = ? AND href = ?",
-                    (etag, card["uid"], card["fn"], sort_key(card["fn"]), card["org"],
-                     json.dumps([e["value"] for e in card["emails"]]), json.dumps([p["value"] for p in card["phones"]]),
-                     json.dumps(card["categories"]), data, collection_id, href))
+        except DavError as error:
+            if error.status in AWAY:
+                # out of reach right now: read again whole at the next round
+                self._store.execute(f"UPDATE {table} SET etag = '' WHERE collection_id = ? AND href = ?", (collection_id, href))
+                self._store.execute("UPDATE collections SET sync_token = '' WHERE id = ?", (collection_id,))
+                return
+            found = {}
+        if found:
+            self._keep(table, collection_id, href, *next(iter(found.values())))
+            return
+        self._store.execute(f"DELETE FROM {table} WHERE collection_id = ? AND href = ?", (collection_id, href))
         (self.calendarsChanged if table == "events" else self.contactsChanged).emit()
+
+    def _id_of(self, href):
+        rows = self._store.query("SELECT id FROM collections WHERE href = ?", (href,))
+        return rows[0]["id"] if rows else 0
 
     def _href_of(self, collection_id):
         rows = self._store.query("SELECT href FROM collections WHERE id = ?", (collection_id,))
         return rows[0]["href"] if rows else ""
 
     def shutdown(self):
+        """Quitting: what waits is on disk; the next start sends it."""
         self._pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _same(a, b):
+    """The same object, line ends and final blank aside."""
+    return a.replace("\r\n", "\n").strip() == b.replace("\r\n", "\n").strip()
 
 
 def plume_account_key(account):

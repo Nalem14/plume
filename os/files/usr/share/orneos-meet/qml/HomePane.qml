@@ -21,7 +21,14 @@ Rectangle {
     readonly property bool wide: width > 860
     readonly property bool typing: !!(Window.activeFocusItem && Window.activeFocusItem.hasOwnProperty("cursorPosition"))
     property double now: Date.now()
+    // a dialog or a menu is over the home: its keys are not ours
+    readonly property bool covered: {
+        const over = Overlay.overlay
+        for (let i = Window.activeFocusItem; i; i = i.parent) if (i === over) return true
+        return false
+    }
     signal newConversation()
+    signal roomWanted(string token, int id)
     signal callRoom(string token, bool video)
     signal planWanted()
     color: c.bg
@@ -78,7 +85,7 @@ Rectangle {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 3
-                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: way.text; font.pixelSize: 15; font.weight: Font.DemiBold; color: home.c.text; elide: Text.ElideRight }
+                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: way.text; font.pixelSize: 15; font.weight: Font.DemiBold; color: home.c.text; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
                 Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: way.lead; font.pixelSize: 13; color: home.c.muted; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight }
             }
             Rectangle {
@@ -86,13 +93,14 @@ Rectangle {
                 Layout.alignment: Qt.AlignTop
                 implicitWidth: 22; implicitHeight: 22; radius: 5
                 color: "transparent"; border.width: 1; border.color: home.c.line
-                Text { anchors.centerIn: parent; text: way.key; font.family: "JetBrains Mono"; font.pixelSize: 11; color: home.c.muted }
+                Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: way.key; font.family: "JetBrains Mono"; font.pixelSize: 11; color: home.c.muted }
             }
         }
-        leftPadding: 14; rightPadding: 14
+        leftPadding: 14; rightPadding: 12; topPadding: 12; bottomPadding: 12
     }
 
     component Heading: Text {
+        textFormat: Text.PlainText
         Layout.topMargin: 10
         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
         font.capitalization: Font.AllUppercase; font.letterSpacing: 0.9
@@ -179,6 +187,7 @@ Rectangle {
                     spacing: 12
                     RowLayout {
                         Layout.fillWidth: true
+                        Layout.preferredHeight: 30             // the two titles on one line, with or without a link beside
                         Heading { text: home.anyToday ? app.t.today : app.t.upcoming; Layout.fillWidth: true }
                         Text {
                             objectName: "homeCalendar"
@@ -206,7 +215,7 @@ Rectangle {
                                 color: Qt.alpha(home.c.famCommunicate, theme.dark ? 0.22 : 0.10)
                                 Icon { anchors.centerIn: parent; name: "calendar"; size: 20; color: home.c.famCommunicate }
                             }
-                            Text { Layout.fillWidth: true; text: app.t.home_no_upcoming; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 13; color: home.c.muted }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.home_no_upcoming; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 13; color: home.c.muted }
                             OButton { Layout.alignment: Qt.AlignHCenter; iconName: "calendar"; height_: 30; text: app.t.home_plan; onClicked: home.planWanted() }
                         }
                     }
@@ -302,6 +311,8 @@ Rectangle {
                     spacing: 8
                     RowLayout {
                         Layout.fillWidth: true
+                        Layout.preferredHeight: 30
+                        Layout.bottomMargin: 4                 // what follows starts level with the meetings
                         Heading { text: app.t.waiting_you; Layout.fillWidth: true }
                         Text {
                             visible: home.waiting.length > 6
@@ -359,7 +370,7 @@ Rectangle {
                                     Layout.rightMargin: 12
                                     implicitWidth: Math.max(22, waitCount.implicitWidth + 12); implicitHeight: 20; radius: 10
                                     color: wait.modelData.mention && wait.modelData.type !== 1 ? home.c.saffron : home.c.action
-                                    Text { id: waitCount; anchors.centerIn: parent; font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Bold
+                                    Text { id: waitCount; textFormat: Text.PlainText; anchors.centerIn: parent; font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Bold
                                            text: wait.modelData.mention && wait.modelData.type !== 1 ? "@" : (wait.modelData.unread > 99 ? "99+" : wait.modelData.unread)
                                            color: wait.modelData.mention && wait.modelData.type !== 1 ? home.c.saffronText : home.c.actionText }
                                 }
@@ -410,7 +421,7 @@ Rectangle {
                                 }
                                 OButton {
                                     text: app.t.see; kind: "quiet"
-                                    onClicked: { meet.open(reminder.modelData.token); Qt.callLater(() => meet.jumpTo(reminder.modelData.id)) }
+                                    onClicked: home.roomWanted(reminder.modelData.token, reminder.modelData.id)
                                 }
                             }
                         }
@@ -421,29 +432,31 @@ Rectangle {
     }
 
     // N, P, C as on the web (not while typing, not over a dialog)
-    Shortcut { sequence: "N"; enabled: home.visible && !home.typing; onActivated: meet.meetNow(app.t.meeting_of.replace("%1", app.profile.name || "")) }
-    Shortcut { sequence: "P"; enabled: home.visible && !home.typing; onActivated: home.planWanted() }
-    Shortcut { sequence: "C"; enabled: home.visible && !home.typing; onActivated: home.newConversation() }
+    Shortcut { sequence: "N"; enabled: home.visible && !home.typing && !home.covered; onActivated: meet.meetNow(app.t.meeting_of.replace("%1", app.profile.name || "")) }
+    Shortcut { sequence: "P"; enabled: home.visible && !home.typing && !home.covered; onActivated: home.planWanted() }
+    Shortcut { sequence: "C"; enabled: home.visible && !home.typing && !home.covered; onActivated: home.newConversation() }
 
     ODialog {
         id: joinDialog
         title: app.t.join_link
         tint: home.c.famDocs
         onOpened: { link.text = ""; link.forceActiveFocus() }
-        Text { Layout.fillWidth: true; text: app.t.join_link_help; wrapMode: Text.WordWrap; font.pixelSize: 13; color: home.c.muted }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.join_link_help; wrapMode: Text.WordWrap; font.pixelSize: 13; color: home.c.muted }
         OTextField {
             id: link
             Layout.fillWidth: true
             iconName: "link"
             placeholderText: "https://app.orneos.eu/call/…"
-            onAccepted: joinButton.clicked()
+            onAccepted: if (joinButton.enabled) joinButton.clicked()
         }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: link.text.trim().length > 7 && !joinButton.enabled
+               text: app.t.join_invalid; wrapMode: Text.WordWrap; font.pixelSize: 12; color: home.c.danger }
         footer: [
             OButton { text: app.t.cancel; onClicked: joinDialog.close() },
             OButton {
                 id: joinButton
                 kind: "primary"; text: app.t.join_call
-                enabled: /\/call\/[A-Za-z0-9]+/.test(link.text)
+                enabled: /^https?:\/\/\S+\/call\/[A-Za-z0-9]+/.test(link.text.trim())
                 onClicked: { app.openUrl(link.text.trim()); joinDialog.close() }
             }
         ]

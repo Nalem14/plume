@@ -12,6 +12,7 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import "components"
+import "components/safe.js" as Safe
 
 Item {
     id: row
@@ -131,6 +132,7 @@ Item {
                 color: row.c.famCommunicate
                 Text {
                     id: newText
+                    textFormat: Text.PlainText
                     anchors.centerIn: parent
                     text: app.t.new_messages
                     font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -187,6 +189,7 @@ Item {
                 }
                 // a group: the time of a message that follows another, in the margin on hover (Slack)
                 Text {
+                    textFormat: Text.PlainText
                     visible: row.channel && row.m.grouped && row.hovering
                     anchors.right: parent.right; anchors.top: parent.top; anchors.topMargin: 2
                     text: app.clock(row.m.time)
@@ -421,6 +424,7 @@ Item {
                                                     background: Rectangle { radius: 9; color: row.onRight ? Qt.alpha("white", 0.22) : row.c.tint }
                                                     contentItem: Text {
                                                         id: speedText
+                                                        textFormat: Text.PlainText
                                                         text: Number(voice.speed).toLocaleString(Qt.locale(), "f", voice.speed % 1 ? 1 : 0) + "×"
                                                         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                                                         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -436,6 +440,7 @@ Item {
                                                     background: Rectangle { radius: 9; color: parent.hovered ? (row.onRight ? Qt.alpha("white", 0.22) : row.c.hover) : "transparent" }
                                                     contentItem: Text {
                                                         id: textLabel
+                                                        textFormat: Text.PlainText
                                                         text: voiceBox.reading ? app.t.voice_text_working : app.t.voice_text
                                                         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                                                         font.pixelSize: 11; font.weight: Font.DemiBold
@@ -506,6 +511,7 @@ Item {
                                             visible: tileButton.index === 3 && albumGrid.n > 4
                                             color: Qt.alpha("#0A192F", 0.55)
                                             Text {
+                                                textFormat: Text.PlainText
                                                 anchors.centerIn: parent
                                                 text: "+" + (albumGrid.n - 3)
                                                 font.pixelSize: 26; font.weight: Font.DemiBold; color: "white"
@@ -630,7 +636,7 @@ Item {
                             fillMode: Image.PreserveAspectFit
                             playing: row.visible && Qt.application.state === Qt.ApplicationActive
                             Rectangle { anchors.fill: parent; radius: 10; color: row.c.hover; visible: parent.status !== AnimatedImage.Ready
-                                Text { anchors.centerIn: parent; text: "GIF"; font.family: "JetBrains Mono"; font.pixelSize: 12; color: row.c.faint } }
+                                Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "GIF"; font.family: "JetBrains Mono"; font.pixelSize: 12; color: row.c.faint } }
                         }
 
                         // a poll
@@ -731,13 +737,13 @@ Item {
                         x: 12; y: 8
                         spacing: 6
                         Icon { name: "ornis"; size: 13; color: row.c.tintText }
-                        Text { text: row.translation === "" ? app.t.ornis_working : app.t.translation; font.pixelSize: 11; font.weight: Font.DemiBold; color: row.c.tintText }
+                        Text { textFormat: Text.PlainText; text: row.translation === "" ? app.t.ornis_working : app.t.translation; font.pixelSize: 11; font.weight: Font.DemiBold; color: row.c.tintText }
                     }
                     Text {
                         id: translated
                         x: 12; y: 26
                         width: Math.min(implicitWidth, bubbleColumn.Layout.maximumWidth - 24)
-                        text: row.translation
+                        text: Safe.noPictures(row.translation)
                         textFormat: Text.MarkdownText
                         wrapMode: Text.Wrap
                         font.pixelSize: 14
@@ -781,9 +787,9 @@ Item {
                             readonly property var names: row.reactors[modelData.emoji] || []
                             ToolTip.visible: hovered && names.length > 0
                             ToolTip.delay: 400
-                            // names of others: never markup (the tooltip's label would read it)
-                            ToolTip.text: (names.length > 12 ? names.slice(0, 12).join(", ") + " " + app.t.and_more.replace("%1", names.length - 12)
-                                                             : names.join(", ")).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+                            // (the tooltips are plain text: Main.qml)
+                            ToolTip.text: names.length > 12 ? names.slice(0, 12).join(", ") + " " + app.t.and_more.replace("%1", names.length - 12)
+                                                            : names.join(", ")
                             Accessible.name: modelData.emoji + " " + modelData.count + (names.length ? " : " + names.join(", ") : "")
                             background: Rectangle {
                                 radius: 13
@@ -809,6 +815,7 @@ Item {
                     Layout.alignment: row.onRight ? Qt.AlignRight : Qt.AlignLeft
                     spacing: 6
                     Text {
+                        textFormat: Text.PlainText
                         visible: row.m.edited && !row.m.deleted
                         text: app.t.edited
                         font.pixelSize: 11; color: row.c.faint
@@ -820,6 +827,7 @@ Item {
                         font.pixelSize: 11; color: row.c.faint
                     }
                     Text {
+                        textFormat: Text.PlainText
                         visible: row.m.failed
                         text: app.t.not_sent
                         font.pixelSize: 11; font.weight: Font.DemiBold; color: row.c.danger
@@ -834,6 +842,7 @@ Item {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: !row.mine && row.m.edited && !row.m.deleted
                     text: app.t.edited
                     font.pixelSize: 11; color: row.c.faint
@@ -940,13 +949,17 @@ Item {
                     onTriggered: row.sendTo("") }      // straight to its window, on the place used last (its tabs change it)
         OMenuItem { text: app.t.remind_hour; iconName: "clock"; onTriggered: meet.remind(row.m.id, 3600) }
         OMenuItem { text: app.t.remind_tomorrow; iconName: "clock"; onTriggered: meet.remind(row.m.id, row.secondsToTomorrow()) }
-        OMenuItem { text: app.t.edit; iconName: "edit"; visible: row.mine && !row.m.files.length && !row.m.poll; onTriggered: row.editWanted(row.m) }
+        OMenuItem { text: app.t.edit; iconName: "edit"; visible: row.editable(); onTriggered: row.editWanted(row.m) }
         // in an album, the picture under the pointer (each one is its own message)
         OMenuItem { text: app.t.delete_message; iconName: "trash"; danger: true; visible: row.mine || meet.room.moderator
                     onTriggered: meet.remove(row.menuFile && row.menuFile.message ? row.menuFile.message : row.m.id) }
     } } }
 
 
+    // Talk takes a change for a day only (notes to oneself: any time)
+    function editable() {
+        return row.mine && !row.m.files.length && !row.m.poll && (meet.room.type === 6 || Date.now() / 1000 - row.m.time < 86400)
+    }
     function secondsToTomorrow() {
         const now = new Date()
         const t = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0)

@@ -75,6 +75,7 @@ ODialog {
                         border.color: option.on ? theme.c.action : theme.c.line
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: option.modelData[1]
                         font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: option.on ? Font.DemiBold : Font.Normal

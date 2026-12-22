@@ -73,6 +73,7 @@ Item {
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: msg.c.line }
         Icon { name: "collapse"; size: 13; color: msg.c.muted }
         Text {
+            textFormat: Text.PlainText
             text: app.t.context_compacted_card
             font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
             font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
@@ -104,6 +105,7 @@ Item {
                     Icon { anchors.verticalCenter: parent.verticalCenter; name: msg.message.plan ? "list" : msg.message.askMode ? "chat" : msg.message.research ? "search" : "flag"; size: 12
                            color: msg.message.plan ? msg.c.saffronInk : msg.c.tintText }
                     Text {
+                        textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
                         text: msg.message.plan ? app.t.mode_plan + " · " + app.t.plan_readonly : msg.message.askMode ? app.t.mode_ask + " · " + app.t.plan_readonly
                               : msg.message.research ? app.t.research_card : app.t.mode_goal
@@ -125,6 +127,7 @@ Item {
                     Icon { anchors.verticalCenter: parent.verticalCenter; name: "video"; size: 12; color: msg.c.tintText }
                     Text {
                         id: meetLabel
+                        textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
                         width: Math.min(implicitWidth, msg.width * 0.82 - 40)
                         text: app.t.bots_via_meet.replace("%1", msg.message.room || "Meet")
@@ -146,6 +149,7 @@ Item {
                     spacing: 5
                     Icon { anchors.verticalCenter: parent.verticalCenter; name: "link"; size: 12; color: msg.c.muted }
                     Text {
+                        textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
                         width: Math.min(implicitWidth, msg.width * 0.82 - 40)
                         text: msg.message.about || ""
@@ -219,6 +223,7 @@ Item {
                 spacing: 2
                 Behavior on opacity { NumberAnimation { duration: 120 } }
                 Text {                        // a bot's chat: the hour always there, as a messaging app
+                    textFormat: Text.PlainText
                     anchors.verticalCenter: parent.verticalCenter
                     rightPadding: 6
                     text: msg.message.when || ""
@@ -339,6 +344,7 @@ Item {
                                 spacing: 8
                                 Text {
                                     id: commandText
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: (chat.computer.command || "") !== ""
                                           ? "$ " + chat.computer.command
@@ -352,6 +358,7 @@ Item {
                                     color: chat.computer.phase === "asking" ? msg.c.saffronInk : msg.c.text
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     visible: (chat.computer.seconds || 0) > 0
                                     text: chat.computer.seconds + " s"
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 11
@@ -367,6 +374,7 @@ Item {
                                 }
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 visible: (chat.computer.output || "") !== ""
                                 Layout.fillWidth: true
                                 text: String(chat.computer.output || "").split("\n").slice(-8).join("\n")
@@ -408,6 +416,7 @@ Item {
                                     Icon { anchors.centerIn: parent; name: "collapse"; size: 15; color: msg.c.tintText }
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: msg.compactHead
                                     wrapMode: Text.Wrap
@@ -415,6 +424,7 @@ Item {
                                     color: msg.c.text
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     visible: msg.compactBody !== ""
                                     text: msg.summaryOpen ? app.t.context_summary_hide : app.t.context_summary_show
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium
@@ -431,6 +441,7 @@ Item {
                 }
 
                 Text {                       // an earlier answer, read again (and the question as it was, if it was changed)
+                    textFormat: Text.PlainText
                     visible: msg.olderShown
                     Layout.fillWidth: true
                     text: app.t.version_older + (msg.olderShown && msg.versions[msg.version].question
@@ -535,6 +546,7 @@ Item {
                             }
                             Text {                      // a very long reply: the rest is not drawn (« Copier » gives it)
                                 id: proseMore
+                                textFormat: Text.PlainText
                                 visible: blk.modelData.kind !== "code" && blk.modelData.more > 0
                                 anchors.top: proseBody.bottom; anchors.topMargin: 6
                                 width: parent.width
@@ -571,6 +583,7 @@ Item {
                                         Layout.fillWidth: true
                                         spacing: 2
                                         Text {
+                                            textFormat: Text.PlainText
                                             Layout.fillWidth: true
                                             text: blk.modelData.title || app.t.preview_title
                                             elide: Text.ElideRight
@@ -578,6 +591,7 @@ Item {
                                             color: msg.c.text
                                         }
                                         Text {
+                                            textFormat: Text.PlainText
                                             Layout.fillWidth: true
                                             text: (msg.streaming ? app.t.code_running : app.t["artifact_" + (blk.modelData.artifact === "mermaid" ? "diagram" : blk.modelData.artifact)])
                                                   + (blk.modelData.lines > 1 ? " · " + app.t.artifact_lines.replace("%1", blk.modelData.lines) : "")
@@ -587,6 +601,7 @@ Item {
                                         }
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: app.t.artifact_open
                                         visible: !msg.streaming
                                         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium
@@ -628,6 +643,7 @@ Item {
                                             spacing: 6
                                             Icon { name: "code"; size: 14; color: msg.c.muted }
                                             Text {
+                                                textFormat: Text.PlainText
                                                 text: blk.modelData.lang || "code"
                                                 font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
                                                 color: msg.c.muted
@@ -676,6 +692,7 @@ Item {
                                         selectionColor: msg.c.accentLine
                                     }
                                     Text {              // a long block: its first lines only (« Copier le code » gives all)
+                                        textFormat: Text.PlainText
                                         visible: blk.modelData.more > 0
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 12; Layout.rightMargin: 12; Layout.bottomMargin: 10
@@ -714,6 +731,7 @@ Item {
                         spacing: 6
                         Icon { name: "history"; size: 14; color: msg.c.muted }
                         Text {
+                            textFormat: Text.PlainText
                             text: app.t.memory_saved
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Medium
                             color: msg.c.muted
@@ -747,6 +765,7 @@ Item {
                                     Icon { anchors.verticalCenter: parent.verticalCenter; name: "arrow"; size: 12; color: msg.c.accent }
                                     Text {
                                         id: ideaText
+                                        textFormat: Text.PlainText
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: idea.modelData
                                         font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -771,6 +790,7 @@ Item {
                         OButton { kind: "quiet"; iconName: "chevronLeft"; iconSize: 13; height_: 26; enabled: parent.at > 0; tip: app.t.version_previous
                                   onClicked: msg.version = parent.at - 1 }
                         Text {
+                            textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
                             text: (parent.at + 1) + "/" + msg.versions.length
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Medium
@@ -812,6 +832,7 @@ Item {
                         onClicked: chat.regenerate()
                     }
                     Text {
+                        textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
                         leftPadding: 6
                         text: msg.message.when || ""
@@ -842,9 +863,9 @@ Item {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 2
-                                Text { Layout.fillWidth: true; text: app.t.vote_ask; font.family: "Schibsted Grotesk"; font.pixelSize: 14
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.vote_ask; font.family: "Schibsted Grotesk"; font.pixelSize: 14
                                        font.weight: Font.DemiBold; color: msg.c.tintText; wrapMode: Text.Wrap }
-                                Text { Layout.fillWidth: true; text: app.t.vote_ask_sub; font.family: "Schibsted Grotesk"; font.pixelSize: 12
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.vote_ask_sub; font.family: "Schibsted Grotesk"; font.pixelSize: 12
                                        color: msg.c.muted; wrapMode: Text.Wrap }
                             }
                             OButton { kind: "secondary"; iconName: "thumbUp"; iconSize: 14; text: app.t.vote_yes
@@ -876,7 +897,7 @@ Item {
                             spacing: 10
                             RowLayout {
                                 Layout.fillWidth: true
-                                Text { Layout.fillWidth: true; text: app.t.vote_why; font.family: "Schibsted Grotesk"; font.pixelSize: 14
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.vote_why; font.family: "Schibsted Grotesk"; font.pixelSize: 14
                                        font.weight: Font.DemiBold; color: msg.c.text }
                                 OButton { kind: "quiet"; iconName: "close"; iconSize: 12; height_: 24; tip: app.t.close; onClicked: msg.whyEdited({}) }
                             }
@@ -897,7 +918,7 @@ Item {
                                         Accessible.name: reasonText.text
                                         background: Rectangle { radius: 14; color: reasonChip.on ? msg.c.tint : reasonChip.hovered ? msg.c.hover : "transparent"
                                                                 border.width: 1; border.color: reasonChip.on ? msg.c.accentLine : msg.c.line }
-                                        contentItem: Text { id: reasonText; text: app.t["vote_" + reasonChip.modelData]; horizontalAlignment: Text.AlignHCenter
+                                        contentItem: Text { id: reasonText; textFormat: Text.PlainText; text: app.t["vote_" + reasonChip.modelData]; horizontalAlignment: Text.AlignHCenter
                                                             verticalAlignment: Text.AlignVCenter; font.family: "Schibsted Grotesk"; font.pixelSize: 13
                                                             color: reasonChip.on ? msg.c.tintText : msg.c.text }
                                     }
@@ -908,7 +929,7 @@ Item {
                                          onTextEdited: msg.setWhy("comment", text) }
                             OSwitch { id: whyShare; Layout.fillWidth: true; text: app.t.vote_share; checked: !!msg.why.share
                                       onToggled: msg.setWhy("share", checked) }
-                            Text { visible: whyShare.checked; Layout.fillWidth: true; text: msg.shareNote; wrapMode: Text.Wrap
+                            Text { textFormat: Text.PlainText; visible: whyShare.checked; Layout.fillWidth: true; text: msg.shareNote; wrapMode: Text.Wrap
                                    font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: msg.c.muted }
                             RowLayout {
                                 Layout.fillWidth: true

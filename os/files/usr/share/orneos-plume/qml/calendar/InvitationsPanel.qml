@@ -25,7 +25,7 @@ ColumnLayout {
             return invite.allDay ? plume.t.today : plume.t.today_at.replace("%1", time)
         if (D.sameDay(s, D.addDays(today, 1)))
             return invite.allDay ? plume.t.tomorrow : plume.t.tomorrow_at.replace("%1", time)
-        const day = D.capitalize(loc.toString(s, "ddd d MMM").replace(".", ""))
+        const day = D.capitalize(loc.toString(s, s.getFullYear() === today.getFullYear() ? "ddd d MMM" : "ddd d MMM yyyy").replace(".", ""))
         return invite.allDay ? day : plume.t.day_at.replace("%1", day).replace("%2", time)
     }
 
@@ -56,6 +56,7 @@ ColumnLayout {
                             spacing: 6
                             anchors.centerIn: parent
                             Text {
+                                textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: seg.modelData[1]
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: seg.active ? Font.DemiBold : Font.Medium
@@ -66,7 +67,7 @@ ColumnLayout {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: Math.max(18, pendingCount.implicitWidth + 8); height: 18; radius: 9
                                 color: panel.c.saffron
-                                Text { id: pendingCount; anchors.centerIn: parent; text: agenda.pending; font.family: "JetBrains Mono"; font.pixelSize: 11; color: panel.c.saffronText }
+                                Text { id: pendingCount; textFormat: Text.PlainText; anchors.centerIn: parent; text: agenda.pending; font.family: "JetBrains Mono"; font.pixelSize: 11; color: panel.c.saffronText }
                             }
                         }
                     }
@@ -76,6 +77,7 @@ ColumnLayout {
     }
 
     Text {
+        textFormat: Text.PlainText
         visible: panel.list.length === 0
         Layout.fillWidth: true
         Layout.topMargin: 8
@@ -122,6 +124,7 @@ ColumnLayout {
                             spacing: 6
                             Rectangle { implicitWidth: 8; implicitHeight: 8; radius: 2; color: Colors.display(invite.modelData.color, theme.dark) }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: invite.modelData.title || plume.t.untitled
                                 wrapMode: Text.Wrap
@@ -132,6 +135,7 @@ ColumnLayout {
                             }
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: invite.modelData.organizer
                             elide: Text.ElideRight
@@ -139,6 +143,7 @@ ColumnLayout {
                             color: panel.c.muted
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: panel.when(invite.modelData) + (invite.modelData.location ? " · " + invite.modelData.location : "")
                             wrapMode: Text.Wrap
@@ -175,6 +180,7 @@ ColumnLayout {
                             border.color: answer.current ? answer.tone : panel.c.line
                         }
                         contentItem: Text {
+                            textFormat: Text.PlainText
                             text: answer.modelData[1]
                             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                             elide: Text.ElideRight

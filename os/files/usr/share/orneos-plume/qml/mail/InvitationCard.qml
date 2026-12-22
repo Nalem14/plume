@@ -5,6 +5,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "../components"
+import "../components/dates.js" as D
 
 Rectangle {
     id: card
@@ -27,8 +28,8 @@ Rectangle {
         if (!info.start) return ""
         const s = start, e = new Date(info.end || info.start)
         if (info.allDay) {
-            const last = new Date(e.getTime() - 86400000)
-            return last > s ? loc.toString(s, "dddd d MMMM") + " – " + loc.toString(last, "dddd d MMMM") : loc.toString(s, "dddd d MMMM yyyy")
+            const last = D.addDays(e, -1)          // not 24 hours: the day the clocks change has 23 or 25
+            return D.startOfDay(last) > D.startOfDay(s) ? loc.toString(s, "dddd d MMMM") + " – " + loc.toString(last, "dddd d MMMM yyyy") : loc.toString(s, "dddd d MMMM yyyy")
         }
         const sameDay = s.toDateString() === e.toDateString()
         return loc.toString(s, "dddd d MMMM yyyy · HH:mm") + " – " + (sameDay ? loc.toString(e, "HH:mm") : loc.toString(e, "d MMM HH:mm"))
@@ -54,6 +55,7 @@ Rectangle {
                     width: parent.width; height: 18
                     color: card.kind === "cancel" ? card.c.danger : card.c.action
                     Text {
+                        textFormat: Text.PlainText
                         anchors.centerIn: parent
                         text: card.loc.toString(card.start, "MMM").replace(".", "").toUpperCase()
                         font.family: "Schibsted Grotesk"; font.pixelSize: 10; font.weight: Font.Bold; font.letterSpacing: 0.6
@@ -61,6 +63,7 @@ Rectangle {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: 20
                     text: card.start.getDate()
@@ -73,12 +76,14 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 2
                 Text {
+                    textFormat: Text.PlainText
                     text: card.kind === "cancel" ? plume.t.invite_cancel_title : card.kind === "reply" ? plume.t.invite_reply_title
                         : card.kind === "update" ? plume.t.invite_update : card.kind === "invite" ? plume.t.invite_title : plume.t.invite_info
                     font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.3
                     color: card.kind === "cancel" ? card.c.danger : card.c.accent
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: card.info.title || plume.t.untitled
                     wrapMode: Text.Wrap
@@ -88,6 +93,7 @@ Rectangle {
                     color: card.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: card.when() + (card.info.recurring ? "  ·  " + plume.t.recurring : "")
                     wrapMode: Text.Wrap
@@ -95,6 +101,7 @@ Rectangle {
                     color: card.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     visible: text !== ""
                     text: [card.info.location && card.info.location !== card.info.meet ? card.info.location : "",
@@ -107,8 +114,23 @@ Rectangle {
             }
         }
 
-        // what to do
-        RowLayout {
+        // what it says, then what to do (the buttons wrap in a narrow reader)
+        Text {
+            id: note
+            textFormat: Text.PlainText
+            Layout.fillWidth: true
+            visible: text !== ""
+            text: card.info.outdated ? plume.t.invite_outdated
+                : card.kind === "cancel" ? plume.t.invite_cancelled
+                : card.kind === "reply" && card.info.replier ? plume.t["invite_replied_" + (card.info.replier.status || "ACCEPTED")]
+                      .replace("%1", card.info.replier.name || card.info.replier.email || "")
+                : card.info.mine ? plume.t.invite_mine
+                : card.kind === "info" && card.info.eventId ? plume.t.invite_in_calendar : ""
+            wrapMode: Text.Wrap
+            font.family: "Schibsted Grotesk"; font.pixelSize: 13
+            color: card.kind === "cancel" ? card.c.danger : card.c.muted
+        }
+        Flow {
             Layout.fillWidth: true
             spacing: 8
 
@@ -141,6 +163,7 @@ Rectangle {
                             Icon { anchors.verticalCenter: parent.verticalCenter; visible: answer.current; name: "check"; size: 14; color: answer.tone }
                             Text {
                                 id: label
+                                textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: answer.modelData[1]
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: answer.current ? Font.DemiBold : Font.Medium
@@ -150,21 +173,6 @@ Rectangle {
                     }
                 }
             }
-            Text {
-                id: note
-                Layout.fillWidth: true
-                visible: text !== ""
-                text: card.info.outdated ? plume.t.invite_outdated
-                    : card.kind === "cancel" ? plume.t.invite_cancelled
-                    : card.kind === "reply" && card.info.replier ? plume.t["invite_replied_" + (card.info.replier.status || "ACCEPTED")]
-                          .replace("%1", card.info.replier.name || card.info.replier.email || "")
-                    : card.info.mine ? plume.t.invite_mine
-                    : card.kind === "info" && card.info.eventId ? plume.t.invite_in_calendar : ""
-                wrapMode: Text.Wrap
-                font.family: "Schibsted Grotesk"; font.pixelSize: 13
-                color: card.kind === "cancel" ? card.c.danger : card.c.muted
-            }
-            Item { Layout.fillWidth: true; visible: !note.visible }
             OButton {
                 visible: card.kind === "info" && !card.info.eventId && !card.info.mine
                 kind: "primary"; height_: 32; iconName: "plus"; text: plume.t.invite_add

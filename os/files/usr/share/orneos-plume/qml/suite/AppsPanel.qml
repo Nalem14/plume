@@ -34,6 +34,7 @@ Popup {
     contentItem: ColumnLayout {
         spacing: 0
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.margins: 20; Layout.bottomMargin: 2
             text: plume.t.apps
@@ -41,6 +42,7 @@ Popup {
             color: panel.c.text
         }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.leftMargin: 20; Layout.rightMargin: 20
             text: plume.t.apps_more
@@ -86,6 +88,7 @@ Popup {
                 width: ListView.view.width
                 spacing: 4
                 Text {
+                    textFormat: Text.PlainText
                     x: 20
                     text: modelData.name
                     font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -123,12 +126,14 @@ Popup {
         spacing: 8
         Icon { name: parent.glyph; size: 14; color: panel.c.faint }
         Text {
+            textFormat: Text.PlainText
             text: parent.text
             font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
             font.letterSpacing: 0.6; font.capitalization: Font.AllUppercase
             color: panel.c.faint
         }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: "· " + parent.lead
             elide: Text.ElideRight
@@ -190,6 +195,7 @@ Popup {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 width: tile.width - 8
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: tile.name

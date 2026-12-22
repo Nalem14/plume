@@ -57,7 +57,7 @@ def send(app, **body) -> None:
             return
 
     def work():
-        from ornis_chat import Chat as Client, Error  # noqa: PLC0415 (the cloud's client, as the conversations)
+        from ornis_chat import Chat as Client  # noqa: PLC0415 (the cloud's client, as the conversations)
         while True:
             with _LOCK:
                 if not queue:
@@ -65,7 +65,7 @@ def send(app, **body) -> None:
                 acc, item = queue[0]
             try:
                 Client(*acc).vote(**item)
-            except (Error, OSError, ValueError):
+            except Exception:  # noqa: BLE001 - whatever it is, the next votes still go
                 pass
             with _LOCK:
                 queue.pop(0)

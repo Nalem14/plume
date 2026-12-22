@@ -21,13 +21,13 @@ Rectangle {
     readonly property bool empty: chat.messages.length === 0 && !chat.busy && !chat.loading
     readonly property int column: panel ? Math.max(260, chatColumn.width - 24)
                                         : Math.min(app.readingWidth, Math.max(320, chatColumn.width - 64))
-    property var drafts: ({})            // conversation id → what was typed ("" : a new conversation)
     property string shownFor: ""
     property int seen: 0                 // messages shown: only new ones bring the view to the end
     property bool stick: true            // follow the reply being written, unless scrolled up meanwhile
     property var why: ({})               // the « why » of a 👎 being written (Message.qml): outlives the rows of the list
     color: c.bg
 
+    readonly property bool takesEscape: visible && composer.takesEscape
     function focusInput() { composer.focusInput() }
     function setComposerText(value) { composer.setText(value || ""); composer.focusInput() }
     function pickWorkspace() { workspaceDialog.open() }
@@ -43,6 +43,20 @@ Rectangle {
         const all = chat.messages
         for (let i = all.length - 1; i >= 0; i--) if (all[i].role === "human") return all.length - 1 - i
         return -1
+    }
+    // what is typed is kept per conversation by `chat` (also once Ornis is closed, and from Plume's side panel to Ornis in
+    // large): read when the conversation shown changes or this view comes back, written as one types
+    function readDraft() {
+        const kept = chat.draft(view.shownFor)
+        if (composer.text() !== kept) composer.setText(kept)
+    }
+    onVisibleChanged: if (visible && !composer.editingId) readDraft()
+    Component.onCompleted: { shownFor = chat.current; readDraft() }
+    // an answer that arrives gives the box the keys, unless one is typing elsewhere (the search, a window above)
+    function freeFocus() {
+        const at = view.Window.activeFocusItem
+        for (let p = at; p; p = p.parent) if (p === view) return true
+        return !at || at.cursorPosition === undefined
     }
     function edit(message) { composer.startEdit(message) }
     function attachFromDrive() { composer.attachFromDrive() }
@@ -62,14 +76,10 @@ Rectangle {
         function onChanged() {
             if (chat.current !== view.shownFor) {
                 // a new conversation getting its id while Ornis answers keeps the box; any other change swaps drafts
-                if (!(view.shownFor === "" && chat.busy)) {
-                    const d = view.drafts
-                    d[view.shownFor] = composer.text()
-                    composer.cancelEdit()
-                    composer.setText(d[chat.current] || "")
-                    view.drafts = d
-                }
+                const same = view.shownFor === "" && chat.busy
+                if (!same) composer.cancelEdit()      // the question being changed is left as it was
                 view.shownFor = chat.current
+                if (!same) view.readDraft()
                 view.stick = true
                 view.seen = -1
             }
@@ -80,9 +90,11 @@ Rectangle {
             }
         }
         function onStreamChanged() { if (view.stick) view.toEnd() }
+        function onDraftsChanged() { if (!composer.editingId) view.readDraft() }
         function onReplied() {
             if (view.stick) view.toEnd()
-            composer.focusInput()
+            if (!view.visible) return
+            if (view.freeFocus()) composer.focusInput()
             // the answer made something to look at (a page, a drawing, a diagram): shown beside it at once
             const last = chat.messages.length ? chat.messages[chat.messages.length - 1] : null
             if (!last || last.role === "human") return
@@ -153,6 +165,7 @@ Rectangle {
                         spacing: 6
                         Icon { Layout.leftMargin: 6; name: "folder"; size: 14; color: view.c.muted }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: chat.projectName
                             elide: Text.ElideRight
@@ -163,6 +176,7 @@ Rectangle {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: view.panel && chat.current === "" ? app.t.app_name : chat.title
                     elide: Text.ElideRight
@@ -193,6 +207,7 @@ Rectangle {
                             Icon { anchors.verticalCenter: parent.verticalCenter; name: "eyeOff"; size: 15
                                    color: chat.ephemeral ? view.c.tintText : view.c.muted }
                             Text {
+                                textFormat: Text.PlainText
                                 visible: chat.ephemeral || !view.panel
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: app.t.ephemeral
@@ -404,11 +419,17 @@ Rectangle {
                             spacing: 10
                             Icon { name: chat.error === "offline" ? "offline" : "warning"; size: 18; color: view.c.danger }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
-                                text: chat.error === "offline" ? app.t.offline : app.t.failed
+                                text: chat.unsent ? app.t.unsent : chat.error === "offline" ? app.t.offline : app.t.failed
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 14
                                 color: view.c.text
+                            }
+                            OButton {           // it did not leave: back in the box, to change it
+                                visible: chat.unsent
+                                kind: "quiet"; text: app.t.edit; iconName: "edit"
+                                onClicked: { chat.takeBack(); composer.focusInput() }
                             }
                             OButton {
                                 text: app.t.retry; iconName: "refresh"
@@ -426,6 +447,7 @@ Rectangle {
                                 Layout.fillWidth: true
                                 spacing: 3
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     wrapMode: Text.Wrap
                                     text: problem.card ? problem.card.title : problem.back ? app.t.limit_back : app.t.limit_reached
@@ -433,6 +455,7 @@ Rectangle {
                                     color: view.c.text
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     visible: !!problem.card
                                     Layout.fillWidth: true
                                     wrapMode: Text.Wrap
@@ -441,6 +464,7 @@ Rectangle {
                                     color: view.c.text
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     visible: !!problem.card
                                     Layout.fillWidth: true
                                     wrapMode: Text.Wrap
@@ -535,6 +559,7 @@ Rectangle {
                 spacing: 8
                 Icon { name: "edit"; size: 16; color: view.c.saffronInk }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: app.t.editing
                     wrapMode: Text.Wrap
@@ -562,6 +587,7 @@ Rectangle {
                 spacing: 10
                 Icon { name: "list"; size: 17; color: view.c.saffronInk }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: app.t.plan_ready
                     wrapMode: Text.Wrap
@@ -588,6 +614,7 @@ Rectangle {
                 spacing: 8
                 Icon { name: "eye"; size: 15; color: view.c.saffronInk }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: app.t.plan_banner
                     wrapMode: Text.Wrap
@@ -629,6 +656,7 @@ Rectangle {
                         Icon { name: "restore"; size: 13; color: view.c.famCommunicate; anchors.verticalCenter: parent.verticalCenter }
                         Text {
                             id: undoLabel
+                            textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
                             text: app.t.undo_last.replace("%1", app.undoable.name || "")
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Medium
@@ -662,6 +690,7 @@ Rectangle {
                     Icon { name: "devices"; size: 14; color: view.c.saffronInk; anchors.verticalCenter: parent.verticalCenter }
                     Text {
                         id: chipText
+                        textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
                         text: app.computerUntil ? app.t.computer_chip.replace("%1", app.computerUntil) : app.t.computer_chip_forever
                         font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -754,6 +783,7 @@ Rectangle {
             onProjectCreateRequested: win.createProject(chat.current)
             onCommandsRequested: win.openCommands()
             onConnectorsRequested: win.openConnectors()
+            onTyped: text => { if (view.visible) chat.keepDraft(view.shownFor, text) }
             onEditLastRequested: {
                 const mine = chat.messages.filter(m => m.role === "human" && !String(m.id).startsWith("local-"))
                 if (mine.length) startEdit(mine[mine.length - 1])
@@ -818,6 +848,7 @@ Rectangle {
             spacing: 10
             Icon { anchors.horizontalCenter: parent.horizontalCenter; name: drop.links ? "link" : "clip"; size: 30; color: view.c.saffronInk }
             Text {
+                textFormat: Text.PlainText
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: drop.links ? app.t.drop_here : app.t.drop_files
                 font.family: "Schibsted Grotesk"; font.pixelSize: 16; font.weight: Font.DemiBold

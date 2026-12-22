@@ -50,6 +50,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         visible: dialog.mode === "subscribe"
         Layout.fillWidth: true
         text: plume.t.cal_subscribe_hint

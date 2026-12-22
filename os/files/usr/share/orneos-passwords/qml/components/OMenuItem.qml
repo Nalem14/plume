@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "keys.js" as KeyNames
 
 AbstractButton {
     id: item
@@ -12,28 +13,32 @@ AbstractButton {
     property bool on
     property string hint                 // its keyboard shortcut, faint on the right (Ctrl+C)
     signal triggered()
+    // lit by the pointer, unless the keyboard moved since (OMenu draws the line of the keyboard)
+    readonly property bool lit: (hovered && !(menu && menu.byKeys)) || visualFocus
     readonly property var c: theme.c
 
     width: parent ? parent.width : implicitWidth
     implicitHeight: 36
     leftPadding: 10; rightPadding: 10
     hoverEnabled: true
+    focusPolicy: menu ? Qt.NoFocus : Qt.StrongFocus   // in a menu, the menu holds the keyboard
+    Accessible.role: Accessible.MenuItem
     Accessible.name: text
     Accessible.checkable: switchable
     Accessible.checked: on
     onClicked: {
         if (menu && !switchable)
-            menu.close()
+            menu.done()
         triggered()
     }
 
     background: Rectangle {
         radius: 6
-        color: item.hovered || item.visualFocus ? item.c.hover : "transparent"
+        color: item.lit ? item.c.hover : "transparent"
     }
     contentItem: RowLayout {
         spacing: 10
-        Icon { visible: item.iconName !== "" && item.dot === ""; name: item.iconName; hovered: item.hovered || item.visualFocus; size: 18; color: item.danger ? item.c.danger : item.c.muted }
+        Icon { visible: item.iconName !== "" && item.dot === ""; name: item.iconName; hovered: item.lit; size: 18; color: item.danger ? item.c.danger : item.c.muted }
         Item {
             visible: item.dot !== ""
             implicitWidth: 18; implicitHeight: 18
@@ -48,7 +53,7 @@ AbstractButton {
         }
         Text { textFormat: Text.PlainText
             visible: item.hint !== "" && !item.switchable
-            text: item.hint
+            text: KeyNames.keys(item.hint)
             font.family: "JetBrains Mono"; font.pixelSize: 11
             color: item.c.faint
         }

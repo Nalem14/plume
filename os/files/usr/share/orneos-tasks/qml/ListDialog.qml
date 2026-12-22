@@ -7,6 +7,7 @@ import "components/colors.js" as Colors
 
 ODialog {
     id: dialog
+    signal made()
     readonly property var c: theme.c
     property string href: ""
     property string color: tasks.colors[0]
@@ -24,7 +25,7 @@ ODialog {
     function accept() {
         if (!name.text.trim()) return
         if (href) tasks.editList(href, name.text.trim(), color)
-        else tasks.createList(name.text.trim(), color)
+        else { made(); tasks.createList(name.text.trim(), color) }
         close()
     }
 

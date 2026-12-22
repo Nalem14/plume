@@ -22,6 +22,7 @@ import re
 import sqlite3
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 
@@ -48,7 +49,15 @@ CREATE TABLE IF NOT EXISTS snoozed (uid TEXT PRIMARY KEY, until INTEGER NOT NULL
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
 DIRTY = "(deleted = 1 OR href IS NULL OR base IS NULL OR ics <> base)"
+# a task never sent and deleted here: nothing to tell the cloud
+GONE = "(deleted = 1 AND href IS NULL AND old_href IS NULL)"
 COLORS = ("#002FA7", "#F0A202", "#2F7D6D", "#C8381E", "#1A5F7A", "#7A4FBF", "#0F2440")
+
+
+def transient(error):
+    """The network, the account, or the whole cloud (maintenance): everything waits. Anything else concerns the one
+    thing asked, and the rest of the sync goes on."""
+    return error.status in (0, 401, 429) or error.status >= 500 and error.status not in (500, 507)
 
 
 def slug(name):
@@ -68,6 +77,8 @@ class Store:
         self.db = sqlite3.connect(target, uri=existing_only, check_same_thread=False, isolation_level=None, timeout=10)
         self.db.row_factory = sqlite3.Row
         self.hold = ()
+        self.moved = {}                 # lists made here: their address before → the cloud's
+        self._late = None
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
             if not existing_only:
@@ -96,8 +107,11 @@ class Store:
         self.db.executescript("DELETE FROM tasks; DELETE FROM lists; DELETE FROM fired; DELETE FROM snoozed; DELETE FROM meta;")
 
     def forget(self):
+        """Signed out, or another account. Closed too: a sync still running cannot write the tasks of this account among
+        those of the next one."""
         with self.lock:
             self._wipe()
+            self.db.close()
 
     def close(self):
         with self.lock:
@@ -156,7 +170,7 @@ class Store:
 
     def pending_count(self):
         with self.lock:
-            tasks = self.db.execute(f"SELECT COUNT(*) FROM tasks WHERE {DIRTY}").fetchone()[0]
+            tasks = self.db.execute(f"SELECT COUNT(*) FROM tasks WHERE {DIRTY} AND NOT {GONE}").fetchone()[0]
             return tasks + self.db.execute("SELECT COUNT(*) FROM lists WHERE state <> ''").fetchone()[0]
 
     # ---- lists, changed here -------------------------------------------------------------------------------
@@ -229,6 +243,7 @@ class Store:
     def add(self, list_href, fields, uid=None):
         uid, ics = todo.new(fields, uid)
         key = "t-" + uid
+        list_href = self.moved.get(list_href, list_href)
         with self.lock:
             self.db.execute("INSERT INTO tasks (key, list, uid, ics, data, rev) VALUES (?, ?, ?, ?, ?, 1)",
                             (key, list_href, uid, ics, json.dumps(todo.index(ics) or {})))
@@ -243,7 +258,12 @@ class Store:
             if ics == row["ics"]:
                 return False
             self._write(key, ics)
+            if "due" in fields or "alarm" in fields:
+                self._unsnooze_key(key)              # « Dans 1 h » was said of the date before
             return True
+
+    def _unsnooze_key(self, key):
+        self.db.execute("DELETE FROM snoozed WHERE uid = (SELECT uid FROM tasks WHERE key = ?)", (key,))
 
     def _readonly(self, key):
         row = self.db.execute("SELECT l.readonly FROM tasks t JOIN lists l ON l.href = t.list WHERE t.key = ?", (key,)).fetchone()
@@ -258,6 +278,7 @@ class Store:
                 return ""
             ics, copy = todo.complete(row["ics"], done)
             self._write(key, ics)
+            self._unsnooze_key(key)
             if copy:
                 index = todo.index(copy) or {}
                 copy_key = "t-" + index.get("uid", uuid.uuid4().hex)
@@ -277,26 +298,24 @@ class Store:
             self._write(key, ics, bump=False)
 
     def move(self, key, list_href):
-        """To another list: created there on the next sync, then removed from the first."""
+        """To another list: created there on the next sync, then removed from the first (base stays the version the first
+        list had: what changed there meanwhile is merged in)."""
+        list_href = self.moved.get(list_href, list_href)
         with self.lock:
             row = self.db.execute("SELECT * FROM tasks WHERE key = ? AND deleted = 0", (key,)).fetchone()
             if row is None or row["list"] == list_href or self._readonly(key):
                 return
             if row["href"] and not row["old_href"]:
                 self.db.execute("UPDATE tasks SET old_href = href, old_etag = etag WHERE key = ?", (key,))
-            self.db.execute("UPDATE tasks SET list = ?, href = NULL, etag = '', base = NULL, rev = rev + 1 WHERE key = ?",
+            self.db.execute("UPDATE tasks SET list = ?, href = NULL, etag = '', rev = rev + 1 WHERE key = ?",
                             (list_href, key))
 
     def delete(self, *keys):
+        """Deleted here at once, in the cloud next. Never sent: marked all the same, it may be on its way right now (it
+        would come back from the cloud)."""
         with self.lock:
             for key in keys:
-                row = self.db.execute("SELECT href, old_href FROM tasks WHERE key = ?", (key,)).fetchone()
-                if row is None:
-                    continue
-                if row["href"] is None and row["old_href"] is None:
-                    self.db.execute("DELETE FROM tasks WHERE key = ?", (key,))
-                else:
-                    self.db.execute("UPDATE tasks SET deleted = 1, rev = rev + 1 WHERE key = ?", (key,))
+                self.db.execute("UPDATE tasks SET deleted = 1, rev = rev + 1 WHERE key = ?", (key,))
 
     def restore(self, key, ics):
         """A task as it was (« Annuler » after a tick): written again, sent on the next sync."""
@@ -333,60 +352,100 @@ class Store:
 
     # ---- sync ------------------------------------------------------------------------------------------------
     def sync(self, client, report=None):
+        self._late = None
         home = self.meta("home")
         if not home:
             home, _books = client.homes()
             self.set_meta("home", home)
-        self._push_lists(client, home)
+        self._push_lists(client, home, report)
         self._read_lists(client, home)
         self._push_tasks(client, report)
         for row in self.lists():
             if row["state"] in ("", "changed"):
-                self._pull_list(client, row)
+                try:
+                    self._pull_list(client, row)
+                except DavError as error:
+                    if transient(error):
+                        raise
+                    if error.status != 404:        # 404: deleted since the lists were read, the next sync says so
+                        self._late = error
         self._push_tasks(client, report)
         self.set_meta("synced_at", int(time.time()))
+        if self._late is not None:
+            raise self._late                       # one list or task could not: said once everything else is done
 
-    def _push_lists(self, client, home):
+    def _push_lists(self, client, home, report=None):
         with self.lock:
             rows = [dict(r) for r in self.db.execute("SELECT * FROM lists WHERE state <> ''")]
         for row in rows:
             if row["state"] == "new":
-                href = client.make_list(home, slug(row["name"]), row["name"], row["color"])
+                try:
+                    href = client.make_list(home, slug(row["name"]), row["name"], row["color"])
+                except DavError as error:
+                    if transient(error):
+                        raise
+                    self._late = error             # it waits here with its tasks, the others go on
+                    continue
                 with self.lock:
-                    self.db.execute("UPDATE lists SET href = ?, state = '' WHERE href = ?", (href, row["href"]))
-                    self.db.execute("UPDATE tasks SET list = ? WHERE list = ?", (href, row["href"]))
+                    # renamed while the cloud was making it: the new name goes next
+                    made = self.db.execute("UPDATE lists SET href = ?, b_name = ?, b_color = ?, state = CASE WHEN name = ? "
+                                           "AND color = ? THEN '' ELSE 'changed' END WHERE href = ?",
+                                           (href, row["name"], row["color"], row["name"], row["color"], row["href"])).rowcount
+                    if made:
+                        self.db.execute("UPDATE tasks SET list = ? WHERE list = ?", (href, row["href"]))
+                        self.moved[row["href"]] = href
+                        # its place in the side column goes with it (the cloud would put it first)
+                        dirty = set(json.loads(self.meta("order_dirty", "[]") or "[]")) - {row["href"]}
+                        self.set_meta("order_dirty", json.dumps(sorted(dirty | {href})))
+                if not made:                       # deleted here while the cloud was making it
+                    client.delete(href)
             elif row["state"] == "changed":
                 try:
                     client.set_list(row["href"], name=row["name"] if row["name"] != row["b_name"] else None,
                                     color=row["color"] if row["color"] != row["b_color"] else None)
                 except DavError as error:
-                    if error.status == 0:
+                    if transient(error):
                         raise
+                    if report and error.status != 404:
+                        report(row["name"], error)
                 with self.lock:
-                    self.db.execute("UPDATE lists SET state = '' WHERE href = ?", (row["href"],))
+                    self.db.execute("UPDATE lists SET b_name = ?, b_color = ?, state = CASE WHEN name = ? AND color = ? "
+                                    "THEN '' ELSE 'changed' END WHERE href = ? AND state = 'changed'",
+                                    (row["name"], row["color"], row["name"], row["color"], row["href"]))
             elif row["state"] == "deleted":
                 try:
                     client.delete(row["href"])
                 except DavError as error:
-                    if error.status == 0:
+                    if transient(error):
                         raise
+                    if report:
+                        report(row["name"], error)
                 with self.lock:
                     self.db.execute("DELETE FROM lists WHERE href = ?", (row["href"],))
         # the order changed here (lists dragged in the side column)
+        sent = {}
         for href in json.loads(self.meta("order_dirty", "[]") or "[]"):
             row = self.list(href)
+            sent[href] = row["ord"] if row is not None else None
             if row is not None and row["state"] == "" and not href.startswith("local:"):
                 try:
                     client.set_list(href, order=row["ord"])
                 except DavError as error:
-                    if error.status == 0:
+                    if transient(error):
                         raise
-        self.set_meta("order_dirty", "[]")
+        with self.lock:                 # dragged again meanwhile: that one is still to send
+            left = []
+            for href in json.loads(self.meta("order_dirty", "[]") or "[]"):
+                row = self.list(href)
+                if row is not None and (href not in sent or row["ord"] != sent[href]):
+                    left.append(href)
+            self.set_meta("order_dirty", json.dumps(left))
 
     def _read_lists(self, client, home):
         found = {c["href"]: c for c in client.collections(home)}
         with self.lock:
             local = {r["href"]: dict(r) for r in self.db.execute("SELECT * FROM lists")}
+            moved = set(json.loads(self.meta("order_dirty", "[]") or "[]"))       # dragged here since: its place stays
             for href, c in found.items():
                 row = local.get(href)
                 if row is None:
@@ -397,7 +456,7 @@ class Store:
                 elif row["state"] == "":
                     self.db.execute("UPDATE lists SET name = ?, color = ?, ord = ?, readonly = ?, shared = ?, owner = ?, "
                                     "events = ? WHERE href = ?",
-                                    (c["name"], c["color"] or row["color"], c["order"], int(c["readonly"]), int(c["shared"]),
+                                    (c["name"], c["color"] or row["color"], row["ord"] if href in moved else c["order"], int(c["readonly"]), int(c["shared"]),
                                      c["owner_name"], int(c.get("events", False)), href))
             for href, row in local.items():
                 if href in found or row["state"] in ("new", "deleted") or href.startswith("local:"):
@@ -448,7 +507,7 @@ class Store:
             if error.status in (403, 409, 412) and row["token"]:
                 token, changed, deleted = client.sync(href, "")
                 deleted += self._unseen(href, set(changed))
-            elif error.status == 0:
+            elif transient(error):
                 raise
             else:
                 changed = client.etags(href)
@@ -497,15 +556,29 @@ class Store:
             try:
                 self._send(client, row)
             except DavError as error:
-                if error.status in (0, 401, 423, 429) or error.status >= 500:
+                if transient(error):
                     raise
                 skip.add(row["key"])
+                if error.status in (423, 500, 507):
+                    self._late = error             # locked, storage full, the cloud stumbled on it: it waits, the others go
+                    continue
+                if error.status == 404 and row["href"] is None:
+                    continue                       # its list has just gone: the next sync finds it another one
                 with self.lock:
-                    if row["base"] is not None:
+                    if row["href"] is None and row["old_href"]:
+                        self._move_back(row)       # refused in the other list: where it was
+                    elif row["base"] is not None:
                         self.db.execute("UPDATE tasks SET ics = base, data = ?, deleted = 0 WHERE key = ?",
                                         (json.dumps(todo.index(row["base"]) or {}), row["key"]))
                 if report:
                     report((json.loads(row["data"] or "{}")).get("title", ""), error)
+
+    def _move_back(self, row):
+        home = row["old_href"].rsplit("/", 1)[0] + "/"
+        found = next((l["href"] for l in self.lists() if urllib.parse.urlsplit(l["href"]).path == home), None)
+        if found:
+            self.db.execute("UPDATE tasks SET list = ?, href = old_href, etag = COALESCE(old_etag, ''), old_href = NULL, "
+                            "old_etag = NULL WHERE key = ?", (found, row["key"]))
 
     def _send(self, client, row):
         key = row["key"]
@@ -520,18 +593,23 @@ class Store:
                     fresh = client.get(target)
                     if fresh is not None:
                         with self.lock:
-                            self.db.execute("UPDATE tasks SET href = ?, list = list, deleted = 0 WHERE key = ?", (target, key))
+                            if row["href"] is None:
+                                self._move_back(row)       # moved, then deleted here: it comes back where it was
+                            self.db.execute("UPDATE tasks SET href = ?, deleted = 0 WHERE key = ?", (target, key))
                         self._apply_remote(row["list"], target, fresh[0], fresh[1])
                         return
             with self.lock:
                 current = self.db.execute("SELECT rev, deleted FROM tasks WHERE key = ?", (key,)).fetchone()
                 if current and current["deleted"] and current["rev"] == row["rev"]:
                     self.db.execute("DELETE FROM tasks WHERE key = ?", (key,))
+                elif current and not current["deleted"]:      # « Annuler » while the cloud was deleting it: sent again
+                    self.db.execute("UPDATE tasks SET href = NULL, etag = '', base = NULL, old_href = NULL WHERE key = ?", (key,))
             return
         ics = row["ics"]
         if row["href"] is None:
             name = row["uid"] if re.fullmatch(r"[\w.@-]{1,200}", row["uid"] or "") else uuid.uuid4().hex
-            href = client.path(row["list"]).rstrip("/") + "/" + name + ".ics"
+            # written as the server writes it back (« @ » is %40 there): else it would be taken for another task
+            href = client.path(row["list"]).rstrip("/") + "/" + urllib.parse.quote(name, safe="-_.~()") + ".ics"
             try:
                 etag = client.put(href, ics, "text/calendar; charset=utf-8")
             except DavError as error:
@@ -543,9 +621,15 @@ class Store:
                 etag = client.put(href, ics, "text/calendar; charset=utf-8", etag or None)
             if row["old_href"]:
                 try:
-                    client.delete(row["old_href"])
+                    client.delete(row["old_href"], row["old_etag"] or None)
                 except DavError as error:
-                    if error.status not in (404, 412):
+                    if error.status == 412:                # changed there meanwhile: that change comes along
+                        fresh = client.get(row["old_href"])
+                        if fresh is not None:
+                            ics = todo.merge(row["base"] or fresh[1], ics, fresh[1])
+                            etag = client.put(href, ics, "text/calendar; charset=utf-8", etag or client.get(href)[0])
+                            client.delete(row["old_href"])
+                    elif error.status != 404:
                         raise
             self._sent(key, row, href, etag, ics, client)
             return

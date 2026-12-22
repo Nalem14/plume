@@ -52,6 +52,7 @@ Window {
                     Icon { anchors.centerIn: parent; name: "note"; size: 14; color: "#1C1400" }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: app.t.quick_note + (app.prefs.quick_folder ? " · " + app.prefs.quick_folder : "")
                     elide: Text.ElideRight

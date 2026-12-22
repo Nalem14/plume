@@ -35,6 +35,7 @@ ColumnLayout {
         }
         contentItem: Text {
             id: label
+            textFormat: Text.PlainText
             text: seg.text
             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
             font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: seg.on ? Font.DemiBold : Font.Normal
@@ -156,7 +157,8 @@ ColumnLayout {
         }
         OButton {
             visible: photos.view === "library"
-            kind: "primary"; iconName: "import"; text: app.t.import_action
+            kind: "primary"; iconName: "import"; tip: text ? "" : app.t.import_action
+            text: head.width < 640 ? "" : app.t.import_action       // a narrow window: the figures of the library first
             onClicked: head.importRequested()
         }
         // an album of one's own
@@ -208,6 +210,7 @@ ColumnLayout {
         visible: head.kind === "search" && (photos.search.chips || []).length > 0
         spacing: 6
         Text {
+            textFormat: Text.PlainText
             height: 26; verticalAlignment: Text.AlignVCenter
             text: photos.search.ornis ? app.t.search_understood : app.t.search_filters
             font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -231,6 +234,7 @@ ColumnLayout {
                         name: ({ people: "user", places: "location", tags: "tag", albums: "album", favorites: "star", videos: "video", dates: "calendar" })[modelData.kind] || "search"
                     }
                     Text {
+                        textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
                         text: modelData.text
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13

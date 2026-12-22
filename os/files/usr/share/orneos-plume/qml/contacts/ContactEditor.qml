@@ -10,6 +10,8 @@ import QtQuick.Layouts
 import "../components"
 
 ODialog {
+    guard: true
+    function state() { return JSON.stringify([typed(), photo, groups]) }
     id: editor
     property var info: ({})
     property var emails: []
@@ -25,8 +27,6 @@ ODialog {
 
     width: Math.min(660, parent ? parent.width - 48 : 660)
     title: info.contactId ? plume.t.edit_contact : plume.t.new_contact
-    // typing must not be lost to a click beside the window: only Escape and « Annuler » close it
-    closePolicy: Popup.CloseOnEscape
 
     function kindsFor(list) {
         const base = list === "emails" ? ["home", "work", "other"]
@@ -48,6 +48,7 @@ ODialog {
         phones = [{ type: "cell", value: "" }]
         addresses = []
         related = []
+        groupField.text = ""
         groups = people.group ? [people.group] : []
         // a name typed in the capture line: the first word is the given name, the rest the family name
         if (prefill && prefill.name) {
@@ -77,6 +78,7 @@ ODialog {
         phones = card.phones.length ? copyItems(card.phones) : [{ type: "cell", value: "" }]
         addresses = copyItems(card.addresses)
         related = copyItems(card.related)
+        groupField.text = ""
         groups = card.categories.slice()
         if (extra) {
             if (extra.org && !org.text) org.text = extra.org
@@ -120,6 +122,7 @@ ODialog {
             given.forceActiveFocus()
             return
         }
+        groupField.add()                 // a group typed without Enter counts too
         const fields = {
             contactId: info.contactId || 0, bookId: book.currentValue || people.defaultBook,
             given: given.text.trim(), family: family.text.trim(), org: org.text.trim(), title: job.text.trim(),
@@ -138,10 +141,12 @@ ODialog {
     // In place, the list not reassigned: that rebuilt every row, the drop-down or field being clicked included,
     // and the click then landed on the field below
     function setAt(list, index, key, value) {
-        editor[list][index][key] = value
+        const item = editor[list][index]
+        if (item && item[key] !== value) item[key] = value
     }
 
     component Label_: Text {
+        textFormat: Text.PlainText
         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
         color: theme.c.muted
     }
@@ -238,9 +243,10 @@ ODialog {
                 KindBox { list: "emails"; index: emailRow.index; item: emailRow.modelData }
                 OTextField {
                     Layout.fillWidth: true; text: emailRow.modelData.value; placeholderText: plume.t.email_ph
-                    onEditingFinished: { editor.setAt("emails", emailRow.index, "value", text); editor.checkTaken(emailRow.index, text) }
+                    onTextChanged: editor.setAt("emails", emailRow.index, "value", text)
+                    onEditingFinished: { editor.checkTaken(emailRow.index, text) }
                 }
-                OButton { kind: "quiet"; iconName: "close"; iconSize: 16; implicitWidth: 34; Accessible.name: plume.t.delete; onClicked: { const l = editor.emails.slice(); l.splice(emailRow.index, 1); editor.emails = l; editor.taken = ({}) } }
+                OButton { kind: "quiet"; iconName: "close"; iconSize: 16; implicitWidth: 34; tip: plume.t.delete; onClicked: { const l = editor.emails.slice(); l.splice(emailRow.index, 1); editor.emails = l; editor.taken = ({}) } }
             }
             // this address is already someone's card: say so before a second one is made
             RowLayout {
@@ -272,8 +278,8 @@ ODialog {
             Layout.fillWidth: true
             spacing: 8
             KindBox { list: "phones"; index: parent.index; item: parent.modelData }
-            OTextField { Layout.fillWidth: true; text: modelData.value; placeholderText: plume.t.phone_ph; font.family: "JetBrains Mono"; font.pixelSize: 14; onEditingFinished: editor.setAt("phones", index, "value", text) }
-            OButton { kind: "quiet"; iconName: "close"; iconSize: 16; implicitWidth: 34; Accessible.name: plume.t.delete; onClicked: { const l = editor.phones.slice(); l.splice(index, 1); editor.phones = l } }
+            OTextField { Layout.fillWidth: true; text: modelData.value; placeholderText: plume.t.phone_ph; font.family: "JetBrains Mono"; font.pixelSize: 14; onTextChanged: editor.setAt("phones", index, "value", text) }
+            OButton { kind: "quiet"; iconName: "close"; iconSize: 16; implicitWidth: 34; tip: plume.t.delete; onClicked: { const l = editor.phones.slice(); l.splice(index, 1); editor.phones = l } }
         }
     }
     OButton { kind: "quiet"; iconName: "plus"; text: plume.t.add_phone; onClicked: editor.phones = editor.phones.concat([{ type: "cell", value: "" }]) }
@@ -288,15 +294,15 @@ ODialog {
             columns: 3
             columnSpacing: 8; rowSpacing: 8
             KindBox { list: "addresses"; index: parent.index; item: parent.modelData }
-            OTextField { Layout.fillWidth: true; text: modelData.street; placeholderText: plume.t.street; onEditingFinished: editor.setAt("addresses", index, "street", text) }
-            OButton { kind: "quiet"; iconName: "close"; iconSize: 16; implicitWidth: 34; Accessible.name: plume.t.delete; onClicked: { const l = editor.addresses.slice(); l.splice(index, 1); editor.addresses = l } }
-            OTextField { Layout.preferredWidth: 132; text: modelData.code; placeholderText: plume.t.postcode; onEditingFinished: editor.setAt("addresses", index, "code", text) }
+            OTextField { Layout.fillWidth: true; text: modelData.street; placeholderText: plume.t.street; onTextChanged: editor.setAt("addresses", index, "street", text) }
+            OButton { kind: "quiet"; iconName: "close"; iconSize: 16; implicitWidth: 34; tip: plume.t.delete; onClicked: { const l = editor.addresses.slice(); l.splice(index, 1); editor.addresses = l } }
+            OTextField { Layout.preferredWidth: 132; text: modelData.code; placeholderText: plume.t.postcode; onTextChanged: editor.setAt("addresses", index, "code", text) }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                OTextField { Layout.fillWidth: true; text: modelData.city; placeholderText: plume.t.city; onEditingFinished: editor.setAt("addresses", index, "city", text) }
-                OTextField { Layout.preferredWidth: 120; text: modelData.region || ""; placeholderText: plume.t.region; onEditingFinished: editor.setAt("addresses", index, "region", text) }
-                OTextField { Layout.preferredWidth: 120; text: modelData.country; placeholderText: plume.t.country; onEditingFinished: editor.setAt("addresses", index, "country", text) }
+                OTextField { Layout.fillWidth: true; text: modelData.city; placeholderText: plume.t.city; onTextChanged: editor.setAt("addresses", index, "city", text) }
+                OTextField { Layout.preferredWidth: 120; text: modelData.region || ""; placeholderText: plume.t.region; onTextChanged: editor.setAt("addresses", index, "region", text) }
+                OTextField { Layout.preferredWidth: 120; text: modelData.country; placeholderText: plume.t.country; onTextChanged: editor.setAt("addresses", index, "country", text) }
             }
             Item { implicitWidth: 34 }
         }
@@ -312,8 +318,8 @@ ODialog {
             Layout.fillWidth: true
             spacing: 8
             OComboBox { Layout.preferredWidth: 132; model: editor.relations; Component.onCompleted: select(modelData.type); onActivated: editor.setAt("related", index, "type", currentValue) }
-            OTextField { Layout.fillWidth: true; text: modelData.value; placeholderText: plume.t.related_ph; onEditingFinished: editor.setAt("related", index, "value", text) }
-            OButton { kind: "quiet"; iconName: "close"; iconSize: 16; implicitWidth: 34; Accessible.name: plume.t.delete; onClicked: { const l = editor.related.slice(); l.splice(index, 1); editor.related = l } }
+            OTextField { Layout.fillWidth: true; text: modelData.value; placeholderText: plume.t.related_ph; onTextChanged: editor.setAt("related", index, "value", text) }
+            OButton { kind: "quiet"; iconName: "close"; iconSize: 16; implicitWidth: 34; tip: plume.t.delete; onClicked: { const l = editor.related.slice(); l.splice(index, 1); editor.related = l } }
         }
     }
     OButton { kind: "quiet"; iconName: "plus"; text: plume.t.add_related; onClicked: editor.related = editor.related.concat([{ type: "spouse", value: "" }]) }
@@ -329,6 +335,7 @@ ODialog {
         OTextField { id: anniv; Layout.fillWidth: true; placeholderText: plume.t.bday_ph; font.family: "JetBrains Mono"; font.pixelSize: 14; onTextChanged: annivError.visible = false }
         Text {
             id: bdayError
+            textFormat: Text.PlainText
             visible: false
             Layout.columnSpan: 2
             Layout.fillWidth: true
@@ -339,6 +346,7 @@ ODialog {
         }
         Text {
             id: annivError
+            textFormat: Text.PlainText
             visible: false
             Layout.columnSpan: 2
             Layout.fillWidth: true
@@ -372,20 +380,22 @@ ODialog {
                             id: groupRow
                             anchors.centerIn: parent
                             spacing: 4
-                            Text { anchors.verticalCenter: parent.verticalCenter; text: modelData; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.okInk }
-                            OButton { anchors.verticalCenter: parent.verticalCenter; kind: "quiet"; iconName: "close"; iconSize: 11; height_: 18; implicitWidth: 18; Accessible.name: plume.t.delete; onClicked: { const l = editor.groups.slice(); l.splice(index, 1); editor.groups = l } }
+                            Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: modelData; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.okInk }
+                            OButton { anchors.verticalCenter: parent.verticalCenter; kind: "quiet"; iconName: "close"; iconSize: 11; height_: 18; implicitWidth: 18; tip: plume.t.delete; onClicked: { const l = editor.groups.slice(); l.splice(index, 1); editor.groups = l } }
                         }
                     }
                 }
             }
             OTextField {
+                id: groupField
                 Layout.fillWidth: true
                 placeholderText: plume.t.groups_ph
-                onAccepted: {
+                function add() {
                     const g = text.trim()
                     if (g && editor.groups.indexOf(g) === -1) editor.groups = editor.groups.concat([g])
                     text = ""
                 }
+                onAccepted: add()
             }
         }
         OComboBox {

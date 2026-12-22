@@ -91,7 +91,7 @@ class App(QObject):
         for path in (cloud.CFG, cloud.TOKEN):
             if path.exists() and str(path) not in self._watcher.files():
                 self._watcher.addPath(str(path))
-        account = cloud.account()
+        account = cloud.account_now(self._account)
         if account != self._account:
             self._account = account
             self._profile = {}
@@ -166,7 +166,9 @@ class App(QObject):
     def _write(self):
         try:
             CONFIG.parent.mkdir(parents=True, exist_ok=True)
-            CONFIG.write_text(json.dumps(self._config), encoding="utf-8")
+            part = CONFIG.with_name(CONFIG.name + ".new")       # whole or not at all
+            part.write_text(json.dumps(self._config), encoding="utf-8")
+            os.replace(part, CONFIG)
         except OSError:
             pass
 
@@ -292,7 +294,7 @@ class App(QObject):
     @Slot(int, result=str)
     def clock(self, timestamp):
         moment = datetime.fromtimestamp(int(timestamp))
-        return moment.strftime("%-I:%M %p").lower() if self._lang == "en" else moment.strftime("%H:%M")
+        return system.clock12(moment).lower() if self._lang == "en" else moment.strftime("%H:%M")
 
     @Slot(int, result=str)
     def short(self, timestamp):

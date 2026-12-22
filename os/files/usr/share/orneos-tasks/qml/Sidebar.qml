@@ -54,6 +54,7 @@ Rectangle {
         spacing: 0
 
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.leftMargin: 4; Layout.bottomMargin: 12; Layout.topMargin: 4
             text: app.t.app_name
@@ -116,6 +117,7 @@ Rectangle {
 
                 // one's own smart lists
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     Layout.leftMargin: 10; Layout.bottomMargin: 4
                     visible: tasks.smartLists.length > 0
@@ -158,6 +160,7 @@ Rectangle {
                                 color: side.c.text
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.rightMargin: 10
                                 text: side.counts["smart:" + smartRow.modelData.id] || ""
                                 font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -170,6 +173,7 @@ Rectangle {
                 Item { visible: tasks.smartLists.length > 0; implicitHeight: 12 }
 
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     Layout.leftMargin: 10; Layout.bottomMargin: 4
                     text: app.t.my_lists
@@ -216,6 +220,7 @@ Rectangle {
                                 color: row.modelData.color
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: row.modelData.name
                                 elide: Text.ElideRight
@@ -230,6 +235,7 @@ Rectangle {
                             }
                             Icon { visible: row.modelData.readonly; name: "lock"; size: 13; color: side.c.muted }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.rightMargin: 10
                                 text: side.counts["list:" + row.modelData.href] || ""
                                 font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -273,6 +279,7 @@ Rectangle {
                     Layout.bottomMargin: 6
                     visible: tasks.tags.length > 0
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         Layout.leftMargin: 10
                         text: app.t.tags
@@ -303,6 +310,7 @@ Rectangle {
                             }
                             contentItem: Text {
                                 id: chipText
+                                textFormat: Text.PlainText
                                 text: "#" + chip.modelData.tag
                                 horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 13

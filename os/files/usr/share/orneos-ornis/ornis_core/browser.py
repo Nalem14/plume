@@ -249,8 +249,10 @@ class Browser(QObject):
         items = [i for i in items if (i.get("note") or "").strip() or i.get("element")]
         if not items:
             return
+        w = dict(zip(("page", "screen", "zone", "at", "in", "inside", "element", "selector", "ask"),
+                     self._t("browser_annotation_words", "Page :|écran|Zone :|à|dans|Contient :|Élément :|sélecteur|Demande :").split("|")))
         lines = [self._t("browser_annotation_head", "[Annotation dans le navigateur]"),
-                 f"Page : {data.get('url', '')}" + (f" (écran {size.get('w')}×{size.get('h')}{', mobile' if size.get('mobile') else ''})"
+                 f"{w['page']} {data.get('url', '')}" + (f" ({w['screen']} {size.get('w')}×{size.get('h')}{', mobile' if size.get('mobile') else ''})"
                                                    if size.get("w") else "")]
         for n, item in enumerate(items, 1):
             el = item.get("element") or {}
@@ -260,20 +262,20 @@ class Browser(QObject):
                 lines.append("")
             if el.get("kind") == "area":                # a zone the person framed
                 r = el.get("rect") or {}
-                lines.append(f"{lead}Zone : {r.get('w')}×{r.get('h')} px, à {r.get('x')},{r.get('y')} de l'écran"
-                             + (f" — dans `{el.get('within')}`" if el.get("within") else ""))
+                lines.append(f"{lead}{w['zone']} {r.get('w')}×{r.get('h')} px, {w['at']} {r.get('x')},{r.get('y')}"
+                             + (f" — {w['in']} `{el.get('within')}`" if el.get("within") else ""))
                 if el.get("inside"):
-                    lines.append(pad + "Contient : " + " ; ".join(el["inside"]))
+                    lines.append(pad + w["inside"] + " " + " ; ".join(el["inside"]))
             else:
-                lines.append(f"{lead}Élément : {el.get('role') or el.get('tag', '')} « {el.get('name') or (el.get('text') or '')[:80]} »"
-                             + (f" — sélecteur `{el.get('selector')}`" if el.get("selector") else "")
+                lines.append(f"{lead}{w['element']} {el.get('role') or el.get('tag', '')} « {el.get('name') or (el.get('text') or '')[:80]} »"
+                             + (f" — {w['selector']} `{el.get('selector')}`" if el.get("selector") else "")
                              + (f" [ref={el.get('ref')}]" if el.get("ref") else ""))
                 if el.get("html"):
-                    lines.append(pad + f"HTML : `{el['html']}`")
+                    lines.append(pad + f"HTML: `{el['html']}`")
                 style = el.get("style") or {}
                 if style:
-                    lines.append(pad + "Style : " + ", ".join(f"{k} {v}" for k, v in style.items() if v))
-            lines.append(pad + f"Demande : {item.get('note') or ''}")
+                    lines.append(pad + "Style: " + ", ".join(f"{k} {v}" for k, v in style.items() if v))
+            lines.append(pad + f"{w['ask']} {item.get('note') or ''}")
         self.annotation.emit(owner, "\n".join(lines))
 
     # ---- the panel ------------------------------------------------------------------------------------------------
@@ -568,6 +570,9 @@ class Browser(QObject):
                 return refused
         elif self._control.get(owner) == "agent":
             self._agent_at[owner] = time.time()
+        if name == "browser_open" or (name == "browser_tabs" and str(a.get("action") or "") == "new"):
+            if _hidden(_address(a.get("url"))):
+                return "Refused: this file is out of Ornis's reach (keys and passwords of the person)."
         if name == "browser_open":
             self._note(owner, self._t("browser_doing_open", "%1 ouvre %2").replace("%1", who).replace("%2", _short(a.get("url"))))
             state = self.call(owner, "newtab" if a.get("new_tab") else "navigate", {"url": self._signed(owner, _address(a.get("url")))}, 40)
@@ -884,6 +889,23 @@ def _address(text) -> str:
     if " " not in text and ("." in text or text.startswith("localhost") or re.match(r"^[\w.-]+:\d+", text)):
         return ("http://" if text.startswith(("localhost", "127.", "192.168.", "10.")) else "https://") + text
     return "https://search.orneos.eu/search?q=" + QUrl.toPercentEncoding(text).data().decode()
+
+
+def _hidden(url) -> bool:
+    """A file: address of the person's keys or passwords: hidden from the agent's commands (ornis_code.SECRET_DIRS),
+    so from its browser too."""
+    import ornis_code  # noqa: PLC0415
+    from ornis_consent import sensitive  # noqa: PLC0415
+    text = re.sub(r"^(?:view-source:)+", "", str(url or "").strip(), flags=re.I)
+    if not re.match(r"^file:", text, re.I):
+        return False
+    path = QUrl(text).toLocalFile() or text[5:]
+    try:
+        path = str(Path(path).resolve())
+        secret = any(Path(path).is_relative_to((Path.home() / s).resolve()) for s in ornis_code.SECRET_DIRS)
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return secret or bool(sensitive(path) or ornis_code.SECRET_PATH.search(path.replace("\\", "/")))
 
 
 def _short(url) -> str:

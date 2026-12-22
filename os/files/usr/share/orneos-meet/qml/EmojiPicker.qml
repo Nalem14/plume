@@ -85,6 +85,7 @@ MeetMenu {
                 required property var modelData
                 width: sectionList.width
                 Text {
+                    textFormat: Text.PlainText
                     text: modelData.title
                     topPadding: 4; bottomPadding: 2
                     font.pixelSize: 11; font.weight: Font.DemiBold; color: theme.c.faint
@@ -108,6 +109,7 @@ MeetMenu {
             model: query.text ? picker.shown : []
             delegate: cellComponent
             Text {
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 visible: grid.count === 0
                 text: app.t.emoji_none
@@ -138,6 +140,7 @@ MeetMenu {
             }
         }
         Text {
+            textFormat: Text.PlainText
             visible: picker.reactions
             Layout.fillWidth: true
             text: app.t.pin_reaction_hint

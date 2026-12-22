@@ -22,6 +22,7 @@ Item {
         color: avatar.selected && avatar.tint % 4 === 0 ? avatar.c.card : avatar.tones[avatar.tint % 4][0]
         visible: image.status !== Image.Ready
         Text {
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             text: avatar.initials
             font.family: "Schibsted Grotesk"; font.pixelSize: Math.round(avatar.size * 0.36); font.weight: Font.DemiBold

@@ -32,6 +32,7 @@ PREFS = {
     "tiles": [],                 # the order of the cards of the side column
     "tiles_hidden": [],          # the cards not shown
 }
+OWN = ("sort_", "show_done_", "sections_")
 # per list: "sort_<view>" (manual | due | priority | title | created), "show_done_<list>", "sections_<list>" (order)
 
 
@@ -61,7 +62,7 @@ class App(QObject):
         if not isinstance(self._config, dict):
             self._config = {}
         self._prefs = dict(PREFS)
-        self._prefs.update({k: v for k, v in self._config.items() if k in PREFS or k.startswith(("sort_", "show_done_"))})
+        self._prefs.update({k: v for k, v in self._config.items() if k in PREFS or k.startswith(OWN)})
         self._account = None
         self._profile = {}
         self._watcher = QFileSystemWatcher(self)
@@ -76,7 +77,7 @@ class App(QObject):
         for path in (cloud.CFG, cloud.TOKEN):
             if path.exists() and str(path) not in self._watcher.files():
                 self._watcher.addPath(str(path))
-        account = cloud.account()
+        account = cloud.account_now(self._account)
         if account != self._account:
             self._account = account
             self._profile = {}
@@ -120,7 +121,7 @@ class App(QObject):
 
     @Slot(str, "QVariant")
     def setPref(self, key, value):
-        if key not in PREFS and not key.startswith(("sort_", "show_done_", "sections_")):
+        if key not in PREFS and not key.startswith(OWN):
             return
         value = value.toVariant() if hasattr(value, "toVariant") else value
         if self._prefs.get(key) == value:
@@ -130,10 +131,26 @@ class App(QObject):
         self._write()
         self.prefsChanged.emit()
 
+    def move_list_prefs(self, old, new):
+        """A list made here got its address in the cloud: what was set for it follows."""
+        for start in OWN:
+            if start + old in self._prefs:
+                self._prefs[start + new] = self._config[start + new] = self._prefs.pop(start + old)
+                self._config.pop(start + old, None)
+        if self._prefs.get("default_list") == old:
+            self._prefs["default_list"] = self._config["default_list"] = new
+        rules = self._prefs.get("smart_lists") or []
+        if any(old in (r.get("lists") or []) for r in rules if isinstance(r, dict)):
+            self._prefs["smart_lists"] = self._config["smart_lists"] = [
+                dict(r, lists=[new if h == old else h for h in r.get("lists") or []]) if isinstance(r, dict) else r for r in rules]
+        self._write()
+
     def _write(self):
         try:
             CONFIG.parent.mkdir(parents=True, exist_ok=True)
-            CONFIG.write_text(json.dumps(self._config))
+            part = CONFIG.with_suffix(".part")          # whole or not at all: a full disk does not lose the settings
+            part.write_text(json.dumps(self._config))
+            os.replace(part, CONFIG)
         except OSError:
             pass
 
@@ -243,7 +260,7 @@ class App(QObject):
     @Slot(int, result=str)
     def clock(self, timestamp):
         moment = datetime.fromtimestamp(int(timestamp))
-        return moment.strftime("%-I:%M %p").lower() if self.month_first else moment.strftime("%H:%M")
+        return system.clock12(moment).lower() if self.month_first else moment.strftime("%H:%M")
 
     def date_short(self, day):
         """« 12 nov. », « Nov 12 », « 12. Nov. » (and the year when it is not this one)."""
@@ -280,7 +297,7 @@ class App(QObject):
         today = date.today()
         days = (today - moment.date()).days
         if days <= 0:
-            return moment.strftime("%H:%M") if self._lang != "en" else moment.strftime("%-I:%M %p").lower()
+            return moment.strftime("%H:%M") if self._lang != "en" else system.clock12(moment).lower()
         if days == 1:
             return self._t["yesterday"]
         if days < 7:
@@ -295,7 +312,7 @@ class App(QObject):
         if not timestamp:
             return ""
         moment = datetime.fromtimestamp(int(timestamp))
-        clock = moment.strftime("%H:%M") if self._lang != "en" else moment.strftime("%-I:%M %p")
+        clock = moment.strftime("%H:%M") if self._lang != "en" else system.clock12(moment)
         return self._t["date_at"].replace("%1", self._day(moment)).replace("%2", clock)
 
     @Slot(int, result=str)

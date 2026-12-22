@@ -8,7 +8,13 @@ import QtQuick.Layouts
 import "components"
 
 ODialog {
+    guard: true
     id: dlg
+    function fileUrl(path) {               // spaces, « # » and Windows paths too
+        if (!path) return ""
+        const p = String(path).replace(/\\/g, "/")
+        return (p.startsWith("/") ? "file://" : "file:///") + p.split("/").map(encodeURIComponent).join("/").replace(/^([A-Za-z])%3A/, "$1:")
+    }
     property string botId: ""
     property bool creating: botId === ""
     property string importPath: ""           // a .ornisbot being imported
@@ -99,6 +105,7 @@ ODialog {
             Layout.fillWidth: true
             spacing: 4
             Text {
+                textFormat: Text.PlainText
                 text: importing ? (imported.kind === "backup" ? app.t.bots_import_sub_backup : app.t.bots_import_sub)
                     : creating ? app.t.bots_new_sub : app.t.bots_edit_sub.replace("%1", titleField.text || botId)
                 wrapMode: Text.Wrap; Layout.fillWidth: true
@@ -130,7 +137,7 @@ ODialog {
                         anchors.centerIn: parent
                         spacing: 6
                         BotFace { anchors.verticalCenter: parent.verticalCenter; face: tpl.modelData.face; size: 16 }
-                        Text { anchors.verticalCenter: parent.verticalCenter; text: tpl.modelData.title
+                        Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: tpl.modelData.title
                                font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium; color: theme.c.text }
                     }
                 }
@@ -152,7 +159,7 @@ ODialog {
                     anchors.centerIn: parent
                     spacing: 6
                     Icon { anchors.verticalCenter: parent.verticalCenter; name: "import"; size: 14; color: theme.c.muted }
-                    Text { anchors.verticalCenter: parent.verticalCenter; text: app.t.bots_import
+                    Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: app.t.bots_import
                            font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium; color: theme.c.text }
                 }
             }
@@ -194,6 +201,7 @@ ODialog {
             anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
             spacing: 4
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: dlg.importing ? dlg.importSummary() : ""
                 wrapMode: Text.Wrap
@@ -202,6 +210,7 @@ ODialog {
             Repeater {
                 model: dlg.importing ? (dlg.imported.routines || []) : []
                 Text {
+                    textFormat: Text.PlainText
                     required property var modelData
                     Layout.fillWidth: true
                     text: "· " + modelData.title + " — " + modelData.scheduleLabel
@@ -212,6 +221,7 @@ ODialog {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t.bots_import_safe
                 wrapMode: Text.Wrap
@@ -223,6 +233,7 @@ ODialog {
     RowLayout {
         Layout.fillWidth: true
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: app.t.bots_face
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.c.muted
@@ -283,6 +294,7 @@ ODialog {
         Layout.fillWidth: true
         spacing: 8
         Text {
+            textFormat: Text.PlainText
             text: app.t.atelier_accessory
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.c.muted
         }
@@ -347,7 +359,7 @@ ODialog {
     FolderDialog {
         id: folderPick
         title: app.t.bots_folder_pick
-        currentFolder: folderField.text ? "file://" + folderField.text : ""
+        currentFolder: dlg.fileUrl(folderField.text)
         onAccepted: folderField.text = app.localPath(selectedFolder)
     }
 
@@ -356,6 +368,7 @@ ODialog {
         implicitHeight: 36
         onClicked: dlg.advanced = !dlg.advanced
         contentItem: Text {
+            textFormat: Text.PlainText
             text: (dlg.advanced ? "▾ " : "▸ ") + app.t.bots_advanced
             font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium
             color: theme.c.accent; verticalAlignment: Text.AlignVCenter
@@ -366,6 +379,7 @@ ODialog {
         Layout.fillWidth: true
         spacing: 8
         Text {
+            textFormat: Text.PlainText
             text: "SOUL.md"
             font.family: "JetBrains Mono"; font.pixelSize: 11; color: theme.c.muted
         }
@@ -376,6 +390,7 @@ ODialog {
             font.family: "JetBrains Mono"; font.pixelSize: 12
         }
         Text {
+            textFormat: Text.PlainText
             visible: !dlg.importing
             text: app.t.bots_skills
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.c.muted
@@ -400,6 +415,7 @@ ODialog {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: modelData.name + (modelData.owned ? " · " + app.t.bots_skill_owned : "")
                     elide: Text.ElideRight

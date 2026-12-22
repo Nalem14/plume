@@ -25,6 +25,7 @@ Row {
         }
     }
     Text {
+        textFormat: Text.PlainText
         anchors.verticalCenter: parent.verticalCenter
         text: thinking.text
         font.family: "Schibsted Grotesk"; font.pixelSize: 14

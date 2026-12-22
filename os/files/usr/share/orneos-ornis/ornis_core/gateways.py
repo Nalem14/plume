@@ -44,6 +44,7 @@ class MeetGateways(QObject):
         self._rows.connect(self._take)
         self._done.connect(self._on_done)
         self._asked.connect(self._remember_ask)
+        self._unasked.connect(self._refuse_unasked)
         self._timer = QTimer(self)
         self._timer.setInterval(30_000)
         self._timer.timeout.connect(self._expire)
@@ -76,18 +77,31 @@ class MeetGateways(QObject):
                 self._done.emit(what, str(err) or "failed")
         threading.Thread(target=run, daemon=True, name=f"ornis-meet-{what}").start()
 
-    def _send(self, gateway: int, text: str, reply_to: int = 0, silent: bool = False, then=None):
+    def _post(self, client, gateway: int, text: str, reply_to: int = 0, silent: bool = False) -> list:
+        """Posted, tried again when the network or the cloud blinks (an answer must not be lost for a second offline)."""
+        for wait in (3, 15, 60, 0):
+            try:
+                return client.post(gateway, text, reply_to, silent)
+            except ornis_gateway.Error as err:
+                if not wait or err.code not in (0, 429, 502, 503, 504) or self._stop.wait(wait):
+                    raise
+        return []
+
+    def _send(self, gateway: int, text: str, reply_to: int = 0, silent: bool = False, then=None, lost=None):
         client = self.client()
         if not client or not text.strip():
+            if lost:
+                lost()
             return
 
         def run():
             try:
-                ids = client.post(gateway, text, reply_to, silent)
+                ids = self._post(client, gateway, text, reply_to, silent)
                 if then:
                     then(ids)
             except Exception:  # noqa: BLE001 - offline: the answer stays in the bot's thread in Plume
-                pass
+                if lost:
+                    lost()
         threading.Thread(target=run, daemon=True, name="ornis-meet-post").start()
 
     def post_all(self, items: list[tuple[int, str]]):
@@ -99,7 +113,7 @@ class MeetGateways(QObject):
         def run():
             for gateway, text in items:
                 try:
-                    client.post(gateway, text, 0, False)
+                    self._post(client, gateway, text)
                 except Exception:  # noqa: BLE001 - offline: it stays in the bot's thread in Plume
                     pass
         threading.Thread(target=run, daemon=True, name="ornis-meet-mirror").start()
@@ -304,9 +318,18 @@ class MeetGateways(QObject):
         def posted(ids):
             if ids:
                 self._asked.emit(str(ids[0]), gid, request, task)
-        self._send(gid, text, 0, False, posted)
+            else:
+                self._unasked.emit(task, request)
+        # nobody can answer a question that never reached Meet: refused, the turn goes on
+        self._send(gid, text, 0, False, posted, lambda: self._unasked.emit(task, request))
 
     _asked = Signal(str, int, str, str)
+    _unasked = Signal(str, str)
+
+    def _refuse_unasked(self, task: str, request: str):
+        holder = self._bots._holder(task)
+        if holder is not None:
+            holder.answer_request(request, False)
 
     def _remember_ask(self, msg: str, gid: int, request: str, task: str):
         holder = self._bots._holder(task)

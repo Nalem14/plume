@@ -9,7 +9,7 @@ import json
 import re
 import threading
 import time
-from datetime import date
+from datetime import date, datetime
 from urllib.parse import quote
 
 from PySide6.QtCore import Property, QObject, Qt, Signal, Slot
@@ -47,6 +47,16 @@ def _json_list(text):
     return None
 
 
+def _due(value):
+    """The date Ornis gave, when it is one."""
+    value = str(value or "").strip().replace(" ", "T")[:16]
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return ""
+    return value
+
+
 class Ornis(QObject):
     answered = Signal(int, str, "QVariant")
     failed = Signal(int, str, str)
@@ -67,6 +77,11 @@ class Ornis(QObject):
     @Property(bool, notify=changed)
     def busy(self):
         return bool(self._busy)
+
+    @Property(int, constant=True)
+    def limit(self):
+        """How much of a pasted text Ornis reads."""
+        return LIMIT
 
     @Property("QVariantMap", notify=changed)
     def quota(self):
@@ -101,7 +116,7 @@ class Ornis(QObject):
                     result = [str(i.get("title") if isinstance(i, dict) else i).strip() for i in items
                               if str(i.get("title") if isinstance(i, dict) else i).strip()][:12]
                 else:
-                    result = [{"title": str(i.get("title") or "").strip(), "due": str(i.get("due") or "")[:16]}
+                    result = [{"title": str(i.get("title") or "").strip(), "due": _due(i.get("due"))}
                               for i in items if isinstance(i, dict) and str(i.get("title") or "").strip()]
             if not error and result:
                 self._cache[key] = result

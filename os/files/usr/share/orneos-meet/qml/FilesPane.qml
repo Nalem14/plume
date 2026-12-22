@@ -8,6 +8,7 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import "components"
+import "emoji.js" as Emoji
 
 Rectangle {
     id: files
@@ -25,7 +26,11 @@ Rectangle {
 
     function read() { if (visible && meet.current !== "" && !(data_.token === meet.current && (data_.loaded || data_.loading))) meet.loadFiles() }
     onVisibleChanged: read()
-    Connections { target: meet; function onRoomChanged() { files.read() } }
+    Connections { target: meet; function onRoomChanged() {
+        // another conversation: its files, not those of the search made in the one before
+        if (meet.current !== files.room) { files.room = meet.current; files.clear() }
+        files.read() } }
+    property string room: ""
     function focusSearch() { search.forceActiveFocus(); search.selectAll() }
     function clear() { search.text = ""; kind = ""; when = "any"; who = ""; whenBox.select("any"); whoBox.currentIndex = 0 }
 
@@ -47,12 +52,12 @@ Rectangle {
         return f ? f.name : it.poll ? it.poll.question : it.location ? it.location.name : it.plain
     }
     readonly property var shown: {
-        const q = search.text.trim().toLowerCase()
+        const q = Emoji.fold(search.text.trim())
         const now = Date.now() / 1000
         const cutoff = when === "7" ? now - 7 * 86400 : when === "30" ? now - 30 * 86400
                      : when === "year" ? new Date(new Date().getFullYear(), 0, 1).getTime() / 1000 : 0
         const out = items.filter(it => (!kind || it.kind === kind) && (!who || it.actorId === who) && it.time >= cutoff
-                                       && (!q || (title(it) + " " + it.name + " " + it.plain).toLowerCase().indexOf(q) >= 0))
+                                       && (!q || Emoji.fold(title(it) + " " + it.name + " " + it.plain).indexOf(q) >= 0))
         const size = it => (it.files && it.files[0] && it.files[0].size) || 0
         if (sort === "oldest") out.sort((a, b) => a.id - b.id)
         else if (sort === "name") out.sort((a, b) => String(title(a)).localeCompare(String(title(b))))
@@ -190,7 +195,7 @@ Rectangle {
                 visible: files.filtered
                 implicitHeight: 20; implicitWidth: clearText.implicitWidth
                 onClicked: files.clear()
-                contentItem: Text { id: clearText; text: app.t.clear_filters; font.pixelSize: 12; color: files.c.action }
+                contentItem: Text { id: clearText; textFormat: Text.PlainText; text: app.t.clear_filters; font.pixelSize: 12; color: files.c.action }
             }
             Item { Layout.fillWidth: true }
         }

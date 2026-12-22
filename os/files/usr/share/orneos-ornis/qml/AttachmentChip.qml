@@ -76,6 +76,7 @@ AbstractButton {
                 color: chip.state_ === "failed" ? chip.c.saffronInk : chip.c.muted
             }
             Text {
+                textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, 150)
                 text: chip.name

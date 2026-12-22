@@ -19,12 +19,19 @@ ODialog {
 
     function show() {
         reload()
+        list.contentY = list.originY
         states = ({})
         open()
     }
-    function reload() { senders = Array.from(mail.cleanupSenders()) }
+    // the list made again after each action: it stays where one was reading
+    function reload() {
+        const at = list.contentY
+        senders = Array.from(mail.cleanupSenders())
+        list.forceLayout()
+        list.contentY = Math.max(list.originY, Math.min(at, list.originY + list.contentHeight - list.height))
+    }
     function size(bytes) {
-        return bytes >= 1048576 ? (bytes / 1048576).toLocaleString(Qt.locale(), "f", 1) + " " + plume.t.unit_mb
+        return bytes >= 1048576 ? (bytes / 1048576).toLocaleString(Qt.locale(plume.locale), "f", 1) + " " + plume.t.unit_mb
                                 : Math.max(1, Math.round(bytes / 1024)) + " " + plume.t.unit_kb
     }
     function setState(email, value) { const s = Object.assign({}, states); s[email] = value; states = s }
@@ -37,6 +44,7 @@ ODialog {
     Timer { id: refresh; interval: 400; onTriggered: dialog.reload() }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: !dialog.senders.length ? plume.t.clean_empty
               : (dialog.senders.length === 1 ? plume.t.clean_lead_one : plume.t.clean_lead).replace("%1", dialog.total).replace("%2", dialog.senders.length)
@@ -94,12 +102,14 @@ ODialog {
                     ColumnLayout {
                         spacing: 2
                         Text {
+                            textFormat: Text.PlainText
                             Layout.alignment: Qt.AlignRight
                             text: plume.t.clean_count.replace("%1", line.modelData.count)
                             font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
                             color: theme.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.alignment: Qt.AlignRight
                             text: (line.modelData.unseen === line.modelData.count ? plume.t.clean_never
                                    : line.modelData.unseen > 0 ? plume.t.clean_unread.replace("%1", line.modelData.unseen) : plume.t.clean_all_read)

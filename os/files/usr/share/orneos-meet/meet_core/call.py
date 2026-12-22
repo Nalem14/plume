@@ -9,6 +9,7 @@ back on the UI thread through a queued signal.
 """
 import json
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, Qt, QUrl, Signal, Slot
@@ -67,6 +68,7 @@ class Call(QObject):
         self._state = {}
         self._page_ready = False
         self._pending = None            # the settings for the page, until it is loaded
+        self._rejoined_at = 0.0
         self._rejoins = 0               # a long cut: the session of the conversation asked again (twice at most)
         self.detail = ""                # the last failure as the server told it (for the logs, never shown)
         self._phase = "idle"            # idle | preview | preparing | ready | joining | in_call | leaving | ended
@@ -205,16 +207,24 @@ class Call(QObject):
         elif kind == "error":
             code = data.get("code") or "error"
             if code in ("no_media", "device", "screen_failed", "blur", "blur_slow"):
-                self.event.emit(data)
-            elif data.get("room") and self._phase == "in_call" and self._rejoins < 2:
-                self._rejoins += 1                      # our session of the conversation expired during the cut
-                self._new_session()
+                pass                                  # told below, once
+            elif data.get("room") and self._phase == "in_call" and self._may_rejoin():
+                self._new_session()                   # our session of the conversation expired during the cut
             else:                                     # the signaling refused us: this call cannot go on
                 self.failed.emit(code)
                 self.hangup()
         elif kind in ("ended",):
             self.hangup()
         self.event.emit(data)
+
+    def _may_rejoin(self):
+        """Twice for one cut; a call that held for a while since may be cut again (a train, a long meeting)."""
+        now = time.monotonic()
+        if now - self._rejoined_at > 180:
+            self._rejoins = 0
+        self._rejoined_at = now
+        self._rejoins += 1
+        return self._rejoins <= 2
 
     def _new_session(self):
         """A new Nextcloud session in the conversation, for the page to enter its room again (rejoin)."""
@@ -256,7 +266,15 @@ class Call(QObject):
             self._set_phase("in_call")
             self.send("inCall")
         consent = self.recording_consent
-        self._bg(lambda: self.talk.join_call(self.token, flags, recording_consent=consent), then)
+
+        def work():
+            for wait in (1, 2, 4, 0):                 # a network that hesitates does not end the call that starts
+                result = self.talk.join_call(self.token, flags, recording_consent=consent)
+                if result[0] not in (0, 429, 500, 502, 503, 504) or not wait or self._phase != "joining":
+                    return result
+                time.sleep(wait)
+            return result
+        self._bg(work, then)
 
     @Slot(str, "QVariant")
     def send(self, cmd, value=None):

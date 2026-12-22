@@ -57,7 +57,7 @@ class Notifier(QObject):
             cmd.append(f"--action={name}={text}")
         if urgent:
             cmd += ["-u", "critical"]
-        cmd += [title, html.escape(body or "", quote=False)]   # the body is markup for Plasma: a message stays text
+        cmd += ["--", title, html.escape(body or "", quote=False)]   # the body is markup for Plasma: a message stays text
 
         def wait():
             try:

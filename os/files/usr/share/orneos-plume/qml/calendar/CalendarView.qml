@@ -5,6 +5,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "../components"
+import "../components/keys.js" as KeyNames
 import "../components/colors.js" as Colors
 import "../components/dates.js" as D
 
@@ -44,15 +45,15 @@ Rectangle {
 
     function title() {
         if (mode === "day")
-            return D.capitalize(loc.toString(anchor, "dddd d MMMM yyyy"))
+            return D.capitalize(loc.toString(anchor, hero.narrow ? "ddd d MMM" : "dddd d MMMM yyyy"))
         if (mode === "week") {
             const s = rangeStart, e = D.addDays(rangeStart, shownDays - 1)
             const head = s.getMonth() === e.getMonth()
-                ? D.capitalize(loc.standaloneMonthName(s.getMonth())) + " " + s.getFullYear()
+                ? D.capitalize(loc.standaloneMonthName(s.getMonth(), hero.narrow ? Locale.ShortFormat : Locale.LongFormat)) + " " + s.getFullYear()
                 : D.capitalize(loc.monthName(s.getMonth(), Locale.ShortFormat)) + " – " + loc.monthName(e.getMonth(), Locale.ShortFormat) + " " + e.getFullYear()
             return head
         }
-        return D.capitalize(loc.standaloneMonthName(anchor.getMonth())) + " " + anchor.getFullYear()
+        return D.capitalize(loc.standaloneMonthName(anchor.getMonth(), hero.narrow ? Locale.ShortFormat : Locale.LongFormat)) + " " + anchor.getFullYear()
     }
     function step(n) {
         anchor = mode === "month" ? D.addMonths(anchor, n) : D.addDays(anchor, n * (mode === "week" ? 7 : mode === "agenda" ? 30 : 1))
@@ -60,7 +61,7 @@ Rectangle {
     // Day view of today: the ring of the day (docs/ROADMAP.md › Anneau), 8 h to 20 h, events in the action colour,
     // the elapsed part in saffron, a dot at the current time; beside it, what comes next.
     property date now: new Date()
-    Timer { interval: 30000; running: view.mode === "day"; repeat: true; onTriggered: view.now = new Date() }
+    Timer { interval: 30000; running: view.visible; triggeredOnStart: true; repeat: true; onTriggered: view.now = new Date() }
     readonly property bool dayIsToday: mode === "day" && D.iso(anchor) === D.iso(now)
     readonly property var timedToday: dayIsToday ? items.filter(i => !i.allDay) : []
     function dayFrac(ts) {
@@ -492,12 +493,14 @@ Rectangle {
                     Layout.leftMargin: 4; Layout.bottomMargin: -2
                     spacing: 8
                     Text {
+                        textFormat: Text.PlainText
                         text: plume.t.calendar
                         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
                         font.capitalization: Font.AllUppercase; font.letterSpacing: 0.9
                         color: view.c.famOrganize
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: D.capitalize(view.loc.standaloneMonthName(view.now.getMonth())) + " " + view.now.getFullYear()
                         font.family: "JetBrains Mono"; font.pixelSize: 11
@@ -526,7 +529,8 @@ Rectangle {
                             id: tab
                             required property var modelData
                             readonly property bool active: view.sideTab === modelData[0]
-                            Layout.fillWidth: true
+                            Layout.fillWidth: true         // the room left shared: a tab with a count is wider than the others
+                            implicitWidth: tabLine.implicitWidth + 16
                             implicitHeight: 34
                             hoverEnabled: true
                             Accessible.role: Accessible.PageTab
@@ -534,6 +538,7 @@ Rectangle {
                             onClicked: view.sideTab = modelData[0]
                             background: Rectangle {
                                 radius: 7
+                                border.width: tab.visualFocus ? 2 : 0; border.color: view.c.saffron
                                 color: tab.active ? view.c.card : tab.hovered ? view.c.hover : "transparent"
                                 Rectangle {
                                     visible: tab.active
@@ -543,9 +548,11 @@ Rectangle {
                             }
                             contentItem: Item {
                                 Row {
+                                    id: tabLine
                                     spacing: 5
                                     anchors.centerIn: parent
                                     Text {
+                                        textFormat: Text.PlainText
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: tab.modelData[2]
                                         font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: tab.active ? Font.DemiBold : Font.Medium
@@ -556,7 +563,7 @@ Rectangle {
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: Math.max(18, badge.implicitWidth + 8); height: 18; radius: 9
                                         color: view.c.saffron
-                                        Text { id: badge; anchors.centerIn: parent; text: agenda.pending; font.family: "JetBrains Mono"; font.pixelSize: 11; color: view.c.saffronText }
+                                        Text { id: badge; textFormat: Text.PlainText; anchors.centerIn: parent; text: agenda.pending; font.family: "JetBrains Mono"; font.pixelSize: 11; color: view.c.saffronText }
                                     }
                                 }
                             }
@@ -579,6 +586,7 @@ Rectangle {
                         spacing: 6
                         readonly property var items: { view.tasksRevision; agenda.revision; return view.sideTab === "tasks" ? agenda.openTasks() : [] }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             Layout.leftMargin: 4; Layout.rightMargin: 4; Layout.bottomMargin: 2
                             text: plume.t.cal_tasks_hint
@@ -587,6 +595,7 @@ Rectangle {
                             color: view.c.muted
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: tasksSide.items.length === 0
                             Layout.fillWidth: true
                             Layout.leftMargin: 4; Layout.topMargin: 12
@@ -636,13 +645,15 @@ Rectangle {
                                         Layout.fillWidth: true
                                         spacing: 1
                                         Text {
+                                            textFormat: Text.PlainText
                                             Layout.fillWidth: true
-                                            text: (taskCard.modelData.priority > 0 ? "!".repeat(taskCard.modelData.priority) + " " : "") + taskCard.modelData.title
+                                            text: (taskCard.modelData.marks ? taskCard.modelData.marks + " " : "") + taskCard.modelData.title
                                             elide: Text.ElideRight
                                             font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium
                                             color: view.c.text
                                         }
                                         Text {
+                                            textFormat: Text.PlainText
                                             visible: taskCard.modelData.due !== "" || taskCard.modelData.listName !== ""
                                             Layout.fillWidth: true
                                             text: [taskCard.modelData.listName, taskCard.modelData.due].filter(x => x).join(" · ")
@@ -690,6 +701,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     Layout.leftMargin: 4; Layout.bottomMargin: 2
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         text: group.modelData.label
                                         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium; font.letterSpacing: 0.8
@@ -739,6 +751,7 @@ Rectangle {
                                                 Icon { anchors.centerIn: parent; visible: cal.modelData.enabled; name: "check"; size: 12; color: theme.dark ? "#0A1424" : "white" }
                                             }
                                             Text {
+                                                textFormat: Text.PlainText
                                                 Layout.fillWidth: true
                                                 text: cal.modelData.name
                                                 elide: Text.ElideRight
@@ -746,6 +759,7 @@ Rectangle {
                                                 color: view.c.text
                                             }
                                             Text {
+                                                textFormat: Text.PlainText
                                                 visible: cal.modelData.ownerName !== "" && !cal.hovered
                                                 Layout.rightMargin: 4
                                                 Layout.maximumWidth: 80
@@ -804,7 +818,10 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.leftMargin: 16; Layout.rightMargin: 16; Layout.topMargin: 14; Layout.bottomMargin: 10
                 tint: view.c.famOrganize
-                titleSize: 26
+                // a window on half a screen: the title first, the views in a menu
+                readonly property bool tight: width < 860
+                readonly property bool narrow: width < 760
+                titleSize: narrow ? 20 : 26
                 kicker: view.dayIsToday ? plume.t.today
                       : view.mode === "week" ? plume.t.week_short.replace("%1", D.weekNumber(view.rangeStart)) : ""
                 title: view.title()
@@ -837,7 +854,7 @@ Rectangle {
                     Accessible.name: plume.t.cal_search_ph
                     ToolTip.visible: !open_ && hovered
                     ToolTip.delay: 450
-                    ToolTip.text: plume.t.cal_search_ph + " (Ctrl+F)"
+                    ToolTip.text: KeyNames.tip(plume.t.cal_search_ph + " (Ctrl+F)")
                     onTextChanged: searchTimer.restart()
                     onCleared: view.query = ""
                     Keys.onEscapePressed: { text = ""; view.query = ""; focus = false }
@@ -846,10 +863,11 @@ Rectangle {
                 OButton {
                     id: weeksButton
                     kind: "quiet"
-                    visible: view.mode === "week" && agenda.defaultCalendar > 0
+                    visible: view.mode === "week" && agenda.defaultCalendar > 0 && !(hero.narrow && searchField.open_)
                     iconName: "repeat"
-                    text: plume.t.cal_weeks
-                    tip: plume.t.cal_weeks_tip
+                    text: hero.tight ? "" : plume.t.cal_weeks
+                    Accessible.name: plume.t.cal_weeks
+                    tip: hero.tight ? plume.t.cal_weeks + " · " + plume.t.cal_weeks_tip : plume.t.cal_weeks_tip
                     onClicked: {
                         agenda.loadWeeks()
                         const p = weeksButton.mapToItem(view, 0, weeksButton.height + 4)
@@ -858,10 +876,34 @@ Rectangle {
                         weeksMenu.open()
                     }
                 }
-                OButton { kind: "quiet"; text: plume.t.today; onClicked: { searchField.clear(); view.anchor = new Date() } }
-                OButton { kind: "quiet"; iconName: "chevronLeft"; Accessible.name: plume.t.previous; implicitWidth: 34; onClicked: view.step(-1) }
-                OButton { kind: "quiet"; iconName: "chevronRight"; Accessible.name: plume.t.next; implicitWidth: 34; onClicked: view.step(1) }
+                OButton { visible: !(hero.narrow && searchField.open_); kind: "quiet"; text: plume.t.today; onClicked: { searchField.clear(); view.anchor = new Date() } }
+                OButton { kind: "quiet"; iconName: "chevronLeft"; tip: plume.t.previous; implicitWidth: 34; onClicked: view.step(-1) }
+                OButton { kind: "quiet"; iconName: "chevronRight"; tip: plume.t.next; implicitWidth: 34; onClicked: view.step(1) }
+                OButton {
+                    id: viewButton
+                    readonly property var names: ({ day: plume.t.view_day, week: plume.t.view_week, month: plume.t.view_month, agenda: plume.t.view_agenda })
+                    visible: hero.narrow
+                    kind: "secondary"
+                    text: names[view.mode] || ""
+                    iconName: "chevronDown"; iconSize: 14
+                    onClicked: viewMenu.open()
+                    OMenu {
+                        id: viewMenu
+                        x: viewButton.width - width; y: viewButton.height + 4
+                        Repeater {
+                            model: [["day", "D"], ["week", "W"], ["month", "M"], ["agenda", "A"]]
+                            OMenuItem {
+                                required property var modelData
+                                text: viewButton.names[modelData[0]]
+                                hint: modelData[1]
+                                iconName: view.mode === modelData[0] ? "check" : "calendar"
+                                onTriggered: view.mode = modelData[0]
+                            }
+                        }
+                    }
+                }
                 Rectangle {
+                    visible: !hero.narrow
                     Layout.leftMargin: 6
                     implicitWidth: segments.implicitWidth + 6
                     implicitHeight: 34
@@ -891,6 +933,7 @@ Rectangle {
                                 }
                                 contentItem: Text {
                                     id: segLabel
+                                    textFormat: Text.PlainText
                                     text: seg.modelData[1]
                                     horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -988,6 +1031,7 @@ Rectangle {
                     anchors.centerIn: parent
                     spacing: 4
                     Text {
+                        textFormat: Text.PlainText
                         Layout.leftMargin: 10; Layout.rightMargin: 6
                         text: plume.t.cal_selected_n.replace("%1", view.selection.length)
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -1224,7 +1268,7 @@ Rectangle {
             onTriggered: view.removeCalendar(view.menuCalendar)
         }
     }
-    Toast { id: calToast }
+    Toast { id: calToast; undoKeys: false }
 
     Connections {
         target: plume
@@ -1241,11 +1285,11 @@ Rectangle {
             } else if (what === "date" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
                 view.anchor = new Date(value + "T00:00")
             } else if (what === "event") {
-                const [id, start] = value.split("|")
+                const [id, start, rid] = value.split("|")
                 view.anchor = new Date(start)
                 if (view.mode === "agenda" || view.mode === "month")
                     view.mode = "week"
-                Qt.callLater(() => view.openCard({ eventId: parseInt(id), rid: "" }))
+                Qt.callLater(() => view.openCard({ eventId: parseInt(id), rid: rid || "" }))
             }
         }
         function onEventProposed(e) {

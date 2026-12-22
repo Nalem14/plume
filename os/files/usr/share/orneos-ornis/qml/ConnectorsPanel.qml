@@ -56,6 +56,7 @@ ColumnLayout {
 
     // ---- the lead and the search --------------------------------------------------------------------------------
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: panel.t.cx_lead
         wrapMode: Text.Wrap
@@ -95,6 +96,7 @@ ColumnLayout {
             spacing: 12
             Icon { layer.enabled: true; layer.smooth: true; layer.textureSize: Qt.size(width * 2, height * 2); name: "offline"; size: 22; color: panel.c.muted }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: panel.d._error || ""
                 wrapMode: Text.Wrap
@@ -116,6 +118,7 @@ ColumnLayout {
             Icon { layer.enabled: true; layer.smooth: true; layer.textureSize: Qt.size(width * 2, height * 2); name: "warning"; size: 18; color: panel.c.saffronInk }
             Text {
                 id: downText
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: panel.t.cx_runtime_down
                 wrapMode: Text.Wrap
@@ -164,6 +167,7 @@ ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 1
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: row.modelData.name + (row.modelData.label ? "  ·  " + row.modelData.label : "")
                                 elide: Text.ElideRight
@@ -171,6 +175,7 @@ ColumnLayout {
                                 color: panel.c.text
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: (row.modelData.permissions || []).filter(p => p.on).map(p => p.label).join(" · ")
                                 elide: Text.ElideRight
@@ -189,6 +194,7 @@ ColumnLayout {
     // ---- Orneos's own services ------------------------------------------------------------------------------------
     Heading { text: panel.t.cx_orneos; visible: !panel.query && (panel.d.internal || []).length > 0 }
     Text {
+        textFormat: Text.PlainText
         visible: !panel.query && (panel.d.internal || []).length > 0
         Layout.fillWidth: true
         text: panel.t.cx_orneos_lead
@@ -227,6 +233,7 @@ ColumnLayout {
                         Icon { layer.enabled: true; layer.smooth: true; layer.textureSize: Qt.size(width * 2, height * 2); anchors.centerIn: parent; name: itile.look[0]; size: 18; color: itile.look[1] }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: panel.t["cx_svc_" + itile.modelData.id] || itile.modelData.id
                         elide: Text.ElideRight
@@ -273,6 +280,7 @@ ColumnLayout {
                 }
                 contentItem: Text {
                     id: chipText
+                    textFormat: Text.PlainText
                     text: chip.modelData.label
                     horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                     font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium
@@ -327,6 +335,7 @@ ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 0
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: tile.modelData.name
                                 elide: Text.ElideRight
@@ -334,6 +343,7 @@ ColumnLayout {
                                 color: panel.c.text
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: tile.modelData.vendor || ""
                                 visible: text !== "" && text !== tile.modelData.name
@@ -344,6 +354,7 @@ ColumnLayout {
                         }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         text: tile.modelData.tagline || ""
@@ -364,6 +375,7 @@ ColumnLayout {
                         }
                         Item { Layout.fillWidth: true }
                         Text {
+                            textFormat: Text.PlainText
                             visible: !tile.connected && tile.modelData.available
                             text: panel.t.cx_connect + " →"
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -375,6 +387,7 @@ ColumnLayout {
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: panel.catalogue.length > 0 && panel.shown().length === 0
         Layout.fillWidth: true
         Layout.topMargin: 8
@@ -391,6 +404,7 @@ ColumnLayout {
         spacing: 10
         Icon { layer.enabled: true; layer.smooth: true; layer.textureSize: Qt.size(width * 2, height * 2); name: "sparkle"; size: 16; color: panel.c.muted }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: panel.t.cx_more
             wrapMode: Text.Wrap
@@ -403,6 +417,7 @@ ColumnLayout {
 
     // ---- pieces -------------------------------------------------------------------------------------------------------
     component Heading: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.topMargin: 8
         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -435,6 +450,7 @@ ColumnLayout {
                 color: pill.look ? pill.look[1] : "transparent"
             }
             Text {
+                textFormat: Text.PlainText
                 text: pill.look ? pill.look[2] : ""
                 font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
                 color: pill.look ? pill.look[1] : panel.c.text

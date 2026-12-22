@@ -48,6 +48,7 @@ AbstractButton {
                 color: chip.tone === "plain" ? (chip.mascot ? chip.c.accent : chip.hovered ? chip.c.text : chip.c.muted) : chip.ink
             }
             Text {
+                textFormat: Text.PlainText
                 visible: chip.showLabel && chip.label !== ""
                 anchors.verticalCenter: parent.verticalCenter
                 text: chip.label
@@ -55,6 +56,7 @@ AbstractButton {
                 color: chip.tone === "plain" && !chip.mascot ? (chip.hovered ? chip.c.text : chip.c.muted) : chip.ink
             }
             Text {
+                textFormat: Text.PlainText
                 visible: chip.showLabel && chip.detail !== ""
                 anchors.verticalCenter: parent.verticalCenter
                 text: "· " + chip.detail

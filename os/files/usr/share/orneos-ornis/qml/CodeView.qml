@@ -8,6 +8,8 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import Qt.labs.qmlmodels
 import "components"
+import "components/keys.js" as KeyNames
+import "components/safe.js" as Safe
 
 Item {
     id: view
@@ -33,7 +35,7 @@ Item {
         if (JSON.stringify(face) !== JSON.stringify(botFaceNow)) botFaceNow = face
         botNameNow = b ? (b.title || "") : ""
     }
-    Component.onCompleted: readBotNow()
+    Component.onCompleted: { readBotNow(); readDraft(true) }
     Connections { target: bots; function onChanged() { view.readBotNow() } }
     signal backRequested()
     signal leaveRequested(string uiMode)        // a mode of the Discussion chosen in the mode menu
@@ -90,6 +92,12 @@ Item {
         input.insert(at, (before !== "" && !/\s$/.test(before) ? " @" : "@") + mentionText(path) + " ")
         input.forceActiveFocus()
     }
+    // a path as an address: spaces, « # » and « ? » in a name, C:\ of Windows
+    function fileUrl(path) {
+        if (!path) return ""
+        const p = String(path).replace(/\\/g, "/")
+        return (p.startsWith("/") ? "file://" : "file:///") + p.split("/").map(encodeURIComponent).join("/").replace(/^([A-Za-z])%3A/, "$1:")
+    }
     function focusInput() { input.forceActiveFocus() }
     // a path in the message: @src/app.py, or @"A LIRE.txt" when it has a space (code.mentioned reads both)
     function mentionText(path) { return /\s/.test(path) ? '"' + path + '"' : path }
@@ -110,6 +118,24 @@ Item {
         list.positionViewAtBeginning()
     }
     function rowAt(at) { return list.count - 1 - at }    // a row of code.items ↔ a row of the list (and back)
+    // what is typed stays with its conversation (as in the Discussion mode): the box had one text for all, written for
+    // one project and sent to another (22/12)
+    property string draftFor: ""
+    property bool reading: false
+    function readDraft(again) {
+        const key = code.draftKey
+        if (key === draftFor && !again) return
+        draftFor = key
+        historyBack = 0
+        const kept = code.draft(key)
+        if (input.text === kept) return
+        reading = true
+        input.text = kept
+        input.cursorPosition = input.length
+        reading = false
+    }
+    // a suggestion sent by a click: what is typed stays in the box
+    function sendText(text) { code.send(text); view.stick = true; view.toEnd() }
     property int historyBack: 0                 // ↑ in the box: how far back in the messages sent here
     function send() {
         const text = input.text.trim()
@@ -184,7 +210,8 @@ Item {
 
     Connections {
         target: code
-        function onChanged() { view.readBotNow(); if (view.stick) view.toEnd() }
+        function onDraftsChanged() { view.readDraft(true) }
+        function onChanged() { view.readDraft(false); view.readBotNow(); if (view.stick) view.toEnd() }
         function onProblem(message) { win.toast.show(message) }
         function onLaterReturned(text) {        // « Modifier » on a waiting message, or a stopped turn
             input.text = input.text ? text + "\n\n" + input.text : text
@@ -261,8 +288,9 @@ Item {
                         Layout.fillWidth: true
                         spacing: 8
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: !(code.bot && bots.current && bots.current.badge)
-                            Layout.maximumWidth: implicitWidth
+                            Layout.maximumWidth: Math.ceil(implicitWidth) + 1     // rounded down, a short name was cut (« A… »)
                             text: code.bot ? ((bots.current && bots.current.title) || code.folderName) : (code.title || code.folderName || app.t.mode_code)
                             elide: Text.ElideRight
                             font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.DemiBold
@@ -285,6 +313,7 @@ Item {
                             onClicked: bots.setPaused(code.bot, false)
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: code.bot !== "" && !!(bots.current && bots.current.description)
                             Layout.maximumWidth: 320
                             text: (bots.current && bots.current.description) || ""
@@ -298,6 +327,7 @@ Item {
                         }
                         Text {
                             id: headFolder
+                            textFormat: Text.PlainText
                             // bot with a role: only the description; otherwise the folder name
                             visible: code.bot === "" || !!(bots.current && bots.current.folder)
                             Layout.maximumWidth: 280
@@ -312,6 +342,7 @@ Item {
                         }
                         Icon { visible: !!code.git.branch; Layout.leftMargin: 4; name: "branch"; size: 11; color: view.c.faint }
                         Text {
+                            textFormat: Text.PlainText
                             visible: !!code.git.branch
                             Layout.fillWidth: true
                             text: (code.git.branch || "") + (code.git.dirty ? " · " + app.plural("code_git_dirty", code.git.dirty) : "")
@@ -357,7 +388,7 @@ Item {
                             Accessible.checked: on
                             ToolTip.visible: hovered
                             ToolTip.delay: 450
-                            ToolTip.text: modelData.tip + (modelData.keys ? "  (" + modelData.keys + ")" : "")
+                            ToolTip.text: KeyNames.tip(modelData.tip + (modelData.keys ? "  (" + modelData.keys + ")" : ""))
                             background: Rectangle {
                                 radius: 9
                                 color: benchBtn.on ? view.c.tint : benchBtn.hovered ? view.c.hover : "transparent"
@@ -373,7 +404,7 @@ Item {
                                     radius: height / 2
                                     color: benchBtn.modelData.dot ? view.c.saffron : view.c.famCommunicate
                                     border.width: 1.5; border.color: view.c.bg
-                                    Text { id: bCount; anchors.centerIn: parent; visible: !benchBtn.modelData.dot
+                                    Text { id: bCount; textFormat: Text.PlainText; anchors.centerIn: parent; visible: !benchBtn.modelData.dot
                                            text: benchBtn.modelData.badge > 9 ? "9+" : benchBtn.modelData.badge
                                            font.family: "Schibsted Grotesk"; font.pixelSize: 9; font.weight: Font.Bold; color: "white" }
                                 }
@@ -406,6 +437,7 @@ Item {
                 spacing: 14
                 Icon { Layout.alignment: Qt.AlignHCenter; name: "code"; size: 34; color: view.c.accent }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
@@ -414,6 +446,7 @@ Item {
                     color: view.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
@@ -441,6 +474,7 @@ Item {
                     color: code.state === "error" ? view.c.danger : view.c.accent
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
@@ -450,6 +484,7 @@ Item {
                     color: view.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     visible: code.state === "installing"
                     horizontalAlignment: Text.AlignHCenter
@@ -481,7 +516,7 @@ Item {
                 spacing: 10
                 BotFace { visible: code.bot !== ""; Layout.alignment: Qt.AlignHCenter; face: (bots.current && bots.current.face) || {}; size: 40; busy: true }
                 Icon { visible: code.bot === ""; Layout.alignment: Qt.AlignHCenter; name: "ornis"; thinking: true; size: 30; color: view.c.accent }
-                Text { Layout.alignment: Qt.AlignHCenter; text: app.t.code_loading_history
+                Text { textFormat: Text.PlainText; Layout.alignment: Qt.AlignHCenter; text: app.t.code_loading_history
                        font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: view.c.muted }
             }
             // a bot that never spoke: who it is, three things to ask it
@@ -491,10 +526,10 @@ Item {
                 visible: code.bot !== "" && code.state === "ready" && list.count === 0 && !code.replaying
                 spacing: 12
                 BotFace { Layout.alignment: Qt.AlignHCenter; face: (bots.current && bots.current.face) || {}; size: 56 }
-                Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                Text { textFormat: Text.PlainText; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
                        text: (bots.current && bots.current.title) || ""
                        font.family: "Schibsted Grotesk"; font.pixelSize: 22; font.weight: Font.DemiBold; color: view.c.text }
-                Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                Text { textFormat: Text.PlainText; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
                        text: (bots.current && bots.current.description) || app.t.bots_new_sub
                        font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: view.c.muted }
                 Repeater {
@@ -505,10 +540,10 @@ Item {
                         Layout.fillWidth: true
                         implicitHeight: 40
                         hoverEnabled: true
-                        onClicked: { input.text = modelData; view.send() }
+                        onClicked: view.sendText(modelData)
                         Accessible.name: modelData
                         background: Rectangle { radius: 20; color: botIdea.hovered ? view.c.hover : view.c.card; border.color: view.c.line }
-                        contentItem: Text { leftPadding: 16; rightPadding: 16; verticalAlignment: Text.AlignVCenter
+                        contentItem: Text { textFormat: Text.PlainText; leftPadding: 16; rightPadding: 16; verticalAlignment: Text.AlignVCenter
                                             text: botIdea.modelData; elide: Text.ElideRight
                                             font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: view.c.text }
                     }
@@ -517,7 +552,7 @@ Item {
                     Layout.alignment: Qt.AlignHCenter
                     spacing: 8
                     Icon { name: "shieldCheck"; size: 14; color: view.c.okInk }
-                    Text { text: (app.t.bots_autonome_note || "") + " · " + app.t.code_local
+                    Text { textFormat: Text.PlainText; text: (app.t.bots_autonome_note || "") + " · " + app.t.code_local
                            font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: view.c.muted }
                 }
             }
@@ -528,6 +563,7 @@ Item {
                 visible: code.bot === "" && code.state === "ready" && list.count === 0 && !code.replaying
                 spacing: 12
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: app.t.code_title_new.replace("%1", code.folderName)
                     wrapMode: Text.Wrap
@@ -535,6 +571,7 @@ Item {
                     color: view.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: app.t.code_lead
                     wrapMode: Text.Wrap
@@ -548,6 +585,7 @@ Item {
                     spacing: 8
                     Icon { name: "info"; size: 14; color: view.c.muted }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: app.t.code_home_note
                         wrapMode: Text.Wrap
@@ -564,14 +602,14 @@ Item {
                         Layout.fillWidth: true
                         implicitHeight: 40
                         hoverEnabled: true
-                        onClicked: { input.text = modelData; view.send() }
+                        onClicked: view.sendText(modelData)
                         Accessible.name: modelData
                         background: Rectangle { radius: 10; color: idea.hovered ? view.c.hover : view.c.card; border.color: view.c.line }
                         contentItem: RowLayout {
                             spacing: 10
                             Item { implicitWidth: 2 }
                             Icon { name: "sparkle"; size: 14; color: view.c.accent }
-                            Text { Layout.fillWidth: true; text: idea.modelData; elide: Text.ElideRight
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: idea.modelData; elide: Text.ElideRight
                                    font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: view.c.text }
                         }
                     }
@@ -581,6 +619,7 @@ Item {
                     spacing: 8
                     Icon { name: code.sandbox ? "shieldCheck" : "shield"; size: 14; color: code.sandbox ? view.c.okInk : view.c.saffronInk }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         text: (code.sandbox ? app.t.code_sandbox : app.t.code_no_sandbox) + " · " + app.t.code_local
@@ -593,6 +632,7 @@ Item {
                     spacing: 8
                     Icon { name: "shieldCheck"; size: 14; color: view.c.okInk }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         text: (app.t.bots_autonome_note || "") + " · " + app.t.code_local
@@ -667,7 +707,7 @@ Item {
                                 anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 8
                                 spacing: 10
                                 Icon { name: "list"; size: 15; color: view.c.saffronInk }
-                                Text { Layout.fillWidth: true; text: app.t.code_plan_ready; wrapMode: Text.Wrap
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.code_plan_ready; wrapMode: Text.Wrap
                                        font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: view.c.text }
                                 OButton { text: app.t.plan_keep; height_: 30; onClicked: input.forceActiveFocus() }
                                 OButton { kind: "primary"; text: app.t.plan_run; height_: 30; enabled: !view.busyNow; onClicked: code.runPlan() }
@@ -696,6 +736,7 @@ Item {
                                          : (d7.item.key === "code_idle_compacted" || String(d7.item.key).startsWith("bots_routine")) ? "clock" : "refresh"
                                    size: 13; color: view.c.muted }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: String(app.t[d7.item.key] || "").replace("%1", d7.item.content || "")
                                       + (d7.item.when ? " · " + d7.item.when : "")
@@ -713,7 +754,7 @@ Item {
                             width: dayText.implicitWidth + 22; height: 24; radius: 12
                             color: view.c.card
                             border.width: 1; border.color: view.c.line
-                            Text { id: dayText; anchors.centerIn: parent; text: dDay.item.content || ""
+                            Text { id: dayText; textFormat: Text.PlainText; anchors.centerIn: parent; text: dDay.item.content || ""
                                    font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Medium
                                    color: view.c.muted }
                         }
@@ -725,7 +766,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 10
                             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: view.c.danger }
-                            Text { text: app.t.unread_bar; font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
+                            Text { textFormat: Text.PlainText; text: app.t.unread_bar; font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
                                    font.capitalization: Font.AllUppercase; font.letterSpacing: 0.6; color: view.c.danger }
                         }
                     } }
@@ -782,6 +823,7 @@ Item {
                                         }
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 40
                                         text: app.t.bots_peer_title.replace("%1", dPeer.names)
@@ -790,12 +832,14 @@ Item {
                                         color: view.c.text
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: (dPeer.item.count || 1) <= 1 ? app.t.bots_peer_msgs_1
                                               : app.t.bots_peer_msgs_n.replace("%1", String(dPeer.item.count))
                                         font.family: "Schibsted Grotesk"; font.pixelSize: 12
                                         color: view.c.muted
                                     }
                                     Text {                  // its day too when it is not today
+                                        textFormat: Text.PlainText
                                         visible: text !== ""
                                         text: dPeer.item.when || (dPeer.item.at ? Qt.formatTime(new Date(dPeer.item.at * 1000), "HH:mm") : "")
                                         font.family: "Schibsted Grotesk"; font.pixelSize: 12
@@ -838,7 +882,7 @@ Item {
                                   botName: view.botNameNow
                                   onFileRequested: path => view.openInBench(path)
                                   editable: d4.row === view.lastUserRow && !view.busyNow
-                                  onEditRequested: { const t = code.editLast(); if (t) { input.text = t; input.cursorPosition = input.length; input.forceActiveFocus() } }
+                                  onEditRequested: { const t = code.editLast(); if (t) { input.text = input.text.trim() === "" ? t : t + "\n\n" + input.text; input.cursorPosition = input.length; input.forceActiveFocus() } }
                                   // Bot: the live status is the bubble above the box; the answer streams once it has text
                                   streaming: view.busyNow && d4.index === 0 && d4.item.kind === "agent"
                                   // 👍 / 👎 and the « Was it useful? » card of Code and Bots (CodeChat.vote, answerCard, voteDetail)
@@ -901,6 +945,7 @@ Item {
                         spacing: 8
                         Icon { name: "checklist"; size: 14; color: view.c.accent }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             readonly property int done: code.plan.filter(p => p.status === "completed").length
                             readonly property var current: code.plan.find(p => p.status === "in_progress")
@@ -924,6 +969,7 @@ Item {
                             color: modelData.status === "completed" ? view.c.okInk : modelData.status === "in_progress" ? view.c.accent : view.c.muted
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: modelData.text
                             wrapMode: Text.Wrap
@@ -1072,7 +1118,7 @@ Item {
                         color: view.c.text
                         placeholderTextColor: view.c.muted
                         Accessible.name: app.t.code_placeholder
-                        onTextChanged: view.updateMention()
+                        onTextChanged: { if (view.reading) return; code.keepDraft(view.draftFor, input.text); view.updateMention() }
                         onCursorPositionChanged: if (mentionPopup.opened) view.updateMention()
                         Keys.onReturnPressed: event => view.enter(event)
                         Keys.onEnterPressed: event => view.enter(event)
@@ -1139,7 +1185,7 @@ Item {
                         Accessible.name: app.t.mention_tip
                         ToolTip.text: app.t.mention_tip; ToolTip.delay: 500; ToolTip.visible: hovered
                         background: Rectangle { radius: 14; color: atBtn.hovered ? view.c.hover : "transparent" }
-                        contentItem: Text { horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "@"
+                        contentItem: Text { textFormat: Text.PlainText; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "@"
                                             font.family: "JetBrains Mono"; font.pixelSize: 15; font.weight: Font.DemiBold
                                             color: atBtn.hovered ? view.c.text : view.c.muted }
                     }
@@ -1153,7 +1199,7 @@ Item {
                         Accessible.name: app.t.slash_tip || "/"
                         ToolTip.text: app.t.slash_tip || ""; ToolTip.delay: 500; ToolTip.visible: hovered && ToolTip.text !== ""
                         background: Rectangle { radius: 14; color: slashBtn.hovered ? view.c.hover : "transparent" }
-                        contentItem: Text { horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "/"
+                        contentItem: Text { textFormat: Text.PlainText; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "/"
                                             font.family: "JetBrains Mono"; font.pixelSize: 15; font.weight: Font.DemiBold
                                             color: slashBtn.hovered ? view.c.text : view.c.muted }
                     }
@@ -1197,7 +1243,8 @@ Item {
                         implicitWidth: v.recording ? codeMicRow.implicitWidth + 20 : 32; implicitHeight: 32
                         hoverEnabled: true
                         enabled: !v.busy
-                        onClicked: v.toggle()
+                        property string saidFor: ""         // the conversation one was speaking to
+                        onClicked: { if (!v.recording) saidFor = view.draftFor; v.toggle() }
                         Accessible.name: v.recording ? app.t.dictate_stop : v.busy ? app.t.dictate_busy : app.t.dictate
                         ToolTip.text: Accessible.name; ToolTip.delay: 450; ToolTip.visible: hovered
                         background: Rectangle { radius: height / 2; color: codeMic.v.recording ? view.c.danger : codeMic.hovered ? view.c.hover : "transparent" }
@@ -1209,14 +1256,22 @@ Item {
                                 Rectangle { visible: codeMic.v.recording; anchors.verticalCenter: parent.verticalCenter; width: 10; height: 10; radius: 2; color: "white" }
                                 Icon { visible: !codeMic.v.recording; anchors.verticalCenter: parent.verticalCenter; name: "mic"; size: 18
                                        color: codeMic.hovered ? view.c.text : view.c.muted; opacity: codeMic.v.busy ? 0.5 : 1 }
-                                Text { visible: codeMic.v.recording; anchors.verticalCenter: parent.verticalCenter
+                                Text { textFormat: Text.PlainText; visible: codeMic.v.recording; anchors.verticalCenter: parent.verticalCenter
                                        text: Math.floor(codeMic.v.elapsed / 60) + ":" + String(codeMic.v.elapsed % 60).padStart(2, "0")
                                        font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: "white" }
                             }
                         }
                         Connections {
                             target: chat.voice
-                            function onText(said) { if (view.visible) { input.insert(input.cursorPosition, said); input.forceActiveFocus() } }
+                            function onText(said) {
+                                const to = codeMic.saidFor
+                                codeMic.saidFor = ""
+                                if (view.visible && to !== "" && to !== view.draftFor) {   // another one opened meanwhile
+                                    const had = code.draft(to)
+                                    code.keepDraft(to, had ? had + " " + said : said)
+                                    return
+                                }
+                                if (view.visible) { input.insert(input.cursorPosition, said); input.forceActiveFocus() } }
                         }
                     }
                     CacheClock {                 // how long the model's cache keeps this conversation (Claude Code's clock)
@@ -1230,7 +1285,7 @@ Item {
                         visible: code.bot === ""    // a bot's thread never ends: it summarises itself, nothing to watch
                         info: code.context
                         onTipDismissed: key => code.dismissTip(key)
-                        onTipRequested: prompt => { input.text = prompt; input.forceActiveFocus() }
+                        onTipRequested: prompt => { input.text = input.text.trim() === "" ? prompt : input.text + "\n\n" + prompt; input.cursorPosition = input.length; input.forceActiveFocus() }
                         busy: code.busy
                         onCompactRequested: code.compact()
                     }
@@ -1298,6 +1353,7 @@ Item {
                 Layout.bottomMargin: 10
                 spacing: 10
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: peerPopup.title
                     elide: Text.ElideRight
@@ -1305,6 +1361,7 @@ Item {
                     color: view.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: peerPopup.line.when || ""
                     font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: view.c.faint
                 }
@@ -1340,10 +1397,10 @@ Item {
                         Row {
                             spacing: 6
                             anchors.right: pm.modelData.mine ? parent.right : undefined
-                            Text { id: pmName; text: pm.modelData.name || ""
+                            Text { id: pmName; textFormat: Text.PlainText; text: pm.modelData.name || ""
                                    font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
                                    color: (pm.modelData.face && pm.modelData.face.color) || view.c.muted }
-                            Text { text: pm.modelData.when || ""
+                            Text { textFormat: Text.PlainText; text: pm.modelData.when || ""
                                    font.family: "Schibsted Grotesk"; font.pixelSize: 11; color: view.c.faint
                                    anchors.verticalCenter: parent.verticalCenter }
                         }
@@ -1359,12 +1416,12 @@ Item {
                                 width: Math.min(pm.room - 24, implicitWidth)
                                 readOnly: true; selectByMouse: true
                                 textFormat: TextEdit.MarkdownText
-                                text: pm.modelData.text || ""
+                                text: Safe.noPictures(pm.modelData.text)
                                 wrapMode: TextEdit.Wrap
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 13
                                 color: view.c.text
                                 selectionColor: view.c.tint
-                                onLinkActivated: link => Qt.openUrlExternally(link)
+                                onLinkActivated: link => app.openLink(link)
                             }
                         }
                     }
@@ -1455,9 +1512,9 @@ Item {
                         spacing: 8
                         Item { implicitWidth: 2 }
                         Icon { name: mrow.modelData.icon || "note"; size: 13; color: view.c.muted }
-                        Text { text: mrow.modelData.name || mrow.modelData.label; font.family: view.popupKind === "slash" ? "JetBrains Mono" : "Schibsted Grotesk"
+                        Text { textFormat: Text.PlainText; text: mrow.modelData.name || mrow.modelData.label; font.family: view.popupKind === "slash" ? "JetBrains Mono" : "Schibsted Grotesk"
                                font.pixelSize: 13; font.weight: Font.Medium; color: view.c.text }
-                        Text { Layout.fillWidth: true; text: mrow.modelData.path || mrow.modelData.sub || ""; elide: Text.ElideRight
+                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: mrow.modelData.path || mrow.modelData.sub || ""; elide: Text.ElideRight
                                font.family: "JetBrains Mono"; font.pixelSize: 11; color: view.c.muted }
                     }
                 }
@@ -1468,7 +1525,7 @@ Item {
         id: attachDialog
         title: app.t.code_attach
         fileMode: FileDialog.OpenFiles
-        currentFolder: code.folder ? "file://" + code.folder : ""
+        currentFolder: view.fileUrl(code.folder)
         onAccepted: code.addFiles(selectedFiles)
     }
     // files dropped anywhere on the view join the message
@@ -1487,7 +1544,7 @@ Item {
             border.width: 2
             border.color: view.c.accent
             Rectangle { anchors.fill: parent; radius: 14; color: view.c.accent; opacity: 0.06 }
-            Text { anchors.centerIn: parent; text: app.t.code_drop; font.family: "Schibsted Grotesk"; font.pixelSize: 16
+            Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: app.t.code_drop; font.family: "Schibsted Grotesk"; font.pixelSize: 16
                    font.weight: Font.DemiBold; color: view.c.accent }
         }
     }
@@ -1503,7 +1560,7 @@ Item {
         view.send()
         event.accepted = true
     }
-    Shortcut { sequence: "Esc"; enabled: view.visible && code.busy; onActivated: code.stop() }
+    Shortcut { sequence: "Esc"; enabled: view.visible && code.busy && !mentionPopup.opened && !benchPanel.typing; onActivated: code.stop() }
 
     // a command or a title on one line: the agent's preamble (`export PATH=…`, `cd <the project>`) left out, the
     // other lines joined by ⏎
@@ -1528,14 +1585,15 @@ Item {
             message.selectAll()
         }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: app.plural("code_git_dirty", code.git.dirty || 0) + " · " + app.t.code_branch_on + " " + (code.git.branch || "")
             font.family: "JetBrains Mono"; font.pixelSize: 12
             color: view.c.muted
         }
-        Text { Layout.topMargin: 6; text: app.t.code_commit_message; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: view.c.text }
+        Text { textFormat: Text.PlainText; Layout.topMargin: 6; text: app.t.code_commit_message; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: view.c.text }
         OTextField { id: message; Layout.fillWidth: true; onAccepted: commitGo.clicked() }
-        Text { Layout.topMargin: 6; text: app.t.code_commit_branch; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: view.c.text }
+        Text { textFormat: Text.PlainText; Layout.topMargin: 6; text: app.t.code_commit_branch; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: view.c.text }
         OTextField { id: branch; Layout.fillWidth: true; placeholderText: app.t.code_commit_branch_ph }
         footer: [
             Item { Layout.fillWidth: true },
@@ -1577,6 +1635,7 @@ Item {
                             Icon { name: ch.entry.undone ? "restore" : "edit"; size: 14; color: view.c.muted }
                             Text {
                                 id: chLabel
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: ch.entry.undone ? app.t.code_changes_undone
                                       : app.plural("code_files_changed", ch.entry.count || 0) + (ch.entry.added || ch.entry.removed ? "  ·  " + app.t.code_changes.replace("%1", ch.entry.added || 0).replace("%2", ch.entry.removed || 0) : "")
@@ -1607,11 +1666,13 @@ Item {
                         HoverHandler { id: fileHover; cursorShape: Qt.PointingHandCursor }
                         TapHandler { onTapped: view.showChange(ch.entry.rev, fileRow.modelData.path) }
                         Text {
+                            textFormat: Text.PlainText
                             text: modelData.status
                             font.family: "JetBrains Mono"; font.pixelSize: 12; font.weight: Font.Bold
                             color: modelData.status === "A" ? view.c.okInk : modelData.status === "D" ? view.c.danger : view.c.saffronInk
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: modelData.path
                             font.underline: fileHover.hovered
@@ -1620,6 +1681,7 @@ Item {
                             color: view.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: fileRow.back ? app.t.code_file_undone
                                   : (modelData.added ? "+" + modelData.added : "") + (modelData.removed ? "  −" + modelData.removed : "")
                             font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -1652,6 +1714,7 @@ Item {
                     Layout.fillWidth: true
                     spacing: 4
                     Text {
+                        textFormat: Text.PlainText
                         // a limit: when Ornis comes back, counting down (chat.limitView, ornis_limits.py)
                         readonly property var card: entry.key === "code_quota" ? (chat.limitView.blocked || null) : null
                         Component.onCompleted: if (entry.key === "code_quota") chat.loadQuota()
@@ -1735,12 +1798,14 @@ Item {
                             onClicked: code.openPath(entry.path)
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: (entry.added || 0) + (entry.removed || 0) > 0
                             text: app.t.code_changes.replace("%1", entry.added || 0).replace("%2", entry.removed || 0)
                             font.family: "JetBrains Mono"; font.pixelSize: 12
                             color: view.c.muted
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: !!entry.answer
                             text: entry.answer === "plan" ? app.t.code_refused_plan : entry.answer === "blocked" ? app.t.code_blocked : entry.answer === "rejected" ? app.t.code_rejected : app.t.code_allowed
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12
@@ -1790,6 +1855,7 @@ Item {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: !!entry.manual
                     Layout.fillWidth: true
                     text: app.t.code_admin_terminal
@@ -1847,8 +1913,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.maximumWidth: 520
                     Layout.preferredHeight: visible ? Math.min(300, implicitHeight * Math.min(1, width / Math.max(1, implicitWidth))) : 0
-                    source: !path ? "" : path.startsWith("/") ? "file://" + encodeURI(path)
-                                                              : "file:///" + encodeURI(path.replace(/\\/g, "/"))   // Windows
+                    source: view.fileUrl(path)
                     sourceSize.width: 1040
                     fillMode: Image.PreserveAspectFit
                     horizontalAlignment: Image.AlignLeft

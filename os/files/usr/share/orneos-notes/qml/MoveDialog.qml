@@ -34,6 +34,7 @@ ODialog {
                 spacing: 10
                 Icon { Layout.leftMargin: 8; name: "folder"; size: 18; color: dialog.c.saffronInk }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: row.modelData.name
                     elide: Text.ElideMiddle

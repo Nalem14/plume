@@ -36,6 +36,7 @@ Rectangle {
             Qt.callLater(() => field.forceActiveFocus())
             finger(false)
         } else {
+            field.text = ""                  // the session's password does not stay in the window
             lock.stopFingerprint()
         }
     }
@@ -84,6 +85,7 @@ Rectangle {
                     Icon { anchors.centerIn: parent; name: "key"; size: 46; color: screen.c.railMarkText }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: app.t.app_name
                     font.family: "Schibsted Grotesk"; font.pixelSize: 22; font.weight: Font.DemiBold
@@ -103,6 +105,7 @@ Rectangle {
                 spacing: 0
                 Icon { name: "lock"; size: 30; color: screen.c.accent }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     Layout.topMargin: 18
                     text: app.t.locked_title
@@ -111,6 +114,7 @@ Rectangle {
                     color: screen.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     Layout.topMargin: 8
                     text: lock.fingerprintKind === "touchid" ? app.t.locked_lead_touchid : lock.fingerprintKind === "hello" ? app.t.locked_lead_hello
@@ -150,6 +154,7 @@ Rectangle {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     Layout.topMargin: 10
                     visible: screen.message !== ""
@@ -180,12 +185,14 @@ Rectangle {
                         }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: app.t.unlock_finger
                         font.family: "Schibsted Grotesk"; font.pixelSize: 14
                         color: screen.c.muted
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     Layout.topMargin: 30
                     text: app.t.locked_note

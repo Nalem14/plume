@@ -8,6 +8,8 @@ import QtQuick.Layouts
 import "components"
 
 ODialog {
+    guard: true
+    ChoiceDialog { id: confirm }
     id: dlg
     property string groupId: ""
     readonly property bool creating: groupId === ""
@@ -48,6 +50,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.groups_new_sub
         wrapMode: Text.Wrap
@@ -71,6 +74,7 @@ ODialog {
         onAccepted: folderField.text = app.localPath(selectedFolder)
     }
     Text {
+        textFormat: Text.PlainText
         text: app.t.groups_members
         font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.c.muted
     }
@@ -103,6 +107,7 @@ ODialog {
                         spacing: 7
                         BotFace { anchors.verticalCenter: parent.verticalCenter; face: pick.modelData.face; size: 20 }
                         Text {
+                            textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
                             text: pick.modelData.title
                             font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -116,6 +121,7 @@ ODialog {
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: dlg.everyone.length < 2
         Layout.fillWidth: true
         wrapMode: Text.Wrap
@@ -124,6 +130,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         visible: dlg.picked.length > 0
         text: app.t.groups_who_answers
         font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.c.muted
@@ -155,8 +162,8 @@ ODialog {
                         id: replyCol
                         Layout.fillWidth: true
                         spacing: 1
-                        Text { text: replyOpt.modelData[1]; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.c.text }
-                        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; text: replyOpt.modelData[2]
+                        Text { textFormat: Text.PlainText; text: replyOpt.modelData[1]; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.c.text }
+                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: replyOpt.modelData[2]
                                font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted }
                     }
                 }
@@ -166,7 +173,7 @@ ODialog {
             visible: dlg.reply === "lead"
             Layout.fillWidth: true
             spacing: 8
-            Text { text: app.t.groups_lead; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.text }
+            Text { textFormat: Text.PlainText; text: app.t.groups_lead; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.text }
             OComboBox {
                 id: leadBox
                 Layout.fillWidth: true
@@ -181,7 +188,12 @@ ODialog {
         OButton {
             visible: !dlg.creating
             kind: "quiet"; danger: true; text: app.t.delete
-            onClicked: { const id = dlg.groupId; dlg.close(); bots.removeGroup(id) }
+            onClicked: {
+                const id = dlg.groupId
+                confirm.ask(app.t.groups_delete_title.replace("%1", titleField.text), app.t.groups_delete_text,
+                            [{ id: "cancel", text: app.t.cancel }, { id: "go", text: app.t.delete, kind: "danger" }],
+                            () => { dlg.close(); bots.removeGroup(id) })
+            }
         },
         Item { Layout.fillWidth: true },
         OButton { kind: "quiet"; text: app.t.cancel; onClicked: dlg.close() },

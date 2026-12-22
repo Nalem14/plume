@@ -81,12 +81,14 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.topMargin: 8
         text: app.t.list_shared_with
         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
         color: dialog.c.muted
     }
     Text {
+        textFormat: Text.PlainText
         visible: !dialog.loading && dialog.shares.length === 0
         text: app.t.list_share_none
         font.family: "Schibsted Grotesk"; font.pixelSize: 14

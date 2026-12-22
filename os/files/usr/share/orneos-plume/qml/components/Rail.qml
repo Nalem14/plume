@@ -18,6 +18,12 @@ Rectangle {
     // a module of the grid in front (the Photothèque): the Apps button holds its place, in its colour
     readonly property var gridModule: (suite.grid || []).find(g => g.key === plume.module) || null
 
+    // a low window: the buttons draw closer rather than slip under « Applications »
+    readonly property int count: 3 + ["meet", "notes", "tasks", "passwords", "ornis"].filter(m => plume.modules.indexOf(m) >= 0).length
+    readonly property real room: (height - 14 - 38 - 14 - 48 - 12) / count
+    readonly property int gap: room >= 66 ? 6 : 2
+    readonly property int buttonHeight: Math.max(44, Math.min(58, Math.floor(room - gap)))
+
     Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: rail.c.hairline }
 
     component RailButton: AbstractButton {
@@ -28,7 +34,7 @@ Rectangle {
         property bool live: false        // Meet: a call goes on (a green dot that breathes)
         readonly property bool active: plume.module === module
         readonly property color tint: rail.families[module] || rail.c.action
-        width: 62; height: 58
+        width: 62; height: rail.buttonHeight
         anchors.horizontalCenter: parent.horizontalCenter
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
@@ -43,7 +49,7 @@ Rectangle {
             Band {
                 visible: rb.active
                 x: -7
-                anchors { top: parent.top; bottom: parent.bottom; topMargin: 12; bottomMargin: 12 }
+                anchors { top: parent.top; bottom: parent.bottom; topMargin: rail.buttonHeight * 0.2; bottomMargin: rail.buttonHeight * 0.2 }
                 radius: 1.5
                 color: rb.tint
             }
@@ -67,7 +73,7 @@ Rectangle {
             Icon {
                 id: glyph
                 anchors.horizontalCenter: parent.horizontalCenter
-                y: 9
+                y: Math.round((rail.buttonHeight - 40) / 2)
                 name: rb.iconName
                 size: 22
                 hovered: rb.hovered
@@ -90,6 +96,7 @@ Rectangle {
                 color: rail.c.saffron
                 Text {
                     id: count
+                    textFormat: Text.PlainText
                     anchors.centerIn: parent
                     text: rb.badge > 99 ? "99+" : rb.badge
                     font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
@@ -97,8 +104,9 @@ Rectangle {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 anchors.horizontalCenter: parent.horizontalCenter
-                y: 35
+                y: glyph.y + 26
                 width: rb.width - 4
                 horizontalAlignment: Text.AlignHCenter
                 fontSizeMode: Text.HorizontalFit      // a long name (German) shrinks rather than spill out
@@ -121,7 +129,7 @@ Rectangle {
         anchors.top: parent.top
         anchors.topMargin: 14
         width: parent.width
-        spacing: 6
+        spacing: rail.gap
 
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -129,7 +137,7 @@ Rectangle {
             color: rail.c.famCommunicate
             Icon { anchors.centerIn: parent; name: "plume"; size: 22; color: "#FFFFFF" }
         }
-        Item { width: 1; height: 12 }
+        Item { width: 1; height: rail.gap === 6 ? 12 : 4 }
         RailButton { module: "mail"; iconName: "mail"; text: plume.t.mail; badge: mail.state === "ready" ? mail.inboxUnseen : plume.unread }
         RailButton { module: "calendar"; iconName: "calendar"; text: plume.t.calendar; badge: agenda.pending }
         RailButton { module: "contacts"; iconName: "contacts"; text: plume.t.contacts }

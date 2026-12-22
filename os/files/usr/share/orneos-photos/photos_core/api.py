@@ -8,17 +8,23 @@ in the versions of Files). What Memories does not do, the cloud's DAV does: favo
 themselves (the Photos app's DAV), naming and merging people (Recognize's DAV), the trash and uploads.
 Recognize's DAV refuses (403) any request without X-Recognize-Api-Key, a key Memories hands out (24 h).
 """
+import errno
 import http.client
 import json
+import select
 import ssl
 import time
 import urllib.parse
+from email.utils import parsedate_to_datetime
 import xml.etree.ElementTree as ET
 from base64 import b64encode
 
 MEM = "/index.php/apps/memories/api"
 D, NC, OC = "DAV:", "http://nextcloud.org/ns", "http://owncloud.org/ns"
 NS = {"d": D, "nc": NC, "oc": OC}
+DISK = {getattr(errno, name, -1) for name in ("ENOSPC", "EACCES", "EROFS", "EDQUOT")}
+ONCE = ("POST", "MOVE")            # sent twice, they are done twice (a second link, a rename that fails)
+EDIT_TIMEOUT, UPLOAD_TIMEOUT = 120, 300     # the cloud answers once the photo is written
 
 
 class ApiError(Exception):
@@ -66,6 +72,7 @@ class Api:
         self._auth = "Basic " + b64encode(f"{self.user}:{self.password}".encode()).decode()
         self._timeout = timeout
         self._conn = None
+        self._folders = set()        # made or seen by this object: an import asks for each only once
         self.files_root = f"/remote.php/dav/files/{q(self.user)}"
 
     def clone(self):
@@ -85,8 +92,11 @@ class Api:
             else:
                 self._conn = http.client.HTTPConnection(self._host, timeout=self._timeout)
 
-    def request(self, method, path, body=None, headers=None):
-        """(status, headers, raw body). Retries once on a dropped keep-alive connection."""
+    def request(self, method, path, body=None, headers=None, once=None, timeout=None):
+        """(status, headers, raw body). Retries once when the connection drops. A request that must not be done
+        twice (once; by default a POST or a MOVE) is never sent again: an answer that does not come is not a
+        request that was not done. A kept connection the cloud closed meanwhile is seen before it is used."""
+        once = method in ONCE if once is None else once
         all_headers = {"Authorization": self._auth, "User-Agent": "Orneos Photos", "OCS-APIRequest": "true",
                        "Accept": "application/json"}
         all_headers.update(headers or {})
@@ -94,29 +104,50 @@ class Api:
         for attempt in (1, 2):
             if hasattr(data, "seek"):
                 data.seek(0)                            # a file sent again from its start
+            if self._stale():
+                self.close()
             try:
                 self._connect()
+                self._wait(timeout or self._timeout)
                 self._conn.request(method, self._prefix + path, body=data, headers=all_headers)
                 res = self._conn.getresponse()
                 raw = res.read()
                 return res.status, {k.lower(): v for k, v in res.getheaders()}, raw
-            except (http.client.HTTPException, ConnectionError, TimeoutError, OSError):
+            except (http.client.HTTPException, OSError):
                 self.close()
-                if attempt == 2:
+                if attempt == 2 or once:
                     raise ApiError(0, "offline")
         raise ApiError(0, "offline")
 
-    def _json(self, method, path, body=None, ok=(200,)):
+    def _stale(self):
+        """The kept connection has something to read before anything is asked: the cloud closed it."""
+        sock = self._conn.sock if self._conn is not None else None
+        if sock is None:
+            return False
+        try:
+            return sock.fileno() < 0 or bool(select.select([sock], [], [], 0)[0])
+        except (OSError, ValueError):
+            return True
+
+    def _wait(self, seconds):
+        """How long the next answer may take."""
+        self._conn.timeout = seconds
+        if self._conn.sock is not None:
+            self._conn.sock.settimeout(seconds)
+
+    def _json(self, method, path, body=None, ok=(200,), **how):
         headers = {}
         payload = None
         if body is not None:
             headers["Content-Type"] = "application/json"
             payload = json.dumps(body)
-        status, _, raw = self.request(method, path, payload, headers)
+        status, _, raw = self.request(method, path, payload, headers, **how)
         try:
             data = json.loads(raw) if raw else None
         except (json.JSONDecodeError, UnicodeDecodeError):
             data = None
+            if status in ok:                 # cut short, or a page in place of the answer: not « there is nothing »
+                raise ApiError(502, "not JSON")
         if status not in ok:
             message = data.get("message") if isinstance(data, dict) else ""
             raise ApiError(status, str(message or ""), data)
@@ -131,6 +162,14 @@ class Api:
             raise ApiError(status, f"{method} {status}")
         return status, res_headers, raw
 
+    def _rows(self, path):
+        """A list of the cloud: an answer that is not one is a failure (taken for an empty list, the whole
+        library would go from the computer)."""
+        data = self._json("GET", path)
+        if not isinstance(data, list):
+            raise ApiError(502, "not a list")
+        return data
+
     @staticmethod
     def _query(params):
         return ("?" + urllib.parse.urlencode(params)) if params else ""
@@ -144,29 +183,42 @@ class Api:
         self._json("PUT", MEM + "/config/" + q(key), {"value": str(value)})
 
     def exists(self, path):
-        status, _, _ = self.request("PROPFIND", f"{self.files_root}/{qpath(path)}", headers={"Depth": "0"})
-        if status == 0:
-            raise ApiError(0, "offline")
-        return status == 207
+        return self._stat(path) is not None
+
+    def _stat(self, path):
+        """(size, time) of a file of Files, None when the name is free."""
+        body = (f'<?xml version="1.0"?><d:propfind xmlns:d="{D}"><d:prop><d:getcontentlength/><d:getlastmodified/>'
+                "</d:prop></d:propfind>")
+        status, _, raw = self._dav("PROPFIND", f"{self.files_root}/{qpath(path)}", body, {"Depth": "0"}, ok=(207, 404))
+        if status == 404:
+            return None
+        size, when = -1, 0
+        try:
+            root = ET.fromstring(raw)
+            size = int(root.findtext(".//d:getcontentlength", "", NS) or -1)
+            when = int(parsedate_to_datetime(root.findtext(".//d:getlastmodified", "", NS)).timestamp())
+        except (ET.ParseError, ValueError, TypeError):
+            pass
+        return size, when
 
     def days(self, filters=None):
         """[{dayid, count}] newest first, for the whole library or one cluster ({"albums": "alex/Été"} …)."""
         params = {"nopreload": 1}
         params.update(filters or {})
-        return self._json("GET", MEM + "/days" + self._query(params)) or []
+        return self._rows(MEM + "/days" + self._query(params))
 
     def day(self, dayids, filters=None):
         """The photos of these days: [{fileid, etag, dayid, w, h, basename, isvideo, video_duration, liveid,
         isfavorite, size, …}]."""
         ids = ",".join(str(int(d)) for d in dayids)
-        return self._json("GET", MEM + "/days/" + ids + self._query(filters or {})) or []
+        return self._rows(MEM + "/days/" + ids + self._query(filters or {}))
 
     def clusters(self, backend):
         """people (recognize), places, tags or albums: [{cluster_id, name, count, cover, cover_etag, …}]."""
         try:
-            return self._json("GET", MEM + "/clusters/" + q(backend)) or []
+            return self._rows(MEM + "/clusters/" + q(backend))
         except ApiError as error:
-            if error.status in (400, 404, 412, 500):      # that app is not enabled on the cloud
+            if error.status in (400, 404, 412):           # that app is not enabled on the cloud
                 return []
             raise
 
@@ -185,7 +237,7 @@ class Api:
 
     def trash(self):
         try:
-            return self._json("GET", MEM + "/trash/list") or []
+            return self._rows(MEM + "/trash/list")
         except ApiError as error:
             if error.status in (400, 404, 412):
                 return []
@@ -218,9 +270,9 @@ class Api:
             raise ApiError(status)
         return raw
 
-    def download(self, fileid, dest):
+    def download(self, fileid, dest, progress=None):
         """The file itself (videos, downloads) written to dest as it comes, never whole in memory; a broken
-        transfer leaves nothing behind."""
+        transfer leaves nothing behind. progress(done, total) says how far it is; False from it stops there."""
         part = dest.with_name(dest.name + ".part")
         for attempt in (1, 2):
             try:
@@ -231,24 +283,36 @@ class Api:
                 if res.status != 200:
                     res.read()
                     raise ApiError(res.status)
+                total, done = int(res.getheader("Content-Length") or 0), 0
                 with open(part, "wb") as out:
                     while chunk := res.read(1 << 20):
                         out.write(chunk)
+                        done += len(chunk)
+                        if progress and progress(done, total) is False:
+                            raise ApiError(-1, "stopped")
+                if total and done < total:          # cut on the way: http.client says nothing of it
+                    raise ConnectionError("cut short")
                 part.replace(dest)
                 return dest
-            except (http.client.HTTPException, ConnectionError, TimeoutError, OSError):
+            except ApiError:
                 self.close()
                 part.unlink(missing_ok=True)
+                raise
+            except (http.client.HTTPException, ConnectionError, TimeoutError, OSError) as error:
+                self.close()
+                part.unlink(missing_ok=True)
+                if isinstance(error, OSError) and error.errno in DISK:
+                    raise                          # this computer's disk, not the network
                 if attempt == 2:
                     raise ApiError(0, "offline")
         raise ApiError(0, "offline")
 
     # ---- changes -----------------------------------------------------------------------------------------
-    def edit(self, fileid, name, extension, state):
-        """The edit applied by the server (crop, rotation, light, colour). width/height 0: no resize. Saved
-        over the file (Files keeps the previous one in its versions) or, under another name, as a copy."""
-        body = {"name": name, "width": 0, "height": 0, "quality": 0.92, "extension": extension, "state": state}
-        return self._json("PUT", MEM + f"/image/edit/{int(fileid)}", body) or {}
+    def edit(self, fileid, name, extension, edits, copy=False):
+        """The edits (edit.py) applied by the server, in their order. Saved over the file (Files keeps the
+        previous one in its versions) or, under another name, as a copy. Sent once: a second copy otherwise."""
+        body = {"name": name, "extension": extension, "edits": edits, "quality": 92, "copy": bool(copy)}
+        return self._json("PUT", MEM + f"/image/edit/{int(fileid)}", body, once=True, timeout=EDIT_TIMEOUT) or {}
 
     def delete(self, fileid):
         """To the cloud's trash (Memories deletes through Files). A file already gone counts as deleted."""
@@ -263,7 +327,11 @@ class Api:
 
     def archive(self, fileid, on):
         """Into the « .archive » folder of the library (out of the timeline, kept), or back where it was."""
-        self._json("PATCH", MEM + f"/archive/{int(fileid)}", {"archive": bool(on)})
+        try:
+            self._json("PATCH", MEM + f"/archive/{int(fileid)}", {"archive": bool(on)})
+        except ApiError as error:
+            if error.status != 400 or ("already archived" if on else "not archived") not in str(error).lower():
+                raise                              # already where it is wanted: done
 
     def set_cover(self, backend, name, fileid):
         """This photo as the picture of an album (« owner/name ») or a person (« user/id »)."""
@@ -289,31 +357,48 @@ class Api:
         path = ""
         for part in [p for p in str(folder).split("/") if p]:
             path += "/" + part
+            if path in self._folders:
+                continue
             status, _, _ = self.request("MKCOL", f"{self.files_root}/{qpath(path)}")
             if status not in (201, 405):        # 405: already there
                 raise ApiError(status)
+            self._folders.add(path)
 
     def upload(self, folder, name, source, mtime=0):
-        """A file of the computer (its path) into one of the library's folders, read as it goes up; a name
-        already taken gets « (2) »."""
+        """A file of the computer (its path) into one of the library's folders, read as it goes up. The same
+        file already there (its name, size and time: sent before, or its answer lost) is not sent again; another
+        one under that name leaves it « (2) »."""
         self.mkdirs(folder)
         stem, dot, ext = name.rpartition(".")
         if not dot:
             stem, ext = name, ""
-        candidate, n = name, 1
-        while True:
-            status, _, _ = self.request("PROPFIND", f"{self.files_root}/{qpath(folder + '/' + candidate)}",
-                                        headers={"Depth": "0"})
-            if status == 404:
-                break
-            n += 1
-            candidate = f"{stem} ({n}).{ext}" if ext else f"{stem} ({n})"
-        headers = {"Content-Type": "application/octet-stream", "Content-Length": str(source.stat().st_size)}
+        folder, size = folder.rstrip("/"), source.stat().st_size
+        headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size), "If-None-Match": "*"}
         if mtime:
             headers["X-OC-Mtime"] = str(int(mtime))
-        with open(source, "rb") as data:
-            self._dav("PUT", f"{self.files_root}/{qpath(folder + '/' + candidate)}", data, headers)
-        return f"{folder.rstrip('/')}/{candidate}"
+        n, taken = 1, False
+        while n < 1000:
+            candidate = name if n == 1 else f"{stem} ({n}).{ext}" if ext else f"{stem} ({n})"
+            path = f"{folder}/{candidate}"
+            there = self._stat(path)
+            if there is not None:
+                if mtime and there[0] == size and abs(there[1] - int(mtime)) <= 2:
+                    return path
+                n, taken = n + 1, False
+                continue
+            if taken:                              # refused as taken, yet nothing there: not a name to try for ever
+                raise ApiError(409, "no free name")
+            with open(source, "rb") as data:
+                status, _, _ = self.request("PUT", f"{self.files_root}/{qpath(path)}", data, headers, once=True,
+                                            timeout=UPLOAD_TIMEOUT)
+            if status == 412:                       # taken in the meantime: looked at again, it may be this file
+                taken = True
+                continue
+            if status not in (200, 201, 204):
+                self._folders.clear()
+                raise ApiError(status, f"PUT {status}")
+            return path
+        raise ApiError(409, "no free name")
 
     # ---- albums (the Photos app's DAV) -----------------------------------------------------------------------
     def _album(self, name, owner=None):
@@ -327,7 +412,11 @@ class Api:
             raise ApiError(status)
 
     def album_rename(self, name, new):
-        self._dav("MOVE", self._album(name), headers={"Destination": self.server + self._album(new)})
+        try:
+            self._dav("MOVE", self._album(name), headers={"Destination": self.server + self._album(new)})
+        except ApiError as error:
+            if error.status != 404 or self.request("PROPFIND", self._album(new), headers={"Depth": "0"})[0] != 207:
+                raise                              # renamed already, its answer was lost: done
 
     def album_delete(self, name):
         self._dav("DELETE", self._album(name), ok=(200, 204, 404))
@@ -340,8 +429,10 @@ class Api:
         """A photo of the library (its path in Files) into the album; already in it counts as done."""
         basename = path.rstrip("/").rsplit("/", 1)[-1]
         dest = self.server + self._album(name, owner) + "/" + q(basename)
-        status, _, _ = self.request("COPY", f"{self.files_root}/{qpath(path)}", headers={"Destination": dest})
-        if status not in (200, 201, 204, 409):
+        status, _, raw = self.request("COPY", f"{self.files_root}/{qpath(path)}", headers={"Destination": dest})
+        if status == 409 and b"already in" in raw:       # another 409: the album itself is not there
+            return
+        if status not in (200, 201, 204):
             raise ApiError(status)
 
     def album_remove(self, name, fileid, basename, owner=None):
@@ -423,6 +514,17 @@ class Api:
 
     # ---- sharing -----------------------------------------------------------------------------------------
     def share_link(self, path):
+        """The photo's public link: the one it already has (open, without an end date), else a new one."""
+        status, _, raw = self.request("GET", "/ocs/v2.php/apps/files_sharing/api/v1/shares"
+                                      + self._query({"path": "/" + path.lstrip("/"), "format": "json"}))
+        if status == 200:
+            try:
+                rows = (json.loads(raw).get("ocs") or {}).get("data") or []
+                for s in rows if isinstance(rows, list) else []:
+                    if int(s.get("share_type") or 0) == 3 and s.get("url") and not s.get("password") and not s.get("expiration"):
+                        return str(s["url"])
+            except (json.JSONDecodeError, UnicodeDecodeError, AttributeError, TypeError, ValueError):
+                pass
         status, _, raw = self.request(
             "POST", "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json",
             urllib.parse.urlencode({"path": "/" + path.lstrip("/"), "shareType": "3"}),

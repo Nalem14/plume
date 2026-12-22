@@ -6,6 +6,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "components"
+import "components/safe.js" as Safe
 
 Rectangle {
     id: bench
@@ -47,7 +48,16 @@ Rectangle {
         tab = name
         if (name === "terminal") termPane.ensure()
     }
-    onTabChanged: if (!allowed(tab)) show("files")
+    onTabChanged: { if (!allowed(tab)) show("files"); else sameDiff() }
+    // Fichiers and Modifications share one diff (b.diff): the one of the tab shown, read again after each turn
+    function sameDiff() {
+        if (tab === "files") filesPane.readDiff()
+        else if (tab === "changes") changesPane.readDiff()
+    }
+    Connections {
+        target: code.bench
+        function onChanged() { if (!bench.b.loading) bench.sameDiff() }
+    }
     Connections {
         target: code
         function onChanged() { if (!bench.allowed(bench.tab)) bench.show("files") }
@@ -70,8 +80,19 @@ Rectangle {
     // push and pull run in a terminal of the panel, the person's own (their SSH keys, their credentials: Ornis's sandbox
     // has neither). « Commit et push »: the push once Ornis's turn is over and something was committed.
     property int pushAfter: 0               // 1: asked, Ornis not started yet; 2: its turn going on
+    property string pushFrom: ""            // the last commit when it was asked: with no new one, nothing is sent
+    readonly property string lastCommit: b.commits.length ? b.commits[0].sha : ""
+    // another conversation opened: its turns send nothing (a new one getting its number is the same one)
+    readonly property string here: code.bot + "|" + code.folder + "|" + code.session
+    property string wasHere: ""
+    onHereChanged: { if (wasHere !== "" && here.indexOf(wasHere) !== 0) pushAfter = 0; wasHere = here }
     readonly property bool busyNow: code.busy
     onBusyNowChanged: if (busyNow && pushAfter === 1) pushAfter = 2
+    // the caret is in the panel (an edit, a search, the terminal): Échap is for it, it never stops Ornis
+    readonly property bool typing: {
+        for (let i = Window.activeFocusItem; i; i = i.parent) if (i === bench) return true
+        return false
+    }
     function shellArg(v) { return /^[A-Za-z0-9._\/@:+-]+$/.test(v) ? v : "'" + String(v).replace(/'/g, "'\\''") + "'" }
     function pushCommand() {
         const r = b.remote
@@ -80,6 +101,7 @@ Rectangle {
     function git(action) {
         if (action === "commit" || action === "commitPush" || action === "commitBranch") {
             pushAfter = action === "commitPush" ? 1 : 0
+            pushFrom = lastCommit
             code.send(action === "commitBranch" ? app.t.bench_git_ask_branch : app.t.bench_git_ask_commit)
             return
         }
@@ -93,6 +115,7 @@ Rectangle {
         function onChanged() {
             if (code.busy || bench.b.loading) return
             bench.pushAfter = 0
+            if (bench.lastCommit === bench.pushFrom) return
             if (bench.b.remote.ahead > 0 || (bench.b.remote.remote && !bench.b.remote.upstream)) bench.git("push")
         }
     }
@@ -208,6 +231,7 @@ Rectangle {
                                             }
                                             Text {
                                                 id: tabLabel
+                                                textFormat: Text.PlainText
                                                 visible: !bench.narrow && (tabBtn.on || !bench.compact)
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 text: tabBtn.modelData.label
@@ -222,6 +246,7 @@ Rectangle {
                                                 color: tabBtn.on ? bench.c.tint : bench.c.hover
                                                 Text {
                                                     id: badgeText
+                                                    textFormat: Text.PlainText
                                                     anchors.centerIn: parent
                                                     text: tabBtn.modelData.badge > 99 ? "99+" : tabBtn.modelData.badge
                                                     font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -299,6 +324,28 @@ Rectangle {
                     showDiff = false
                     if (changed) bench.b.loadDiff("work", "", path)
                 }
+                function readDiff() { if (openPath && showDiff) bench.b.loadDiff("work", "", openPath) }
+                // each project keeps its open file, and what is being typed in it, while another one is shown
+                property var kept: ({})
+                property string shownFolder: ""
+                readonly property string folderNow: code.folder
+                onFolderNowChanged: {
+                    if (folderNow === shownFolder) return
+                    kept[shownFolder] = { path: openPath, expanded: expanded, editing: editor.editing, text: editor.typed,
+                                          original: editor.original, mtime: editor.baseMtime }
+                    shownFolder = folderNow
+                    const k = kept[folderNow] || {}
+                    editor.editing = false
+                    after = null
+                    dropEdit.close()
+                    query = ""
+                    showDiff = false
+                    expanded = k.expanded || []
+                    openPath = k.path || ""
+                    preview = openPath ? bench.b.read(openPath) : ({})
+                    if (k.editing) editor.resume(k.text, k.original, k.mtime)
+                    changesPane.detail = ""
+                }
                 Connections {
                     target: code.bench
                     function onChanged() { if (filesPane.openPath) filesPane.preview = bench.b.read(filesPane.openPath) }
@@ -328,6 +375,7 @@ Rectangle {
                         Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.bottomMargin: 4
                         spacing: 6
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: code.folderName + "  ·  " + app.plural("bench_files_count", bench.b.fileCount)
                             elide: Text.ElideRight
@@ -343,7 +391,7 @@ Rectangle {
                                 anchors.centerIn: parent
                                 spacing: 4
                                 Icon { anchors.verticalCenter: parent.verticalCenter; name: "branch"; size: 11; color: bench.c.tintText }
-                                Text { anchors.verticalCenter: parent.verticalCenter; text: bench.b.branch
+                                Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: bench.b.branch
                                        font.family: "JetBrains Mono"; font.pixelSize: 11; color: bench.c.tintText }
                             }
                         }
@@ -396,6 +444,7 @@ Rectangle {
                                 Item { visible: !node.modelData.dir; implicitWidth: 11 }
                                 FileGlyph { dir: node.modelData.dir; open: node.modelData.open; ext: node.modelData.ext }
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: filesPane.query && !node.modelData.dir ? node.modelData.path : node.modelData.name
                                     elide: filesPane.query ? Text.ElideLeft : Text.ElideRight
@@ -418,6 +467,7 @@ Rectangle {
                             spacing: 8
                             BusyIndicator { anchors.horizontalCenter: parent.horizontalCenter; visible: bench.b.loading; running: visible }
                             Text {
+                                textFormat: Text.PlainText
                                 text: bench.b.loading ? app.t.bench_loading : filesPane.query ? app.t.no_results : app.t.bench_empty_folder
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 13
                                 color: bench.c.muted
@@ -439,6 +489,7 @@ Rectangle {
                                   onClicked: filesPane.leave(() => { filesPane.openPath = ""; bench.b.closeDiff() }) }
                         FileGlyph { ext: filesPane.openPath.indexOf(".") >= 0 ? filesPane.openPath.split(".").pop().toLowerCase() : "" }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: filesPane.openPath
                             elide: Text.ElideLeft
@@ -453,7 +504,7 @@ Rectangle {
                         Layout.leftMargin: 12; Layout.bottomMargin: 8
                         items: [app.t.bench_show_file, app.t.bench_show_diff]
                         current: filesPane.showDiff ? 1 : 0
-                        onPicked: i => filesPane.showDiff = i === 1
+                        onPicked: i => { filesPane.showDiff = i === 1; filesPane.readDiff() }
                     }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: bench.c.hairline }
                     DiffList {
@@ -469,7 +520,7 @@ Rectangle {
                         CodeEditor {
                             id: editor
                             anchors.fill: parent
-                            visible: !!filesPane.preview.lines
+                            visible: !!filesPane.preview.lines || editor.editing
                             path: filesPane.openPath
                             preview: filesPane.preview
                             onSavedFile: filesPane.preview = bench.b.read(filesPane.openPath)
@@ -483,8 +534,9 @@ Rectangle {
                             asynchronous: true
                         }
                         Text {
+                            textFormat: Text.PlainText
                             anchors.centerIn: parent
-                            visible: !!filesPane.preview.binary || !!filesPane.preview.missing
+                            visible: (!!filesPane.preview.binary || !!filesPane.preview.missing) && !editor.editing
                             text: app.t.bench_binary
                             font.family: "Schibsted Grotesk"; font.pixelSize: 13
                             color: bench.c.muted
@@ -512,7 +564,9 @@ Rectangle {
                 id: changesPane
                 property int scope: bench.b.turn.files ? 0 : bench.b.isGit ? 1 : 0     // Ce tour | Non validé | Commits
                 property string detail: ""          // a file shown (its diff)
-                function openDiff(kind, ref, path) { detail = path; bench.b.loadDiff(kind, ref, path) }
+                property var asked: []              // [kind, ref] of the file shown
+                function openDiff(kind, ref, path) { detail = path; asked = [kind, ref]; bench.b.loadDiff(kind, ref, path) }
+                function readDiff() { if (detail && asked.length) bench.b.loadDiff(asked[0], asked[1], detail) }
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -541,6 +595,7 @@ Rectangle {
                             Layout.leftMargin: 14; Layout.rightMargin: 10; Layout.bottomMargin: 6
                             spacing: 8
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: app.plural("code_files_changed", (bench.b.turn.files || []).length)
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -587,6 +642,7 @@ Rectangle {
                                 spacing: 8
                                 Icon { name: "branch"; size: 13; color: bench.c.muted }
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: bench.b.branch
                                     elide: Text.ElideRight
@@ -664,6 +720,7 @@ Rectangle {
                                         Layout.fillWidth: true
                                         spacing: 2
                                         Text {
+                                            textFormat: Text.PlainText
                                             Layout.fillWidth: true
                                             text: commitRow.modelData.subject
                                             elide: Text.ElideRight
@@ -672,8 +729,9 @@ Rectangle {
                                         }
                                         RowLayout {
                                             spacing: 6
-                                            Text { text: commitRow.modelData.short; font.family: "JetBrains Mono"; font.pixelSize: 11; color: bench.c.accent }
+                                            Text { textFormat: Text.PlainText; text: commitRow.modelData.short; font.family: "JetBrains Mono"; font.pixelSize: 11; color: bench.c.accent }
                                             Text {
+                                                textFormat: Text.PlainText
                                                 Layout.fillWidth: true
                                                 text: commitRow.modelData.author + " · " + commitRow.modelData.ago
                                                 elide: Text.ElideRight
@@ -687,7 +745,7 @@ Rectangle {
                                         Layout.maximumWidth: 110
                                         implicitWidth: refText.implicitWidth + 12; implicitHeight: 18; radius: 9
                                         color: bench.c.tint
-                                        Text { id: refText; anchors.centerIn: parent; width: Math.min(implicitWidth, 98)
+                                        Text { id: refText; textFormat: Text.PlainText; anchors.centerIn: parent; width: Math.min(implicitWidth, 98)
                                                text: commitRow.modelData.refs.replace("HEAD -> ", ""); elide: Text.ElideRight
                                                font.family: "JetBrains Mono"; font.pixelSize: 10; color: bench.c.tintText }
                                     }
@@ -705,6 +763,7 @@ Rectangle {
                             }
                         }
                         Text {
+                            textFormat: Text.PlainText
                             anchors.centerIn: parent
                             width: parent.width - 40
                             horizontalAlignment: Text.AlignHCenter
@@ -733,6 +792,7 @@ Rectangle {
                             spacing: 8
                             Icon { name: syncBar.r.behind > 0 && !syncBar.r.ahead ? "import" : "export"; size: 14; color: bench.c.famCommunicate }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: syncBar.fresh ? app.t.bench_git_unpublished.replace("%1", syncBar.r.remote)
                                       : [syncBar.r.ahead > 0 ? app.plural("bench_git_ahead", syncBar.r.ahead) : "",
@@ -772,6 +832,7 @@ Rectangle {
                                   onClicked: { changesPane.detail = ""; bench.b.closeDiff() } }
                         FileGlyph { ext: changesPane.detail.indexOf(".") >= 0 ? changesPane.detail.split(".").pop().toLowerCase() : "" }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: changesPane.detail
                             elide: Text.ElideLeft
@@ -822,8 +883,9 @@ Rectangle {
                             spacing: 8
                             RowLayout {
                                 spacing: 8
-                                Text { text: app.t.bench_plan_live; font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: bench.c.muted }
+                                Text { textFormat: Text.PlainText; text: app.t.bench_plan_live; font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; color: bench.c.muted }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: code.plan.filter(e => e.status === "completed").length + " / " + code.plan.length
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: bench.c.faint
                                     font.features: { "tnum": 1 }
@@ -848,6 +910,7 @@ Rectangle {
                                     spacing: 9
                                     StepMark { mark: modelData.status === "completed" ? "done" : modelData.status === "in_progress" ? "now" : "todo" }
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         text: modelData.text || modelData.content || ""
                                         wrapMode: Text.Wrap
@@ -884,6 +947,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     spacing: 1
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         text: planPane.doc.title || ""
                                         wrapMode: Text.Wrap
@@ -891,6 +955,7 @@ Rectangle {
                                         color: bench.c.text
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         text: ".ornis/plans/" + (planPane.doc.name || "")
                                         elide: Text.ElideMiddle
@@ -903,6 +968,7 @@ Rectangle {
                                     color: code.planReady ? bench.c.saffronTint : planPane.built ? bench.c.okTint : bench.c.hover
                                     Text {
                                         id: stateText
+                                        textFormat: Text.PlainText
                                         anchors.centerIn: parent
                                         text: code.planReady ? app.t.bench_plan_ready : planPane.built ? "✓ " + app.t.bench_plan_done : ""
                                         font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -912,6 +978,7 @@ Rectangle {
                                 }
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 visible: (planPane.doc.steps || []).length > 0
                                 text: app.t.bench_plan_steps
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -928,11 +995,12 @@ Rectangle {
                                         Layout.alignment: Qt.AlignTop
                                         implicitWidth: 22; implicitHeight: 22; radius: 11
                                         color: modelData.done ? bench.c.okTint : bench.c.hover
-                                        Text { anchors.centerIn: parent; text: modelData.done ? "✓" : index + 1
+                                        Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: modelData.done ? "✓" : index + 1
                                                font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
                                                color: modelData.done ? bench.c.okInk : bench.c.muted }
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         topPadding: 2
                                         text: modelData.text
@@ -952,14 +1020,14 @@ Rectangle {
                                 contentItem: RowLayout {
                                     spacing: 6
                                     Icon { name: "chevronDown"; size: 11; color: bench.c.muted; rotation: wholeBtn.open ? 0 : -90 }
-                                    Text { text: app.t.bench_plan_text; font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Medium; color: bench.c.muted }
+                                    Text { textFormat: Text.PlainText; text: app.t.bench_plan_text; font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.Medium; color: bench.c.muted }
                                     Item { Layout.fillWidth: true }
                                 }
                             }
                             Text {
                                 visible: wholeBtn.open
                                 Layout.fillWidth: true
-                                text: planPane.doc.text || ""
+                                text: Safe.noPictures(planPane.doc.text)
                                 textFormat: Text.MarkdownText
                                 wrapMode: Text.Wrap
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -994,12 +1062,14 @@ Rectangle {
                             Icon { anchors.centerIn: parent; name: "list"; size: 24; color: bench.c.saffronInk }
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.alignment: Qt.AlignHCenter
                             text: app.t.bench_plan_none_title
                             font.family: "Schibsted Grotesk"; font.pixelSize: 16; font.weight: Font.DemiBold
                             color: bench.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.Wrap
@@ -1090,6 +1160,7 @@ Rectangle {
                                         Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 6; height: 6; radius: 3
                                                     color: tTab.modelData.alive ? bench.c.ok : bench.c.faint }
                                         Text {
+                                            textFormat: Text.PlainText
                                             anchors.verticalCenter: parent.verticalCenter
                                             text: app.t.bench_term_title.replace("%1", tTab.modelData.number)
                                             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: tTab.on ? Font.DemiBold : Font.Medium
@@ -1139,6 +1210,7 @@ Rectangle {
                         Icon { anchors.centerIn: parent; name: "terminal"; size: 24; color: bench.c.tintText }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
@@ -1201,6 +1273,7 @@ Rectangle {
                                             border.width: segBtn.on ? 1 : 0; border.color: bench.c.line }
                     contentItem: Text {
                         id: segText
+                        textFormat: Text.PlainText
                         text: segBtn.modelData
                         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                         font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: segBtn.on ? Font.DemiBold : Font.Medium
@@ -1212,6 +1285,7 @@ Rectangle {
     }
 
     component StatusLetter: Text {
+        textFormat: Text.PlainText
         property string status
         visible: status !== ""
         text: status
@@ -1223,8 +1297,8 @@ Rectangle {
         property int added
         property int removed
         spacing: 6
-        Text { visible: parent.added > 0; text: "+" + parent.added; font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold; color: bench.c.okInk }
-        Text { visible: parent.removed > 0; text: "−" + parent.removed; font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold; color: bench.c.danger }
+        Text { textFormat: Text.PlainText; visible: parent.added > 0; text: "+" + parent.added; font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold; color: bench.c.okInk }
+        Text { textFormat: Text.PlainText; visible: parent.removed > 0; text: "−" + parent.removed; font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold; color: bench.c.danger }
     }
 
     // a file's mark: a folder, or a tile coloured by its kind (code, text, data, picture)
@@ -1259,7 +1333,7 @@ Rectangle {
             color: sm.mark === "done" ? bench.c.okInk : "transparent"
             border.width: sm.mark === "done" ? 0 : 2
             border.color: sm.mark === "now" ? bench.c.famCommunicate : bench.c.line
-            Text { anchors.centerIn: parent; visible: sm.mark === "done"; text: "✓"; font.pixelSize: 10; font.bold: true; color: bench.c.card }
+            Text { textFormat: Text.PlainText; anchors.centerIn: parent; visible: sm.mark === "done"; text: "✓"; font.pixelSize: 10; font.bold: true; color: bench.c.card }
             Rectangle {
                 visible: sm.mark === "now"
                 anchors.centerIn: parent; width: 6; height: 6; radius: 3
@@ -1295,7 +1369,7 @@ Rectangle {
             Text {
                 Layout.fillWidth: true
                 text: {
-                    const p = fr.entry.path || ""
+                    const p = String(fr.entry.path || "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
                     const at = p.lastIndexOf("/")
                     return at < 0 ? p : p.slice(at + 1) + "  <font color=\"" + bench.c.faint + "\">" + p.slice(0, at) + "</font>"
                 }
@@ -1306,7 +1380,7 @@ Rectangle {
                 font.strikeout: fr.back
             }
             PlusMinus { visible: !fr.back; added: fr.entry.added || 0; removed: fr.entry.removed || 0 }
-            Text { visible: fr.back; text: app.t.code_file_undone; font.family: "Schibsted Grotesk"; font.pixelSize: 11; color: bench.c.muted }
+            Text { textFormat: Text.PlainText; visible: fr.back; text: app.t.code_file_undone; font.family: "Schibsted Grotesk"; font.pixelSize: 11; color: bench.c.muted }
             OButton {
                 visible: fr.undoable && !fr.back && fr.hovered
                 enabled: !code.busy
@@ -1346,6 +1420,7 @@ Rectangle {
             spacing: 10
             Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "check"; size: 22; color: bench.c.faint }
             Text {
+                textFormat: Text.PlainText
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
@@ -1382,11 +1457,11 @@ Rectangle {
                 Row {
                     anchors.fill: parent
                     visible: dline.modelData.t !== "@"
-                    Text { width: 36; rightPadding: 6; topPadding: 1; horizontalAlignment: Text.AlignRight
+                    Text { textFormat: Text.PlainText; width: 36; rightPadding: 6; topPadding: 1; horizontalAlignment: Text.AlignRight
                            text: dline.modelData.o || ""; font.family: "JetBrains Mono"; font.pixelSize: 10; color: bench.c.faint }
-                    Text { width: 36; rightPadding: 6; topPadding: 1; horizontalAlignment: Text.AlignRight
+                    Text { textFormat: Text.PlainText; width: 36; rightPadding: 6; topPadding: 1; horizontalAlignment: Text.AlignRight
                            text: dline.modelData.n || ""; font.family: "JetBrains Mono"; font.pixelSize: 10; color: bench.c.faint }
-                    Text { width: 14; topPadding: 0; text: dline.modelData.t === " " ? "" : dline.modelData.t
+                    Text { textFormat: Text.PlainText; width: 14; topPadding: 0; text: dline.modelData.t === " " ? "" : dline.modelData.t
                            font.family: "JetBrains Mono"; font.pixelSize: 12; font.weight: Font.Bold
                            color: dline.modelData.t === "+" ? bench.c.okInk : bench.c.danger }
                     Text {
@@ -1400,6 +1475,7 @@ Rectangle {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: dline.modelData.t === "@"
                     anchors.verticalCenter: parent.verticalCenter
                     x: 12; width: parent.width - 24
@@ -1412,6 +1488,7 @@ Rectangle {
         }
         BusyIndicator { anchors.centerIn: parent; visible: !!dl.diff.loading; running: visible }
         Text {
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             visible: !dl.diff.loading && dlist.count === 0 && !!dl.diff.key
             text: app.t.bench_work_none

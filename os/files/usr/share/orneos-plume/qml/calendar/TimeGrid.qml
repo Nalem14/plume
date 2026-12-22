@@ -107,8 +107,8 @@ Rectangle {
             const s = new Date(occ.start), e = new Date(occ.end)
             if (!(s < de && (e > ds || (+e === +s && s >= ds))))
                 continue
-            const top = Math.max(0, (s - ds) / 60000) * hourH / 60
-            const bottom = Math.min(24 * 60, (e - ds) / 60000) * hourH / 60
+            const top = D.onDay(s, ds) * hourH / 60
+            const bottom = Math.max(D.onDay(s, ds) + (e - s > 0 ? 15 : 0), D.onDay(e, ds)) * hourH / 60
             out.push({ occ: occ, top: top, height: Math.max(22, bottom - top), cutTop: s < ds, cutBottom: e > de })
         }
         return D.layoutDay(out)
@@ -135,9 +135,42 @@ Rectangle {
         const d = dayStart(col)
         return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, minutes)
     }
+    // near the top or the bottom of the hours, a drag scrolls them (an event of the morning dragged to the evening):
+    // the MouseArea that drags says where the pointer is, and is asked again once the hours have moved under it
+    property var dragging: null          // {area, x, y}: x, y in the view of the hours
+    function watch(area, mouse) {
+        if (!ghost) { dragging = null; return }
+        const p = area.mapToItem(flick, mouse.x, mouse.y)
+        dragging = { area: area, x: p.x, y: p.y }
+    }
+    readonly property int edge: {
+        if (!dragging || !ghost || ghost.kind === "band" || dragging.y < -6)
+            return 0
+        const zone = 34, up = zone - dragging.y, down = dragging.y - (flick.height - zone)
+        return up > 0 ? -Math.min(zone, up) : down > 0 ? Math.min(zone, down) : 0
+    }
+    Timer {
+        // a pause before it starts: on its way to the band of the whole days, a drag passes there
+        property int ticks: 0
+        interval: 16; repeat: true
+        running: grid.edge !== 0
+        onRunningChanged: ticks = 0
+        onTriggered: {
+            if (++ticks < 14)
+                return
+            const before = flick.contentY
+            flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, before + grid.edge / 3))
+            const d = grid.dragging
+            if (flick.contentY === before || !d || !d.area)
+                return
+            const p = d.area.mapFromItem(flick, d.x, d.y)
+            d.area.follow({ x: p.x, y: p.y })
+        }
+    }
     function finish() {
         const g = ghost
         ghost = null
+        dragging = null
         if (!g)
             return
         if (g.kind === "lasso") {
@@ -147,7 +180,7 @@ Rectangle {
             for (let i = c0; i <= c1; ++i)
                 for (const t of timed(i)) {
                     const s = new Date(t.occ.start), e = new Date(t.occ.end), ds = dayStart(i)
-                    if ((s - ds) / 60000 < hi && (e - ds) / 60000 > lo && !found.some(f => f.key === t.occ.key))
+                    if (D.onDay(s, ds) < hi && D.onDay(e, ds) > lo && !found.some(f => f.key === t.occ.key))
                         found.push(t.occ)
                 }
             lassoSelected(found)
@@ -198,6 +231,7 @@ Rectangle {
                         leftPadding: 10; topPadding: 8
                         spacing: 0
                         Text {
+                            textFormat: Text.PlainText
                             text: grid.loc.dayName(head.day.getDay(), Locale.ShortFormat).toUpperCase().replace(".", "") + "."
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.7
                             color: head.today ? grid.c.accent : grid.c.muted
@@ -205,6 +239,7 @@ Rectangle {
                         Row {
                             spacing: 6
                             Text {
+                                textFormat: Text.PlainText
                                 text: head.day.getDate()
                                 font.family: "JetBrains Mono"; font.pixelSize: 18; font.weight: head.today ? Font.Medium : Font.Normal
                                 color: head.today ? grid.c.accent : grid.c.text
@@ -227,6 +262,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: grid.bandRows * 26 + 6
             Text {
+                textFormat: Text.PlainText
                 width: grid.gutter - 8; height: parent.height
                 horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter
                 text: plume.t.all_day_short
@@ -263,6 +299,7 @@ Rectangle {
                 color: Colors.tint(grid.c.action, theme.dark ? 0.16 : 0.08)
                 border.width: 1.5; border.color: grid.c.action
                 Text {
+                    textFormat: Text.PlainText
                     anchors.fill: parent; anchors.leftMargin: 8
                     visible: grid.bars.every(b => b.from > bandMark.col || b.to < bandMark.col)
                     verticalAlignment: Text.AlignVCenter
@@ -284,6 +321,7 @@ Rectangle {
                 color: Qt.rgba(tone.r, tone.g, tone.b, theme.dark ? 0.38 : 0.22)
                 border.width: 1.5; border.color: tone
                 Text {
+                    textFormat: Text.PlainText
                     anchors.fill: parent; anchors.leftMargin: 8
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
@@ -323,7 +361,8 @@ Rectangle {
                             moved = false
                             copying = !!(mouse.modifiers & (Qt.ControlModifier | Qt.AltModifier))
                         }
-                        onPositionChanged: mouse => {
+                        onPositionChanged: mouse => { follow(mouse); grid.watch(this, mouse) }
+                        function follow(mouse) {
                             if (!(pressedButtons & Qt.LeftButton) || !canMove)
                                 return
                             const p = mapToItem(band, mouse.x, mouse.y)
@@ -345,7 +384,7 @@ Rectangle {
                             }
                         }
                         onReleased: grid.finish()
-                        onCanceled: grid.ghost = null
+                        onCanceled: { grid.ghost = null; grid.dragging = null }
                         onDoubleClicked: mouse => { if (mouse.button === Qt.LeftButton) grid.renameRequested(chip.modelData.occ, chip) }
                         onClicked: mouse => {
                             if (moved)
@@ -367,11 +406,12 @@ Rectangle {
                         radius: 5
                         // a task of Tâches: outlined, a ring before its title
                         color: chip.modelData.occ.task ? (chip.hovered ? grid.c.hover : "transparent")
-                               : Colors.tint(Colors.display(chip.modelData.occ.color, theme.dark), (theme.dark ? 0.32 : 0.16) + (chip.hovered ? 0.06 : 0))
+                               : Colors.over(Colors.tint(Colors.display(chip.modelData.occ.color, theme.dark), 1), (theme.dark ? 0.32 : 0.16) + (chip.hovered ? 0.06 : 0), grid.c.card)
                         border.width: chip.modelData.occ.myStatus === "NEEDS-ACTION" || chip.modelData.occ.task ? 1.5 : 0
                         border.color: Colors.display(chip.modelData.occ.color, theme.dark)
                     }
                     contentItem: Text {
+                        textFormat: Text.PlainText
                         leftPadding: chip.modelData.cutLeft ? 4 : 8; rightPadding: 6
                         text: (chip.modelData.cutLeft ? "‹ " : "") + (chip.modelData.occ.task ? "○ " + (chip.modelData.occ.time ? chip.modelData.occ.time + " " : "") : "")
                               + (chip.modelData.occ.title || plume.t.untitled)
@@ -409,6 +449,7 @@ Rectangle {
                         width: parent.width; height: grid.hourH
                         Rectangle { x: grid.gutter; width: parent.width - grid.gutter; height: 1; color: grid.c.hairline; visible: index > 0 }
                         Text {
+                            textFormat: Text.PlainText
                             visible: index > 0
                             width: grid.gutter - 10; y: -7
                             horizontalAlignment: Text.AlignRight
@@ -451,7 +492,8 @@ Rectangle {
                             property real pressX: 0
                             property bool lasso: false
                             onPressed: mouse => { grid.forceActiveFocus(); pressY = mouse.y; pressX = mouse.x; moved = false; lasso = !!(mouse.modifiers & Qt.ShiftModifier) }
-                            onPositionChanged: mouse => {
+                            onPositionChanged: mouse => { follow(mouse); grid.watch(this, mouse) }
+                            function follow(mouse) {
                                 if (!(pressedButtons & Qt.LeftButton))
                                     return
                                 if (!grid.ghost && Math.abs(mouse.y - pressY) < 6 && Math.abs(mouse.x - pressX) < 6)
@@ -473,7 +515,7 @@ Rectangle {
                                     grid.ghost = { kind: "create", col: column.index, from: grid.minutesAt(mouse.y), to: a + grid.snap }
                             }
                             onReleased: grid.finish()
-                            onCanceled: grid.ghost = null
+                            onCanceled: { grid.ghost = null; grid.dragging = null }
                             onClicked: mouse => {
                                 if (moved) return
                                 const when = grid.at(column.index, Math.floor(mouse.y / grid.hourH * 2) * 30)
@@ -515,7 +557,8 @@ Rectangle {
                                     property bool moved: false
                                     property bool copying: false
                                     hoverEnabled: true
-                                    onPositionChanged: mouse => {
+                                    onPositionChanged: mouse => { follow(mouse); grid.watch(this, mouse) }
+                                    function follow(mouse) {
                                         if (!pressed) {
                                             resizing = canMove && mouse.y > height - 7 && height > 30
                                             resizingTop = canMove && !resizing && mouse.y < 5 && height > 30
@@ -528,7 +571,7 @@ Rectangle {
                                             return
                                         moved = true
                                         const s = new Date(block.occ.start), e = new Date(block.occ.end)
-                                        const from = D.minutes(s), length = Math.round((e - s) / 60000)
+                                        const from = D.minutes(s), length = Math.max(15, D.onDay(e, s) - from)
                                         // up into the band: a whole day
                                         const pb = mapToItem(band, mouse.x, mouse.y)
                                         if (!resizing && !resizingTop && pb.y >= 0 && pb.y < band.height + 2) {
@@ -558,7 +601,7 @@ Rectangle {
                                         copying = !!(mouse.modifiers & (Qt.ControlModifier | Qt.AltModifier))
                                     }
                                     onReleased: grid.finish()
-                                    onCanceled: grid.ghost = null
+                                    onCanceled: { grid.ghost = null; grid.dragging = null }
                                     onExited: if (!pressed) { resizing = false; resizingTop = false }
                                     onDoubleClicked: mouse => { if (mouse.button === Qt.LeftButton) grid.renameRequested(block.occ, block) }
                                     onClicked: mouse => {
@@ -588,8 +631,8 @@ Rectangle {
                 Rectangle {
                     id: slotMark
                     readonly property int col: grid.slot && !grid.slot.allDay ? grid.dayIndex(grid.slot.from) : -1
-                    readonly property real from: grid.slot ? (grid.slot.from - grid.dayStart(Math.max(0, col))) / 60000 : 0
-                    readonly property real to: grid.slot ? Math.min(24 * 60, (grid.slot.to - grid.dayStart(Math.max(0, col))) / 60000) : 0
+                    readonly property real from: grid.slot ? D.onDay(grid.slot.from, grid.dayStart(Math.max(0, col))) : 0
+                    readonly property real to: grid.slot ? D.onDay(grid.slot.to, grid.dayStart(Math.max(0, col))) : 0
                     visible: col >= 0 && col < grid.days && grid.ghost === null
                     x: grid.gutter + col * grid.colW + 3
                     y: from * grid.hourH / 60 + 1
@@ -605,6 +648,7 @@ Rectangle {
                         width: parent.width - 12
                         clip: true
                         Text {
+                            textFormat: Text.PlainText
                             width: parent.width
                             elide: Text.ElideRight
                             text: slotMark.title ? slotMark.title : "+ " + plume.t.cal_new_here
@@ -612,6 +656,7 @@ Rectangle {
                             color: slotMark.title ? grid.c.text : slotMark.tone
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: slotMark.height >= 36
                             width: parent.width
                             elide: Text.ElideRight
@@ -648,12 +693,13 @@ Rectangle {
                     color: Qt.rgba(tone.r, tone.g, tone.b, theme.dark ? 0.38 : 0.22)
                     border.width: 1.5; border.color: tone
                     Text {
+                        textFormat: Text.PlainText
                         x: 8; y: 4
                         width: parent.width - 12
                         elide: Text.ElideRight
                         text: (parent.g.kind === "copy" ? "+ " : "") + ((parent.g.occ ? parent.g.occ.title : parent.g.title) || (parent.g.occ || parent.g.title ? plume.t.untitled : ""))
                               + ((parent.g.occ || parent.g.title) ? "\n" : "")
-                              + D.hm(grid.at(0, Math.min(parent.g.from, parent.g.to))) + " – " + D.hm(grid.at(0, Math.max(parent.g.from, parent.g.to)))
+                              + D.clock(Math.min(parent.g.from, parent.g.to)) + " – " + D.clock(Math.max(parent.g.from, parent.g.to))
                         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
                         color: grid.c.text
                     }
@@ -677,16 +723,25 @@ Rectangle {
                         }
                         return []
                     }
-                    onPositionChanged: drag => {
+                    onPositionChanged: drag => { follow(drag); grid.watch(this, drag) }
+                    function follow(drag) {
+                        if (!drag.formats) {             // the hours scrolled under it
+                            const g = grid.ghost
+                            if (!g || g.kind !== "drop") return
+                            const at = Math.max(0, Math.min(23 * 60, Math.floor(drag.y / grid.hourH * 60 / grid.snap) * grid.snap))
+                            grid.ghost = Object.assign({}, g, { from: at, to: Math.min(24 * 60, at + 60) })
+                            return
+                        }
                         const items = parseDrop(drag)
                         if (!items.length) return
                         const col = grid.colAt(drag.x + grid.gutter)
                         const f = Math.max(0, Math.min(23 * 60, Math.floor(drag.y / grid.hourH * 60 / grid.snap) * grid.snap))
                         grid.ghost = { kind: "drop", col: col, from: f, to: Math.min(24 * 60, f + 60), title: items[0].title || "" }
                     }
-                    onExited: if (grid.ghost && grid.ghost.kind === "drop") grid.ghost = null
+                    onExited: { grid.dragging = null; if (grid.ghost && grid.ghost.kind === "drop") grid.ghost = null }
                     onDropped: drop => {
                         const items = parseDrop(drop)
+                        grid.dragging = null
                         if (grid.ghost && grid.ghost.kind === "drop") grid.ghost = null
                         if (!items.length) return
                         const col = grid.colAt(drop.x + grid.gutter)

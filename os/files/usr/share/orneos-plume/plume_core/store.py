@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import threading
+import unicodedata
 from pathlib import Path
 
 import system
@@ -26,8 +27,20 @@ def durable(key: str) -> bool:
 
 
 def fold(text):
-    import unicodedata
-    return unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+    """Lower case without accents, every alphabet kept (« Élodie » is found with « elodie », « Иван » with « иван »)."""
+    text = str(text or "")
+    if text.isascii():
+        return text.lower()
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch)).casefold()
+
+
+def fold_people(recipients):
+    """The names and addresses of messages.recipients (JSON, its accents escaped), folded."""
+    try:
+        people = json.loads(recipients or "[]")
+        return fold(" ".join(f"{p.get('name') or ''} {p.get('email') or ''}" for p in people))
+    except (ValueError, AttributeError, TypeError):
+        return fold(recipients)
 
 
 class StaleMailAccount(Exception):
@@ -127,6 +140,7 @@ class Store:
         self._db.execute("PRAGMA foreign_keys=ON")
         # fold(text): lower case without accents, for searches (SQLite's lower() only knows ASCII)
         self._db.create_function("fold", 1, fold, deterministic=True)
+        self._db.create_function("fold_people", 1, fold_people, deterministic=True)
         # digits(text): the digits of a number (06 12 34 56 found by « 0612 »)
         self._db.create_function("digits", 1, lambda v: "".join(ch for ch in (v or "") if ch.isdigit()),
                                  deterministic=True)
@@ -149,6 +163,11 @@ class Store:
             version = self._db.execute("PRAGMA user_version").fetchone()[0]
             for number, script in enumerate(MIGRATIONS[version:], start=version + 1):
                 self._db.executescript("BEGIN;" + script + f"PRAGMA user_version={number};COMMIT;")
+
+    def function(self, name, arguments, fn):
+        """A function of ours in SQL."""
+        with self._lock:
+            self._db.create_function(name, arguments, fn, deterministic=True)
 
     def query(self, sql, args=()):
         with self._lock:

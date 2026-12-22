@@ -61,12 +61,14 @@ Popup {
                 Layout.fillWidth: true
                 spacing: 2
                 Text {
+                    textFormat: Text.PlainText
                     text: dlg.t.cx_journal
                     font.family: "Schibsted Grotesk"; font.pixelSize: 20; font.weight: Font.DemiBold
                     color: dlg.c.text
                     Accessible.role: Accessible.Heading
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: dlg.t.cx_journal_lead
                     wrapMode: Text.Wrap
@@ -121,6 +123,7 @@ Popup {
                 width: list.width - 28
                 spacing: 2
                 Text {
+                    textFormat: Text.PlainText
                     visible: item.index === 0 || dlg.dayOf(dlg.rows[item.index - 1].at) !== dlg.dayOf(item.modelData.at)
                     Layout.topMargin: item.index === 0 ? 4 : 14
                     Layout.leftMargin: 8

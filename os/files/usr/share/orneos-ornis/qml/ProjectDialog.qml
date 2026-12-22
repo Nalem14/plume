@@ -9,6 +9,7 @@ import QtQuick.Layouts
 import "components"
 
 ODialog {
+    guard: true
     id: dlg
     property string projectId: ""        // "" : a new project
     property string moveSession: ""      // a conversation to put in the new project (« Nouveau projet… » of a chat)
@@ -66,6 +67,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.topMargin: 8
         text: app.t.project_files_where
         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -100,6 +102,7 @@ ODialog {
                             anchors.centerIn: parent
                             Icon { anchors.verticalCenter: parent.verticalCenter; name: modelData.icon; size: 13; color: seg.on ? dlg.c.famCommunicate : dlg.c.muted }
                             Text {
+                                textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: modelData.label
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: seg.on ? Font.DemiBold : Font.Medium
@@ -117,6 +120,7 @@ ODialog {
         spacing: 8
         Icon { name: dlg.kind === "drive" ? "cloud" : "folder"; size: 16; color: dlg.c.muted }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: dlg.kind === "drive" ? (dlg.drivePath || dlg.defaultDrive()) : (dlg.localPath || app.t.project_local_none)
             elide: Text.ElideMiddle
@@ -130,6 +134,7 @@ ODialog {
         }
     }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         text: dlg.kind === "drive" ? app.t.project_where_drive_lead : dlg.kind === "local" ? app.t.project_where_local_lead : app.t.project_where_none_lead
@@ -138,22 +143,28 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.topMargin: 8
         text: app.t.project_instructions
         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
         color: dlg.c.text
     }
     ScrollView {
+        id: instructionsScroll
         Layout.fillWidth: true
         Layout.preferredHeight: 150
+        contentWidth: availableWidth
         OTextArea {
             id: instructions
+            width: instructionsScroll.availableWidth
+            height: Math.max(implicitHeight, instructionsScroll.availableHeight)
             placeholderText: app.t.project_instructions_hint
             font.pixelSize: 14
             onTextChanged: if (length > 4000) remove(4000, length)
         }
     }
     Text {
+        textFormat: Text.PlainText
         Layout.alignment: Qt.AlignRight
         text: instructions.length + " / 4000"
         font.family: "JetBrains Mono"; font.pixelSize: 11
@@ -165,6 +176,7 @@ ODialog {
         text: app.t.project_memory
     }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.leftMargin: 46
         wrapMode: Text.Wrap

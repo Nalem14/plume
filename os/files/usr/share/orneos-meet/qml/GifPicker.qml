@@ -79,6 +79,7 @@ MeetMenu {
                 padding: 3
             }
             Text {
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 visible: grid.count === 0
                 text: picker.searching ? app.t.gif_loading : app.t.gif_none
@@ -86,6 +87,7 @@ MeetMenu {
             }
         }
         Text {
+            textFormat: Text.PlainText
             Layout.alignment: Qt.AlignRight
             text: app.t.gif_powered
             font.pixelSize: 10; color: theme.c.faint

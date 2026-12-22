@@ -7,6 +7,7 @@ import QtQuick.Layouts
 import "dates.js" as D
 
 ODialog {
+    guard: true
     id: dialog
     property string url
     property string linkTitle
@@ -39,6 +40,7 @@ ODialog {
     function accept() {
         if (!name.text.trim())
             return
+        time.commit()
         const due = !dated.checked ? "" : timed.checked ? D.iso(day.value) + "T" + time.value : D.iso(day.value)
         const ok = plume.addTask({ title: name.text.trim(), list: listBox.currentValue || "", due: due,
                                    priority: priority, flagged: flagged, notes: notes.text.trim(),
@@ -48,6 +50,7 @@ ODialog {
     }
 
     component Label_: Text {
+        textFormat: Text.PlainText
         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
         font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
         color: theme.c.muted
@@ -77,6 +80,7 @@ ODialog {
             spacing: 8
             Icon { Layout.leftMargin: 10; name: dialog.isMail ? "mail" : "link"; size: 16; color: theme.c.accent }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: (dialog.isMail ? plume.t.task_from_mail : plume.t.task_from_link).replace("%1", dialog.linkTitle || dialog.url)
                 elide: Text.ElideRight
@@ -84,6 +88,7 @@ ODialog {
                 color: theme.c.text
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.rightMargin: 10
                 text: plume.t.task_link_kept
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12

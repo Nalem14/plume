@@ -18,6 +18,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 
 from meet_core import api
 
+PING = 25                 # seconds between two pings; no word at all for three of them: the connection is dead
 TYPING_TTL = 15           # a « startedTyping » with no news after that: no longer shown
 
 
@@ -55,6 +56,11 @@ class Presence(QObject):
         self._refresh.setSingleShot(True)
         self._refresh.setInterval(400)
         self._refresh.timeout.connect(self.roomsChanged)
+        self._heard = 0.0             # when the server last said anything (a pong included)
+        self._join_again = 0.0        # a conversation we could not enter (offline, its lobby closed): tried again then
+        self._ping = QTimer(self)
+        self._ping.setInterval(PING * 1000)
+        self._ping.timeout.connect(self._alive)
         self._expire = QTimer(self)
         self._expire.setInterval(3000)
         self._expire.timeout.connect(self._expire_typing)
@@ -77,6 +83,8 @@ class Presence(QObject):
     def stop(self):
         self._closed = True
         self._reconnect.stop()
+        self._ping.stop()
+        self._callbacks, self._typing_on = {}, False
         talk, room = self._talk, self._room
         if self._socket is not None:
             self._send({"type": "bye", "bye": {}})
@@ -115,6 +123,9 @@ class Presence(QObject):
             socket.connected.connect(self._hello)
             socket.textMessageReceived.connect(self._receive)
             socket.disconnected.connect(lambda s=socket: self._lost(s))
+            socket.pong.connect(lambda *_: self._said())
+            self._said()
+            self._ping.start()
             self._socket = socket
             socket.open(QUrl(url))
         threading.Thread(target=lambda: self._ran.emit(lambda r=work(): then(r)), daemon=True).start()
@@ -129,10 +140,34 @@ class Presence(QObject):
             return
         socket.deleteLater()
         self._socket = None
+        self._ping.stop()
         self._connected = False
         self._room = ""
         self._sessions = {}
+        # what waited for an answer never gets it; « is typing » is told again on the next connection
+        self._callbacks, self._typing_on = {}, False
+        if self._typing:
+            self._typing = {}
+            self.typingChanged.emit()
         self._later()
+
+    def _said(self):
+        self._heard = time.time()
+
+    def _alive(self):
+        """A connection cut without a word (the computer slept, another Wi-Fi) stays « open » for ever: nothing rang at
+        once any more until Meet was started again. Asked now and then; no answer: a new one."""
+        socket = self._socket
+        if socket is None:
+            return
+        if time.time() - self._heard > PING * 3:
+            self._retry = 2000
+            self._lost(socket)
+            socket.abort()
+            return
+        socket.ping()
+        if self._connected and self._want and not self._room and time.time() > self._join_again:
+            self._enter()
 
     # ---- the protocol ------------------------------------------------------------------------------------
     def _send(self, message, callback=None):
@@ -169,6 +204,7 @@ class Presence(QObject):
         self._refresh.start()                         # what changed while we were away
 
     def _receive(self, text):
+        self._said()
         try:
             data = json.loads(text)
         except json.JSONDecodeError:
@@ -249,7 +285,8 @@ class Presence(QObject):
                 self._send({"type": "room", "room": {"roomid": "", "sessionid": ""}})
                 return
             if not nc_session:
-                self._room = ""                       # a password, the lobby, offline: no typing here
+                self._room = ""                       # a password, the lobby, offline: no typing here, tried again
+                self._join_again = time.time() + 60
                 return
             self._nc[new] = nc_session
             self._send({"type": "room", "room": {"roomid": new, "sessionid": nc_session}})

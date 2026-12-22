@@ -25,7 +25,7 @@ from ornis_core import feedback, tools
 from ornis_core.rows import Rows
 import cloud
 import system
-from ornis_chat import Chat as Client, Error, MAX_ATTACHMENTS, MAX_BYTES, about_block, attachment_kind
+from ornis_chat import Chat as Client, Error, MAX_ATTACHMENTS, MAX_BYTES, about_block, attachment_kind, clean, passing
 from ornis_voice import Dictation
 import ornis_limits
 
@@ -71,6 +71,27 @@ def _when(ts, lang):
     return f"{day} {hour}"
 
 
+class _Answered:
+    """The cloud's client of one account. Another account connected while a call was on its way: its answer is nobody's
+    any more, and the thread that waited for it ends there (SystemExit is silent in a thread)."""
+
+    def __init__(self, app, account):
+        self._app, self._who, self._real = app, account[:2], Client(*account)
+
+    def __getattr__(self, name):
+        call = getattr(self._real, name)
+        if not callable(call):
+            return call
+
+        def run(*args, **kwargs):
+            try:
+                return call(*args, **kwargs)
+            finally:
+                if (self._app.account() or ("", ""))[:2] != self._who:
+                    raise SystemExit
+        return run
+
+
 class Chat(QObject):
     changed = Signal()             # list, open conversation, state
     streamChanged = Signal()       # the reply being written
@@ -82,6 +103,7 @@ class Chat(QObject):
     replied = Signal()             # a reply arrived (the view scrolls, the window may notify)
     laterChanged = Signal()        # the messages written while Ornis answers, sent one by one after the reply
     laterReturned = Signal(str)    # stopped: what was waiting goes back into the box
+    draftsChanged = Signal()       # what is typed was given back or belongs to another account: the box reads it again
     _stepsRead = Signal(str, "QVariantList")
     _shared = Signal(str)            # the public link of a conversation shared (copied, said)
     problem = Signal(str)          # a refusal to show (toast)
@@ -103,6 +125,11 @@ class Chat(QObject):
     _forked = Signal(str, str, object, str)   # new session id, its title, the conversation so far, or a problem
     _ephemeralKept = Signal(str)   # an ephemeral conversation not deleted (offline): tried again at the next start
     _transcript = Signal(str, str, str)
+    _created = Signal(object)      # the new conversation of a question (its turn) exists in the cloud
+    _unsent_ = Signal(object, str) # a question that did not reach the cloud (its turn), why
+    _leave = Signal(str)           # an ephemeral conversation left before the cloud had made it: forgotten now
+    _relist = Signal()             # the list again (asked from a thread)
+    _profileSaved = Signal(object, int)   # the change of the profile sent, the HTTP status of a refusal (0: taken, -1: away)
     _pinned = Signal(object, int, str)
     badgeChanged = Signal(int)     # conversations with answers not read yet (dock, Plume's rail)
     workChanged = Signal()         # the Work mode: chosen, its estimate, the jobs, the one open
@@ -143,6 +170,18 @@ class Chat(QObject):
         self.changed.connect(self._rows_later)
         self._app = app
         self._t = app.t
+        self._who = self._account_key()
+        self._place = 0               # grows each time another conversation is shown: an answer knows if its view is left
+        self._turn = None             # the question being sent (_send)
+        self._unsent = {}             # conversation ("": a new one) → its question that did not reach the cloud
+        self._boxes = {}              # conversation → the files and links waiting in its box while another is open
+        self._gone = set()            # conversations deleted here: an older list of the cloud does not bring them back
+        self._drafts = self._read_drafts()
+        self._drafts_due = QTimer(self)
+        self._drafts_due.setSingleShot(True)
+        self._drafts_due.setInterval(800)
+        self._drafts_due.timeout.connect(self._write_drafts)
+        self._profile_due = {}        # what was changed in « Personnaliser Ornis » and is not in the cloud yet
         self.projects = None              # the Work mode's projects (ornis_core/projects.py), set by bundle.py
         self._new_project = ""            # the project of the new conversation being written
         self._state = "loading"
@@ -203,18 +242,20 @@ class Chat(QObject):
                              (self._slashesFetched, self._on_slashes), (self._contextFetched, self._on_context),
                              (self._screenshotDone, self._on_screenshot), (self._ephemeralKept, self._keep_ephemeral),
                              (self._archivedFetched, self._on_archived), (self._votesFetched, self._on_votes),
-                             (self._forked, self._on_forked), (self._consentAsked, self._on_consent)):
+                             (self._forked, self._on_forked), (self._consentAsked, self._on_consent),
+                             (self._created, self._on_created), (self._unsent_, self._on_unsent),
+                             (self._leave, self._forget), (self._relist, self._refresh_quietly),
+                             (self._profileSaved, self._on_profile_saved)):
             signal.connect(slot, Qt.ConnectionType.QueuedConnection)
         # dictation and reading aloud (ornis_voice): the box gets the text, a refusal is a toast
         self._voice = Dictation(self._dictated, self._t, getattr(app, "lang", "fr")[:2], self)
         self._voice.failed.connect(self.problem.emit)
-        app.accountChanged.connect(self.refresh)
+        app.accountChanged.connect(self._on_account)
         app.computerChanged.connect(self.changed.emit)
         self.changed.connect(self.workChanged.emit)      # the open conversation's job follows it
         self._target = ""                 # what Ornis has written so far (the cloud); _stream catches up with it
         self._loading = False             # a conversation opened for the first time, its messages on their way
         self._seen_messages = {}          # conversation → its last messages: opened again, shown at once (30 at most)
-        app.accountChanged.connect(self._seen_messages.clear)
         self._reveal = QTimer(self)       # the text unrolls smoothly instead of jumping by the cloud's steps
         self._reveal.setInterval(30)
         self._reveal.timeout.connect(self._unroll)
@@ -237,7 +278,83 @@ class Chat(QObject):
     # ---- helpers -------------------------------------------------------------------------------------------
     def _client(self):
         account = self._app.account()
-        return Client(*account) if account else None
+        return _Answered(self._app, account) if account else None
+
+    def _account_key(self):
+        return tuple((self._app.account() or ("", ""))[:2])
+
+    def _on_account(self):
+        """Another account (or none): nothing of the previous one stays on screen, nor is sent for the new one."""
+        who = self._account_key()
+        if who != self._who:
+            self._who = who
+            if self._turn:
+                self._turn["stopped"] = True
+            if self._consent:
+                self._answer_consent("deny", "")
+            for timer in (self._reveal, self._job_timer):
+                timer.stop()
+            self._run += 1
+            self._place += 1
+            self._sessions, self._messages, self._pending, self._jobs, self._task_sessions, self._scheduled_rows = [], [], [], [], [], []
+            self._files, self._links, self._later, self._mentions = [], [], [], []
+            self._unsent, self._boxes, self._doomed, self._unread, self._seen_messages, self._known = {}, {}, {}, {}, {}, {}
+            self._inflight, self._profile, self._profile_due, self._estimate, self._context, self._steps_of = {}, {}, {}, {}, {}, {}
+            self._gone, self._turn, self._about, self._quota_info, self._unread_seen = set(), None, None, None, None
+            self._profile_asked = self._reloading = False
+            self._usage_info = self._region_info = None
+            self._drive_cache = (0.0, [])
+            self._current, self._task, self._stream, self._target, self._reasoning, self._error = "", "", "", "", "", ""
+            self._busy = self._loading = self._remembered = self._slow = self._ephemeral_next = False
+            self._working, self._computer, self._new_project, self._new_mode, self._work_mode = [], None, "", "agent", ""
+            self._pin_rev += 1
+            self._archive_rev = self.__dict__.get("_archive_rev", 0) + 1
+            self._vote_rev = self.__dict__.get("_vote_rev", 0) + 1
+            self._state = "loading"
+            self._drafts = {}
+            self._write_drafts()
+            for signal in (self.changed, self.streamChanged, self.filesChanged, self.laterChanged, self.mentionsChanged,
+                           self.profileChanged, self.contextChanged, self.quotaChanged, self.usageChanged, self.regionChanged,
+                           self.scheduledChanged, self.draftsChanged):
+                signal.emit()
+            self.refreshBadge()
+        self.refresh()
+
+    # ---- what is typed: kept per conversation, on this computer, until it is sent (also once Ornis is closed) --------
+    DRAFTS = system.STATE / "ornis-drafts.json"
+
+    def _read_drafts(self):
+        try:
+            kept = json.loads(self.DRAFTS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        mine = kept.get("drafts") if isinstance(kept, dict) and kept.get("account") == list(self._who) else None
+        return {str(k): str(v) for k, v in mine.items()} if isinstance(mine, dict) else {}
+
+    def _write_drafts(self):
+        self._drafts_due.stop()
+        ephemeral = set(self._app.pref("ephemeral") or [])
+        kept = {k: v for k, v in self._drafts.items() if k not in ephemeral and not (k == "" and self._ephemeral_next)}
+        try:
+            system.private_write(self.DRAFTS, json.dumps({"account": list(self._who), "drafts": kept}, ensure_ascii=False))
+        except OSError:
+            pass
+
+    @Slot(str, result=str)
+    def draft(self, session_id):
+        return self._drafts.get(str(session_id or ""), "")
+
+    @Slot(str, str)
+    def keepDraft(self, session_id, text):
+        session_id, text = str(session_id or ""), str(text or "")
+        if self._drafts.get(session_id, "") == text or session_id in self._gone:
+            return
+        self._drafts.pop(session_id, None)
+        if text.strip():
+            self._drafts[session_id] = text
+            while len(self._drafts) > 100:
+                self._drafts.pop(next(iter(self._drafts)))
+        self._drafts_due.start()
 
     def _bg(self, fn):
         threading.Thread(target=fn, daemon=True).start()
@@ -248,6 +365,8 @@ class Chat(QObject):
             fn = self._posts.get()
             try:
                 fn()
+            except SystemExit:         # another account meanwhile (_Answered)
+                pass
             except Exception:  # noqa: BLE001
                 traceback.print_exc()
 
@@ -419,7 +538,7 @@ class Chat(QObject):
         if self._busy:
             return
         self.setAskMode("agent")
-        self._send(self._t["plan_run_message"], [])
+        self._send(self._t["plan_run_message"], [], box={})
 
     # ---- context: what each question carries, « /compact » ----------------------------------------------------------
     @Property("QVariantMap", notify=contextChanged)
@@ -472,7 +591,7 @@ class Chat(QObject):
         if not self._current or not any(m["role"] == "assistant" for m in self._messages):
             self.problem.emit(self._t["context_nothing"])
             return
-        self._send("/compact", [], mode="compact")
+        self._send("/compact", [], mode="compact", box={})
 
     @Property(int, notify=changed)
     def count(self):
@@ -588,14 +707,17 @@ class Chat(QObject):
 
     def _poll_job(self):
         client, sid = self._client(), self._current
-        if client is None or not sid:
+        if client is None or not sid or time.time() < self.__dict__.get("_job_asked", 0):
             return
+        self._job_asked = time.time() + 20           # a slow cloud: one question at a time, not one every 2 s
 
         def work():
             try:
                 self._jobFetched.emit(sid, client.work_job(sid))
             except Error:
                 pass
+            finally:
+                self._job_asked = 0
         self._bg(work)
 
     def _on_job(self, sid, job):
@@ -642,14 +764,16 @@ class Chat(QObject):
         self._bg(work)
 
     def _on_profile(self, profile):
-        self._profile = profile or {}
+        if (profile or {}).get("failed") and self._profile.get("name") is not None:
+            return                      # already read: a cloud that does not answer now takes nothing away
+        self._profile = dict(profile or {}, **self._profile_due) if not (profile or {}).get("failed") else {"failed": True}
         self.profileChanged.emit()
         if getattr(self, "_slash_query", None) is not None:      # the « / » menu open: the user's commands join it
             self.searchSlashes(self._slash_query)
 
     @Slot("QVariantMap")
     def saveProfile(self, change):
-        """Kept at once here; only a refusal comes back."""
+        """Kept at once here; the cloud away, it is sent again by itself; only a refusal comes back."""
         client = self._client()
         if client is None:
             return
@@ -657,18 +781,38 @@ class Chat(QObject):
         if "commands" in change:          # QML hands a list of maps: plain dicts for the JSON
             change["commands"] = [{"name": str(c.get("name") or ""), "text": str(c.get("text") or "")}
                                   for c in (change["commands"] or []) if hasattr(c, "get")]
-        before = dict(self._profile)
         self._profile = dict(self._profile, **change)
+        self._profile_due = dict(self._profile_due, **change)
         self.profileChanged.emit()
         self._app.toast.emit(self._t["commands_saved" if set(change) == {"commands"} else "profile_saved"])
+        self._send_profile()
+
+    def _send_profile(self):
+        """What is not in the cloud yet, in one call at a time: two savings close together never cross."""
+        client = self._client()
+        if client is None or not self._profile_due or getattr(self, "_profile_going", False):
+            return
+        change = dict(self._profile_due)
+        self._profile_going = True
 
         def work():
             try:
                 client.save_profile(change)
-            except Error:
-                self._profileFetched.emit(before)
-                self._failed.emit(self._t["profile_failed"])
+                self._profileSaved.emit(change, 0)
+            except Error as error:
+                self._profileSaved.emit(change, -1 if passing(error.code) else error.code)
+            finally:
+                self._profile_going = False
         self._bg(work)
+
+    def _on_profile_saved(self, change, status):
+        if status == -1:
+            return                      # sent again at the next refresh
+        self._profile_due = {k: v for k, v in self._profile_due.items() if k in change and v != change[k] or k not in change}
+        if status:                      # refused: the cloud's own again
+            self.problem.emit(self._t["profile_failed"])
+            self.loadProfile()
+        self._send_profile()
 
     @Slot(str, str)
     def forget(self, kind, item_id):
@@ -677,7 +821,6 @@ class Chat(QObject):
         if client is None:
             return
         key = "memories" if kind == "memory" else "remembered"
-        before = dict(self._profile)
         self._profile = dict(self._profile, **{key: [m for m in self._profile.get(key) or [] if str(m.get("id")) != str(item_id)]})
         self.profileChanged.emit()
         if kind != "memory" and str(item_id) == self._current:
@@ -691,22 +834,24 @@ class Chat(QObject):
                 else:
                     client.forget_remembered(item_id)
             except Error:
-                self._profileFetched.emit(before)
                 self._failed.emit(self._t["profile_failed"])
+                self.loadProfile()
         self._bg(work)
 
-    @Slot(str)
+    @Slot(str, result=bool)
     def sendWork(self, text):
-        """The question that starts a Work job or a deep research (the agent asks the cloud for it: paid plans only)."""
-        kind = self._work_mode or "work"
+        """The question that starts a Work job or a deep research (the agent asks the cloud for it: paid plans only).
+        False: it could not leave, the box keeps it."""
+        if not self._send(text, [], None, self._work_mode or "work"):
+            return False
         self._work_mode = ""
         self.workChanged.emit()
-        self._send(text, [], None, kind)
+        return True
 
     @Slot()
     def resumeWork(self):
         """A stopped job goes on where it was (its plan and steps done are kept): the agent reads them first."""
-        self._send(self._t["work_resume_message"], [])
+        self._send(self._t["work_resume_message"], [], box={})
 
     @Property(int, notify=changed)
     def unreadCount(self):
@@ -798,7 +943,7 @@ class Chat(QObject):
             all_.pop(next(iter(all_)))
         try:
             self.VERSIONS.parent.mkdir(parents=True, exist_ok=True)
-            self.VERSIONS.write_text(json.dumps(all_, ensure_ascii=False))
+            system.private_write(self.VERSIONS, json.dumps(all_, ensure_ascii=False))
         except OSError:
             pass
 
@@ -986,6 +1131,7 @@ class Chat(QObject):
         archived_dirty, archived = bool(self._app.pref("archived_dirty")), list(self._app.pref("archived") or [])
         vote_rev = self.__dict__.get("_vote_rev", 0)
         archive_rev = self.__dict__.get("_archive_rev", 0)
+        self._send_profile()
         if first:                       # ephemeral conversations left behind (the app closed, offline): gone now
             for session_id in list(self._app.pref("ephemeral") or []):
                 if session_id != self._current:
@@ -1122,6 +1268,7 @@ class Chat(QObject):
                 self._state = "offline_first" if problem == "offline" else "error_first"
                 self.changed.emit()
             return
+        rows = [s for s in rows if s["id"] not in self._gone]       # deleted here, while this list was on its way
         first = self._state != "ready"
         if not first and rows == self._sessions:
             return                      # coming back to Ornis: the same list, nothing to redraw
@@ -1141,14 +1288,25 @@ class Chat(QObject):
     @Slot(str)
     def open(self, session_id):
         session_id = str(session_id or "")
-        if session_id == self._current and self._messages:
+        if session_id == self._current and self._messages and session_id:
             return
         if self._current and self._current != session_id and self._current in (self._app.pref("ephemeral") or []):
             self._forget(self._current)          # an ephemeral conversation left: gone, in the cloud too
+        left = self._unsent.pop("", None) if not self._current else None
+        if left:                                 # a first question that never left: back in the box of a new conversation
+            self._give_back(left)
+        self._place += 1
         self._ephemeral_next = False
         self._remember_messages()
         if getattr(self, "_later", None):
             self._clear_later(give_back=True)
+        if session_id != self._current:          # each conversation keeps the files and links of its box
+            mine = (self._files, list(getattr(self, "_links", [])))
+            self._boxes.pop(self._current, None)
+            if any(mine) and self._current not in self._gone:
+                self._boxes[self._current] = mine
+            self._files, self._links = self._boxes.pop(session_id, ([], []))
+            self.filesChanged.emit()
         cached = self._seen_messages.get(session_id) if session_id else None
         # already seen: shown at once, the cloud is read again behind; else a skeleton until its messages arrive
         self._loading = bool(session_id) and cached is None
@@ -1158,6 +1316,10 @@ class Chat(QObject):
         self._reveal.stop()
         self._target = ""
         self._busy, self._stream, self._working, self._error, self._slow = False, "", [], "", False
+        self._live_steps, self._reasoning, self._computer, self._turn = [], "", None, None
+        if session_id in self._unsent:           # its question is still here, to be sent again
+            self._messages = self._with_unsent(session_id, self._messages)
+            self._error = self._unsent[session_id]["problem"]
         self._app.setPref("session", session_id)
         self._app.activateSessionWorkspace(session_id)      # its project, or none: never the previous one's
         self._context = {}
@@ -1197,10 +1359,6 @@ class Chat(QObject):
 
     def _on_opened(self, session_id, messages, status, problem):
         self._reloading = False
-        if session_id == "__new__":
-            if not self._current and self._busy:
-                self._adopt(messages)
-            return
         if session_id != self._current:
             return
         if self._loading:
@@ -1210,7 +1368,7 @@ class Chat(QObject):
             self._error = problem
             self.streamChanged.emit()
             return
-        self._messages = messages
+        self._messages = self._with_unsent(session_id, messages)
         self._pending = status["pending"]
         self._remembered = status["remembered"]
         self.changed.emit()
@@ -1236,9 +1394,9 @@ class Chat(QObject):
             self.setUiMode("agent")
         self.changed.emit()
 
-    def _forget(self, session_id, wait=False):
+    def _forget(self, session_id):
         self._sessions = [s for s in self._sessions if s["id"] != session_id]
-        self._seen_messages.pop(session_id, None)
+        self._drop_traces(session_id)
         client = self._client()
         if client is None:
             return                              # kept in the list: deleted at the next start
@@ -1248,16 +1406,17 @@ class Chat(QObject):
             try:
                 client.delete(session_id)
             except Error as error:
-                if error.code == 0:             # offline: back in the list, deleted at the next start
-                    if wait:
-                        self._keep_ephemeral(session_id)
-                    else:
-                        self._ephemeralKept.emit(session_id)
-        if wait:
-            work()
-        else:
-            self._bg(work)
+                if passing(error.code):         # the cloud away: back in the list, deleted at the next start
+                    self._ephemeralKept.emit(session_id)
+        self._bg(work)
         self.changed.emit()
+
+    def _drop_traces(self, session_id):
+        """A conversation deleted: nothing of it stays on this computer."""
+        self._gone.add(session_id)
+        for kept in (self._seen_messages, self._boxes, self._unsent, self._drafts):
+            kept.pop(session_id, None)
+        self._drafts_due.start()
 
     def _keep_ephemeral(self, session_id):
         self._app.setPref("ephemeral", list(self._app.pref("ephemeral") or []) + [session_id])
@@ -1310,15 +1469,44 @@ class Chat(QObject):
         if path:
             self._app.useWorkspace(path)
 
-    @Slot(str)
+    @Slot(str, result=bool)
     def send(self, text):
+        """False: nothing was taken (the box keeps its text)."""
         text = (text or "").strip()
-        if self._busy and text:          # written while Ornis answers: sent after the reply, as in Claude Code
-            self._later = list(getattr(self, "_later", [])) + [text]
+        unsent = self._current in self._unsent
+        if (self._busy or unsent) and text:   # written while Ornis answers: sent after the reply, as in Claude Code
+            box = self._take_box()
+            if box is None:
+                return False
+            self._later = list(getattr(self, "_later", [])) + [dict(box, text=text)]
             self._later_for = self._current
             self.laterChanged.emit()
-            return
-        self._send(text, [])
+            if not self._busy:           # the question before it did not leave: it goes first
+                self.retry()
+            return True
+        return self._send(text, [])
+
+    def _take_box(self):
+        """What is in the box besides the text (files, links, what Plume has open), taken out of it; None when a file
+        could not be uploaded (said)."""
+        if any(f["state"] == "failed" for f in self._files):
+            self.problem.emit(self._t["attach_not_ready"])
+            return None
+        box = {"files": list(self._files), "links": list(getattr(self, "_links", [])), "about": getattr(self, "_about", None)}
+        self._inflight.update({f["key"]: f for f in box["files"] if f["state"] == "uploading"})
+        if any(box.values()):
+            self._files, self._links, self._about = [], [], None
+            self.filesChanged.emit()
+        return box
+
+    def _put_back(self, box):
+        """Its files and links are in the box again."""
+        for f in box.get("files") or []:
+            self._inflight.pop(f["key"], None)
+        self._files = list(box.get("files") or []) + self._files
+        self._links = list(box.get("links") or []) + list(getattr(self, "_links", []))
+        self._about = getattr(self, "_about", None) or box.get("about")
+        self.filesChanged.emit()
 
     @Property("QVariantList", notify=streamChanged)
     def liveSteps(self):
@@ -1355,7 +1543,7 @@ class Chat(QObject):
     @Property("QVariantList", notify=laterChanged)
     def later(self):
         """The messages waiting for the reply being written (this conversation's only)."""
-        return list(getattr(self, "_later", []))
+        return [m["text"] for m in getattr(self, "_later", [])]
 
     @Slot(int)
     def dropLater(self, index):
@@ -1370,10 +1558,11 @@ class Chat(QObject):
         """« Modifier »: out of the queue, back into the box."""
         later = list(getattr(self, "_later", []))
         if 0 <= index < len(later):
-            text = later.pop(index)
+            box = later.pop(index)
             self._later = later
             self.laterChanged.emit()
-            self.laterReturned.emit(text)
+            self._put_back(box)
+            self.laterReturned.emit(box["text"])
 
     @Slot(int)
     def sendLaterNow(self, index):
@@ -1381,30 +1570,32 @@ class Chat(QObject):
         later = list(getattr(self, "_later", []))
         if not 0 <= index < len(later):
             return
-        text = later.pop(index)
+        box = later.pop(index)
         self._later = []                     # stop() gives the queue back to the box: kept here instead
         if self._busy:
             self.stop()
         self._later, self._later_for = later, self._current
         self.laterChanged.emit()
-        self._send(text, [])
+        self._send(box["text"], [], box=box)
 
     def _clear_later(self, give_back=False):
         later = list(getattr(self, "_later", []))
         self._later = []
         self.laterChanged.emit()
         if give_back and later:
-            self.laterReturned.emit("\n\n".join(later))
+            for box in reversed(later):
+                self._put_back(box)
+            self.laterReturned.emit("\n\n".join(m["text"] for m in later))
 
     def _send_later(self):
         """The reply is there (and asks nothing): the next waiting message goes."""
         later = list(getattr(self, "_later", []))
         if not later or self._busy or self._pending or getattr(self, "_later_for", None) not in (self._current, ""):
             return
-        text = later.pop(0)
+        box = later.pop(0)
         self._later = later
         self.laterChanged.emit()
-        self._send(text, [])
+        self._send(box["text"], [], box=box)
 
     # ---- attachments -------------------------------------------------------------------------------------------
     def _check(self, name, size):
@@ -1516,6 +1707,7 @@ class Chat(QObject):
 
     @Slot()
     def clearMentions(self):
+        self._mention_rev += 1           # an answer still on its way does not open the menu again
         if self._mentions:
             self._mentions = []
             self.mentionsChanged.emit()
@@ -1578,6 +1770,8 @@ class Chat(QObject):
                 if sync_dir.is_dir():
                     matches = []
                     for f in sync_dir.rglob("*") if q else sync_dir.iterdir():
+                        if rev != self._mention_rev:      # one more letter typed: this search is of no use
+                            return
                         if f.name.startswith("."):
                             continue
                         if f.is_file() and attachment_kind(f.name) and (not q or q in f.name.lower()):
@@ -1630,6 +1824,8 @@ class Chat(QObject):
 
     @Slot()
     def clearSlashes(self):
+        self._slash_rev += 1
+        self._slash_query = None
         if self._slashes:
             self._slashes = []
             self.slashesChanged.emit()
@@ -1750,7 +1946,8 @@ class Chat(QObject):
         if mime.hasUrls() and any(u.isLocalFile() for u in mime.urls()):
             self.addFiles([u for u in mime.urls() if u.isLocalFile()])
             return True
-        if mime.hasImage():
+        # Word, Excel and other apps put a picture of the copied text beside it: the text is what is meant
+        if mime.hasImage() and not (mime.hasText() and mime.text().strip()):
             image = QGuiApplication.clipboard().image()
             if image.isNull():
                 return False
@@ -1801,26 +1998,22 @@ class Chat(QObject):
         self._about = {k: str(item.get(k) or "") for k in ("kind", "label", "icon", "text")} if item.get("text") else None
         self.filesChanged.emit()
 
-    def _with_links(self, text):
+    def _with_links(self, text, box):
         """The message as the agent reads it: the chosen skills and MCP servers first, the linked files after,
         then what Plume has open (once: the next question asks again only if something else is chosen)."""
-        about = getattr(self, "_about", None)
+        about = box.get("about")
         if about:
-            self._about = None
-            self.filesChanged.emit()
             text = text + about_block(about["label"], about["text"])
         resume = getattr(self, "_resume", {}).pop(self._current, None)
         if resume:                       # a branch's first question: the conversation it came from, read by the agent
             text = text + about_block(resume["label"], resume["text"], limit=12000)
-        links = list(getattr(self, "_links", []))
+        links = box.get("links")
         if not links:
             return text
         head = "".join(f"[Skill: {l['value']}] " if l["kind"] == "skill" else f"[MCP: {l['value']}] " if l["kind"] == "mcp" else ""
                        for l in links)
         paths = [l["value"] for l in links if l["kind"] in ("local_file", "local_folder")]
         tail = ("\n\n" + self._t["links_joined"] + " " + ", ".join(f"`{p}`" for p in paths)) if paths else ""
-        self._links = []
-        self.filesChanged.emit()
         return head + text + tail
 
     @Slot(str)
@@ -1915,26 +2108,32 @@ class Chat(QObject):
         if answer and not any(m["role"] == "human" for m in self._messages[at + 1:]):   # only the answer to this question
             self._keep_version(sum(1 for m in self._messages[:at] if m["role"] == "human"), answer, self._messages[at]["content"])
         files = list(self._messages[at].get("attachments") or [])     # the files of the question stay with it
+        if self._client() is None:
+            return
+        self._unsent.pop(self._current, None)
         self._messages = self._messages[:at]
         self._send(text, drop, files)
 
-    def _send(self, text, drop, kept=None, work=False, mode=None):
+    def _send(self, text, drop, kept=None, work=False, mode=None, box=None):
+        """The question, shown at once, then sent (_post). `box`: the files and links that waited with it (a queued
+        message); by default those of the box. False when there is nothing to send or it cannot leave (the box keeps it)."""
         text = (text or "").strip()
         client = self._client()
-        entries = list(self._files) if kept is None else []
+        if client is None or self._busy or not (text or kept or box or self._files):
+            return False
+        if kept is not None:
+            box = {}
+        elif box is None:
+            box = self._take_box()
+            if box is None:
+                return False
+        entries = list(box.get("files") or [])
         files = kept if kept is not None else [{"file_id": f["file_id"], "type": "Image" if f["kind"] == "image" else "File",
                                                  "name": f["name"], "thumb": f["thumb"]} for f in entries]
-        if (not text and not files) or client is None or self._busy:
-            return
-        about = (getattr(self, "_about", None) or {}).get("label", "") if kept is None else ""
-        sent = self._with_links(text) if kept is None else text
-        if any(f["state"] == "failed" for f in entries):
-            self.problem.emit(self._t["attach_not_ready"])
-            return
-        if entries:                     # sent now; uploads still running are waited for in the background
-            self._inflight.update({f["key"]: f for f in entries if f["state"] == "uploading"})
-            self._files = []
-            self.filesChanged.emit()
+        if not text and not files:
+            return False
+        about = (box.get("about") or {}).get("label", "")
+        sent = self._with_links(text, box) if kept is None else text
         session_id = self._current
         if mode is None:
             mode = "plan" if not work and self.askMode == "plan" else ""
@@ -1945,48 +2144,174 @@ class Chat(QObject):
         if remember:
             self._remembered = True
         # shown at once; the cloud keeps it
-        self._messages = self._messages + [{"id": f"local-{time.time()}", "role": "human", "content": text,
-                                            "timestamp": int(time.time()), "sources": [], "attachments": files,
-                                            "plan": mode == "plan", "compact": mode == "compact", "about": about}]
+        turn = {"session": session_id, "text": text, "sent": sent, "files": files, "entries": entries, "box": box, "drop": list(drop),
+                "work": work, "mode": mode, "project": project, "first": first, "ephemeral": ephemeral, "remember": remember,
+                "after": self._last_id(), "asked": False, "local": {
+                    "id": f"local-{time.time()}", "role": "human", "content": text, "timestamp": int(time.time()), "sources": [],
+                    "attachments": files, "plan": mode == "plan", "compact": mode == "compact", "about": about}}
+        self._messages = self._messages + [turn["local"]]
+        self._go(turn)
+        return True
+
+    def _last_id(self):
+        return max((int(m["id"]) for m in self._messages if str(m.get("id", "")).isdigit()), default=0)
+
+    def _go(self, turn):
+        """Sent in the order written: each in its own thread, a message stopped at once could reach the cloud after the
+        next one (« Envoyer maintenant », 18/12); waiting for the answer stays apart."""
         self._pending = []
         self._start_busy()
-        self._work_sent = session_id if work else None
+        self._decided = None
+        turn.update(run=self._run, place=self._place, stopped=False, forget=False)
+        self._turn = turn
+        self._work_sent = turn["session"] if turn["work"] else None
         self.changed.emit()
-        run = self._run
-        if work:
+        if turn["work"]:
             self._job_timer.start()
+        client = self._client()
+        self._posts.put(lambda: self._post(client, turn))
 
-        def post():
-            nonlocal session_id
-            try:
-                if not session_id:
-                    session_id = client.new_session()
-                    if remember:
-                        try:
-                            client.remember(session_id, True)
-                        except Error:
-                            pass
-                    self._opened.emit("__new__", session_id, None, "")
-                for message_id in drop:          # an edited question: it and what followed go
-                    client.delete_message(session_id, message_id)
-                deadline = time.time() + 300
-                while any(f["state"] == "uploading" for f in entries) and time.time() < deadline:
-                    time.sleep(0.2)
-                if entries:
-                    if any(f["state"] != "ready" for f in entries):
-                        self._failed.emit(self._t["attach_not_ready"])
-                        self._finished.emit(run, "failed", None)
-                        return
-                    files[:] = [dict(a, file_id=f["file_id"]) for a, f in zip(files, entries)]
-                task = client.send(session_id, sent, first, files, work, mode, project, fast=self._app.pref("reasoning") == "fast" or not self.paid,
-                                   ephemeral=ephemeral)
-            except Error as error:
-                self._finished.emit(run, "offline" if error.code == 0 else "failed", None)
-                return
-            self._bg(lambda: self._wait(client, run, session_id, task))
-        # sent in the order written: each in its own thread, a message stopped at once could reach the cloud after the
-        # next one (« Envoyer maintenant », 18/12); waiting for the answer stays apart
-        self._posts.put(post)
+    def _post(self, client, turn):
+        entries, files = turn["entries"], turn["files"]
+        try:
+            if not turn["session"]:
+                turn["session"] = client.new_session()
+                if turn["remember"]:
+                    try:
+                        client.remember(turn["session"], True)
+                    except Error:
+                        pass
+                self._created.emit(turn)
+            session_id = turn["session"]
+            while turn["drop"]:              # an edited question: it and what followed go
+                client.delete_message(session_id, turn["drop"][0])
+                turn["drop"].pop(0)
+            deadline = time.time() + 300
+            while any(f["state"] == "uploading" for f in entries) and time.time() < deadline:
+                time.sleep(0.2)
+            if entries:
+                if any(f["state"] != "ready" for f in entries):
+                    self._failed.emit(self._t["attach_not_ready"])
+                    self._unsent_.emit(turn, "failed")
+                    return
+                files[:] = [dict(a, file_id=f["file_id"]) for a, f in zip(files, entries)]
+            task = self._arrived(client, turn) if turn["asked"] else None
+            turn["asked"] = True             # from here on, an answer lost on the way does not mean it did not arrive
+            task = task or client.send(session_id, turn["sent"], turn["first"], files, turn["work"], turn["mode"], turn["project"],
+                                       fast=self._app.pref("reasoning") == "fast" or not self.paid, ephemeral=turn["ephemeral"])
+        except Error as error:
+            problem = "offline" if error.code == 0 else "failed"
+            if error.posted:                 # in the cloud: only its answer did not start (« Réessayer » asks for it)
+                self._finished.emit(turn["run"], problem, None)
+            else:
+                self._unsent_.emit(turn, problem)
+            return
+        if turn["stopped"] or turn["forget"]:         # « Arrêter » before the cloud had taken it: its answer is not written
+            client.cancel(task)
+            if turn["forget"]:
+                self._leave.emit(session_id)
+            return
+        self._bg(lambda: self._wait(client, turn["run"], session_id, task))
+
+    @staticmethod
+    def _arrived(client, turn):
+        """The task of the answer when a question sent before, whose answer was lost on the way, had reached the cloud after
+        all: never asked twice. None when it had not."""
+        rows = client.messages(turn["session"])
+        at = next((i for i, m in enumerate(rows) if m["role"] == "human" and m["id"].isdigit() and int(m["id"]) > turn["after"]
+                   and m["content"] == clean(turn["sent"])), None)
+        if at is None:
+            return None
+        task = client.check_session(turn["session"]).get("task") or (rows[at + 1]["task"] if len(rows) > at + 1 else "")
+        return str(task) if task and str(task) != "0" else client.generate(turn["session"])
+
+    def _on_created(self, turn):
+        """The new conversation has its id: it becomes the open one (its messages are already here), unless another one
+        was opened meanwhile."""
+        session_id = turn["session"]
+        here = not self._current and turn["place"] == self._place
+        if turn["mode"] == "plan":
+            self._app.setSessionMode(session_id, "plan")
+        if turn["ephemeral"]:
+            self._app.setPref("ephemeral", list(self._app.pref("ephemeral") or []) + [session_id])
+        if here:
+            self._current = session_id
+            self._app.setPref("session", session_id)
+            self._new_project, self._ephemeral_next = "", False
+            if turn["work"]:
+                self._work_sent = session_id
+            if "" in self._drafts:            # what is typed since then stays in this box
+                self.keepDraft(session_id, self._drafts[""])
+                self.keepDraft("", "")
+        elif turn["ephemeral"]:               # left before it existed: forgotten once the cloud has done with it
+            turn["forget"] = True
+        if turn["project"] and self.projects:
+            self.projects.assign(session_id, turn["project"])
+        named = " ".join(turn["text"].split())
+        self._sessions = [{"id": session_id, "title": named if len(named) <= 60 else named[:58].rstrip() + "…",
+                           "timestamp": int(time.time()), "remembered": turn["remember"], "scheduled": False, "pending": False}] + self._sessions
+        self.changed.emit()
+
+    # ---- a question that did not reach the cloud: it stays, « Réessayer » sends it, « Modifier » gives it back ------
+    @Property(bool, notify=changed)
+    def unsent(self):
+        return self._current in self._unsent
+
+    def _on_unsent(self, turn, problem):
+        turn["problem"] = problem
+        session_id = turn["session"]
+        if self._turn is turn:
+            self._turn = None
+        if turn["forget"]:
+            self._forget(session_id)
+            return
+        if session_id != self._current or not session_id and turn["place"] != self._place:   # another one is open
+            if session_id:
+                self._unsent[session_id] = turn
+            else:
+                self._give_back(turn)
+            return
+        self._unsent[session_id] = turn
+        if turn["run"] == self._run:
+            self._on_finished(turn["run"], problem, None)
+        else:                                # stopped meanwhile
+            self._error = problem
+            self.streamChanged.emit()
+        self._messages = self._with_unsent(session_id, self._messages)
+        self.changed.emit()
+
+    def _with_unsent(self, session_id, messages):
+        turn = self._unsent.get(session_id)
+        if not turn:
+            return messages
+        return [m for m in messages if m["id"] not in turn["drop"] and m["id"] != turn["local"]["id"]] + [turn["local"]]
+
+    def _give_back(self, turn):
+        """Its text and files return to the box of its conversation, before what is already typed there."""
+        session_id = turn["session"]
+        now = self._drafts.get(session_id, "")
+        if not now.startswith(turn["text"]):
+            self.keepDraft(session_id, turn["text"] + ("\n\n" + now if now.strip() else ""))
+        if session_id == self._current:
+            self._put_back(turn["box"])
+        else:
+            files, links = self._boxes.get(session_id, ([], []))
+            self._boxes[session_id] = (list(turn["box"].get("files") or []) + files, list(turn["box"].get("links") or []) + links)
+        self.draftsChanged.emit()
+
+    @Slot()
+    def takeBack(self):
+        """« Modifier » beside a question that did not leave."""
+        turn = self._unsent.pop(self._current, None)
+        if turn is None or self._busy:
+            return
+        self._messages = [m for m in self._messages if m["id"] != turn["local"]["id"]]
+        self._error = ""
+        self._give_back(turn)
+        self.streamChanged.emit()
+        self.changed.emit()
+        if turn["drop"]:                     # an edited question: the one of the cloud is shown again
+            self._reload_current()
 
     def _unroll(self):
         """A few characters at each tick, more when far behind: caught up within half a second, never held back."""
@@ -2008,7 +2333,7 @@ class Chat(QObject):
         self._run += 1
         self._computer = None
         self._busy, self._stream, self._working, self._error, self._slow = True, "", [], "", False
-        self._reasoning = ""
+        self._reasoning, self._task, self._live_steps = "", "", []
         self.streamChanged.emit()
 
     def _follow(self, session_id, task):
@@ -2020,7 +2345,8 @@ class Chat(QObject):
         self._bg(lambda: self._wait(client, run, session_id, task))
 
     def _wait(self, client, run, session_id, task):
-        self._task = task
+        if run == self._run:
+            self._task = task
         result = client.wait(session_id, task, timeout=300, on_progress=lambda r: self._progress.emit(run, r),
                              asker=self._asker(session_id))
         if result["state"] == "done":
@@ -2039,6 +2365,7 @@ class Chat(QObject):
         if run != self._run:
             return
         self._target = result.get("text") or ""
+        self._turn = None               # it is in the cloud, its answer is being written
         self._reasoning = result.get("reasoning") or self._reasoning
         if self._target and not self._reveal.isActive():
             self._reveal.start()
@@ -2057,6 +2384,7 @@ class Chat(QObject):
         self._app.refreshUndoable()
         if problem:
             self._error = problem
+            self._job_timer.stop()
             self.streamChanged.emit()
             self.refresh(False)
             return
@@ -2202,40 +2530,40 @@ class Chat(QObject):
             return
         edits = [{"index": int(e.get("index") or 0), "args": {str(k): str(v) for k, v in dict(e.get("args") or {}).items()}}
                  for e in (edits or []) if isinstance(e, dict) and e.get("args")]
-        if not edits:
-            self.confirm(True)
-            return
-        session_id = self._current
-        self._pending = []
-        self._start_busy()
-        self.changed.emit()
-        run = self._run
-
-        def work():
-            try:
-                client.put_edits(session_id, edits)
-                task = client.generate(session_id, confirm=True)
-            except Error as error:
-                self._finished.emit(run, "offline" if error.code == 0 else "failed", None)
-                return
-            self._wait(client, run, session_id, task)
-        self._bg(work)
+        self._decide(True, edits)
 
     @Slot(bool)
     def confirm(self, accept):
         """Yes: Ornis runs the actions it prepared. No: Ornis is told, and answers without them."""
+        self._decide(accept, [])
+
+    def _decide(self, accept, edits, again=False):
+        """`again`: this answer had not come back. « Réessayer » gives the same one (its changes too), unless the cloud
+        had received it after all: what it prepared is never done twice."""
         client = self._client()
         if client is None or not self._current or self._busy:
             return
         session_id = self._current
+        asked = self._decided[3] if again else list(self._pending)      # what the answer is about: never given to another request
         self._pending = []
         self._start_busy()
         self.changed.emit()
         run = self._run
+        self._decided = (session_id, accept, edits, asked)
 
         def work():
+            task = None
             try:
-                task = client.generate(session_id, confirm=accept)
+                if again:
+                    status = client.check_session(session_id)
+                    task = status.get("task")
+                    if not task and status.get("pending") != asked:      # received, and answered since
+                        self._finished.emit(run, "", {"session": session_id, "messages": client.messages(session_id), "status": status, "result": {}})
+                        return
+                if not task:
+                    if edits:
+                        client.put_edits(session_id, edits)
+                    task = client.generate(session_id, confirm=accept)
             except Error as error:
                 self._finished.emit(run, "offline" if error.code == 0 else "failed", None)
                 return
@@ -2248,6 +2576,8 @@ class Chat(QObject):
         if self._consent:
             self._answer_consent("deny", "")
         self._clear_later(give_back=True)      # stopped to change course: what was waiting comes back to be edited
+        if self._turn and self._turn["run"] == self._run:
+            self._turn["stopped"] = True       # its answer has no id yet: stopped as soon as it has one (_post)
         self._run += 1
         self._reveal.stop()
         self._target = ""
@@ -2258,9 +2588,26 @@ class Chat(QObject):
 
     @Slot()
     def retry(self):
-        """After a failure: the reply again, for the last message."""
+        """After a failure: the question again if it did not reach the cloud, else its reply."""
         client = self._client()
-        if client is None or not self._current:
+        if client is None or self._busy:
+            return
+        turn = self._unsent.pop(self._current, None)
+        if turn:
+            for f in turn["entries"]:
+                if f["state"] == "failed" and f.get("local"):      # a file that did not go up: sent again too
+                    f["state"] = "uploading"
+                    self._inflight[f["key"]] = f
+                    self._upload(f, f["local"])
+            if not any(m["id"] == turn["local"]["id"] for m in self._messages):
+                self._messages = self._messages + [turn["local"]]
+            self._go(turn)
+            return
+        if not self._current:
+            return
+        decided = getattr(self, "_decided", None)
+        if decided and decided[0] == self._current:       # it was my yes or no that did not leave
+            self._decide(decided[1], decided[2], again=True)
             return
         session_id = self._current
         self._start_busy()
@@ -2313,7 +2660,8 @@ class Chat(QObject):
             try:
                 client.rename(session_id, title)
             except Error:
-                self._failed.emit(self._t["failed"])
+                self._failed.emit(self._t["profile_failed"])
+                self._relist.emit()
         self._bg(work)
 
     @Slot(str)
@@ -2323,6 +2671,7 @@ class Chat(QObject):
         if session is None or self._client() is None:
             return
         self._doomed[session_id] = session
+        self._gone.add(session_id)
         self._sessions = [s for s in self._sessions if s["id"] != session_id]
         self._seen_messages.pop(session_id, None)
         if session_id == self._current:
@@ -2337,34 +2686,58 @@ class Chat(QObject):
         session = self._doomed.pop(session_id, None)
         if session is None:
             return
+        self._gone.discard(session_id)
         self._sessions = sorted(self._sessions + [session], key=lambda s: -s["timestamp"])
         self.changed.emit()
 
-    def _commit(self, session_id, wait=False):
+    def _commit(self, session_id):
         client = self._client()
         if self._doomed.pop(session_id, None) is None or client is None:
             return
         self._pin(session_id, False)
+        self._drop_traces(session_id)
 
         def work():
             try:
                 client.delete(session_id)
                 client.forget_work(session_id)
             except Error:
+                self._gone.discard(session_id)
                 self._failed.emit(self._t["delete_failed"])
-                self.refresh(False)
-        if wait:
-            work()
-        else:
-            self._bg(work)
+                self._relist.emit()
+        self._bg(work)
 
     @Slot()
     def flush(self):
-        """Leaving: the deletions still waiting for their undo reach the cloud now."""
-        for session_id in list(self._doomed):
-            self._commit(session_id, wait=True)
-        for session_id in list(self._app.pref("ephemeral") or []):
-            self._forget(session_id, wait=True)
+        """Leaving: what is typed is kept, the deletions still waiting for their undo reach the cloud now (a few seconds at
+        most: offline, they are done at the next start)."""
+        for turn in [t for t in list(self._unsent.values()) + [self._turn] if t and not (t["asked"] and t is self._turn)]:
+            if not turn["ephemeral"]:        # a question that did not leave: in its box next time
+                now = self._drafts.get(turn["session"], "")
+                self._drafts[turn["session"]] = turn["text"] + ("\n\n" + now if now.strip() else "")
+        self._write_drafts()
+        client, doomed = self._client(), list(self._doomed) + [i for i in self._app.pref("ephemeral") or [] if i not in self._doomed]
+        self._doomed = {}
+        if client is None or not doomed:
+            return
+        self._app.setPref("ephemeral", doomed)
+        done = []
+
+        def work(session_id):
+            try:
+                client.delete(session_id)
+                client.forget_work(session_id)
+            except Error as error:
+                if passing(error.code):
+                    return
+            done.append(session_id)
+        threads = [threading.Thread(target=work, args=(i,), daemon=True) for i in doomed]
+        until = time.time() + 4
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(max(0.0, until - time.time()))
+        self._app.setPref("ephemeral", [i for i in doomed if i not in done])
 
     @Slot()
     def removeAll(self):
@@ -2374,7 +2747,8 @@ class Chat(QObject):
             return
         ids = [s["id"] for s in self._sessions] + list(self._doomed)
         self._sessions, self._doomed = [], {}
-        self._seen_messages.clear()
+        for session_id in ids:
+            self._drop_traces(session_id)
         self._messages = []
         if self._app.pref("pinned"):
             self._push([], list(self._app.pref("pinned")))
@@ -2389,10 +2763,11 @@ class Chat(QObject):
                     client.delete(session_id)
                     client.forget_work(session_id)
                 except Error:
+                    self._gone.discard(session_id)
                     failed += 1
             if failed:
                 self._failed.emit(self._t["delete_failed"])
-                self.refresh(False)
+                self._relist.emit()
         self._bg(work)
 
     @Slot(str, bool)
@@ -2643,7 +3018,7 @@ class Chat(QObject):
             EXPORTS.mkdir(parents=True, exist_ok=True)
             name = "".join(ch for ch in title if ch not in '/\\:*?"<>|').strip()[:80] or self._t["app_name"]
             path = EXPORTS / f"{name}.md"
-            path.write_text(text.split("\n", 2)[2] if text.startswith("# ") else text)
+            path.write_text(text.split("\n", 2)[2] if text.startswith("# ") else text, encoding="utf-8")
             self._app.spawn(["orneos-notes", "--files", str(path)])
             self.exported.emit(self._t["sent_notes"])
         elif target == "share":
@@ -2665,7 +3040,7 @@ class Chat(QObject):
         elif target.startswith("file:"):
             path = target[5:]
             try:
-                Path(path).write_text(text)
+                Path(path).write_text(text, encoding="utf-8")
             except OSError:
                 self._failed.emit(self._t["export_failed"])
                 return
@@ -2683,7 +3058,8 @@ class Chat(QObject):
             try:
                 client.remember(session_id, bool(on))
             except Error:
-                self._failed.emit(self._t["failed"])
+                self._failed.emit(self._t["profile_failed"])
+                self._relist.emit()          # the switch shows what the cloud has
         self._bg(work)
 
     # ---- scheduled tasks ---------------------------------------------------------------------------------------
@@ -2797,21 +3173,8 @@ class Chat(QObject):
         else:
             self.quotaChanged.emit()
 
-    # the new conversation got its id in the cloud: it becomes the open one (its messages are already here)
-    def _adopt(self, session_id):
-        self._current = session_id
-        self._app.setPref("session", session_id)
-        if self._new_project and self.projects:
-            self.projects.assign(session_id, self._new_project)
-        self._new_project = ""
-        if self._new_mode == "plan":
-            self._app.setSessionMode(session_id, "plan")
-        if self._ephemeral_next:
-            self._app.setPref("ephemeral", list(self._app.pref("ephemeral") or []) + [session_id])
-            self._ephemeral_next = False
-        self._sessions = [{"id": session_id, "title": "", "timestamp": int(time.time()), "remembered": False,
-                           "scheduled": False, "pending": False}] + self._sessions
-        self.changed.emit()
+    def _refresh_quietly(self):
+        self.refresh(False)
 
 
 def _rrule_words(rule, lang):

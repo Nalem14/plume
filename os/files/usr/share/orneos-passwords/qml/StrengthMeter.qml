@@ -23,6 +23,7 @@ RowLayout {
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: !meter.empty
         text: app.t["strength_" + meter.score]
         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium

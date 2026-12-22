@@ -22,6 +22,7 @@ ODialog {
         open()
     }
     function accept() {
+        clock.commit()
         const parts = String(clock.value).split(":")
         const at = new Date(day.value.getFullYear(), day.value.getMonth(), day.value.getDate(),
                             parseInt(parts[0]) || 0, parseInt(parts[1]) || 0)
@@ -37,10 +38,11 @@ ODialog {
     RowLayout {
         Layout.fillWidth: true
         spacing: 10
-        DateField { id: day; Layout.fillWidth: true }
-        TimeField { id: clock; Layout.preferredWidth: 110 }
+        DateField { id: day; Layout.fillWidth: true; onValueChanged: dialog.error = "" }
+        TimeField { id: clock; Layout.preferredWidth: 110; onValueChanged: dialog.error = "" }
     }
     Text {
+        textFormat: Text.PlainText
         visible: dialog.error !== ""
         Layout.fillWidth: true
         text: dialog.error

@@ -45,6 +45,7 @@ AbstractButton {
 
     // an empty section: only a hint, where tasks can be dropped
     Text {
+        textFormat: Text.PlainText
         visible: !!row.r.empty
         x: 60; anchors.verticalCenter: parent.verticalCenter
         text: app.t.section_empty
@@ -104,12 +105,14 @@ AbstractButton {
                 Layout.fillWidth: true
                 spacing: 6
                 Text {
+                    textFormat: Text.PlainText
                     visible: (row.r.priority || 0) > 0 && !row.editing
                     text: "!".repeat(row.r.priority || 0)
                     font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.DemiBold; font.letterSpacing: 1
                     color: row.tone
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     visible: !row.editing
                     text: row.r.title || app.t.untitled
@@ -134,15 +137,22 @@ AbstractButton {
                     color: theme.c.text
                     selectionColor: theme.c.tint
                     background: null
-                    onVisibleChanged: if (visible) { text = row.r.title || ""; forceActiveFocus(); selectAll() }
+                    onTextEdited: row.list.draft = text
+                    onVisibleChanged: if (visible) { const d = row.list.draft; text = d || row.r.title || ""; forceActiveFocus(); if (!d) selectAll() }
                     onAccepted: { if (text.trim()) tasks.edit(row.r.key, { title: text.trim() }); row.list.editing = "" }
                     onActiveFocusChanged: if (!activeFocus && row.editing) { if (text.trim() && text !== row.r.title) tasks.edit(row.r.key, { title: text.trim() }); row.list.editing = "" }
                     Keys.onEscapePressed: row.list.editing = ""
-                    Keys.onTabPressed: { tasks.indent(row.r.key); event.accepted = true }
+                    Keys.onTabPressed: event => {
+                        const key = row.r.key, t = text.trim()
+                        if (t && t !== row.r.title) tasks.edit(key, { title: t })
+                        tasks.indent(key)
+                        event.accepted = true
+                    }
                 }
             }
 
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 visible: (row.r.notes || "") !== ""
                 text: row.r.notes || ""
@@ -158,6 +168,7 @@ AbstractButton {
                          || (row.r.repeat || "") !== "" || (row.r.children || 0) > 0 || !!row.r.mail || (row.r.note || "") !== ""
                          || (row.r.links || []).length > 0 || !!row.r.deck
                 Text {
+                    textFormat: Text.PlainText
                     visible: (row.r.due || "") !== ""
                     text: row.r.due || ""
                     font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -170,7 +181,7 @@ AbstractButton {
                     visible: list.smart && (row.r.listName || "") !== ""
                     spacing: 5
                     Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 8; height: 8; radius: 4; color: row.tone }
-                    Text { text: row.r.listName || ""; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.muted }
+                    Text { textFormat: Text.PlainText; text: row.r.listName || ""; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.muted }
                 }
                 // a card of Deck: opens in the cloud's Kanban
                 AbstractButton {
@@ -186,7 +197,7 @@ AbstractButton {
                         anchors.centerIn: parent
                         spacing: 5
                         Icon { anchors.verticalCenter: parent.verticalCenter; name: "kanban"; size: 13; color: theme.c.saffronInk }
-                        Text { text: "Kanban"; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.text }
+                        Text { textFormat: Text.PlainText; text: "Kanban"; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.text }
                         Icon { anchors.verticalCenter: parent.verticalCenter; name: "openExternal"; size: 11; color: theme.c.muted }
                     } }
                 }
@@ -194,6 +205,7 @@ AbstractButton {
                     id: chips
                     model: row.r.tags || []
                     Text {
+                        textFormat: Text.PlainText
                         required property string modelData
                         text: "#" + modelData
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -212,7 +224,7 @@ AbstractButton {
                         anchors.centerIn: parent
                         spacing: 5
                         Icon { anchors.verticalCenter: parent.verticalCenter; name: "mail"; size: 13; color: theme.c.accent }
-                        Text { text: row.r.mailFrom || app.t.mail; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.text }
+                        Text { textFormat: Text.PlainText; text: row.r.mailFrom || app.t.mail; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.text }
                     } }
                 }
                 // the mails, notes and tasks linked to it (dropped on it, or « Lier à… »): a click opens one
@@ -232,6 +244,7 @@ AbstractButton {
                             spacing: 5
                             Icon { anchors.verticalCenter: parent.verticalCenter; name: linkChip.modelData.icon; size: 13; color: theme.c.accent }
                             Text {
+                                textFormat: Text.PlainText
                                 width: Math.min(implicitWidth, 200 - 18)
                                 text: linkChip.modelData.title || app.t.link
                                 elide: Text.ElideRight
@@ -252,7 +265,7 @@ AbstractButton {
                         anchors.centerIn: parent
                         spacing: 5
                         Icon { anchors.verticalCenter: parent.verticalCenter; name: "note"; size: 13; color: theme.c.saffronInk }
-                        Text { text: app.t.note; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.text }
+                        Text { textFormat: Text.PlainText; text: app.t.note; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.text }
                     } }
                 }
                 AbstractButton {
@@ -267,6 +280,7 @@ AbstractButton {
                         spacing: 4
                         Icon { anchors.verticalCenter: parent.verticalCenter; name: row.r.collapsed ? "expand" : "collapse"; size: 12; color: theme.c.muted }
                         Text {
+                            textFormat: Text.PlainText
                             text: app.plural("subtasks_open", row.r.childrenOpen || 0)
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted
                         }
@@ -327,7 +341,7 @@ AbstractButton {
             open()
         }
         readonly property bool many: row.list.chosen.length > 1 && row.chosen
-        OMenuItem { text: row.r.done ? app.t.mark_open : app.t.mark_done; iconName: "done"; onTriggered: menu.many ? tasks.setDoneMany(row.keys, !row.r.done) : tasks.toggleDone(row.r.key) }
+        OMenuItem { visible: !row.r.readonly || !!row.r.deck; text: row.r.done ? app.t.mark_open : app.t.mark_done; iconName: "done"; onTriggered: menu.many ? tasks.setDoneMany(row.keys, !row.r.done) : tasks.toggleDone(row.r.key) }
         OMenuItem { visible: !menu.many; text: app.t.details; iconName: "info"; onTriggered: row.list.inspect(row.r.key) }
         OMenuItem { visible: !row.r.readonly; text: row.r.flagged ? app.t.unflag : app.t.flag; iconName: "flag"; onTriggered: tasks.flagMany(row.keys, !row.r.flagged) }
         OMenuItem { visible: !row.r.readonly; text: app.t.due_today; iconName: "today"; onTriggered: tasks.setDue(row.keys, "today") }

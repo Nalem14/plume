@@ -5,6 +5,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "components"
+import "emoji.js" as Emoji
 
 Rectangle {
     id: threads
@@ -20,8 +21,8 @@ Rectangle {
         mine: all.filter(t => t.mine).length
     })
     readonly property var shown: {
-        const q = search.text.trim().toLowerCase()
-        return all.filter(t => (!q || (t.title + " " + (t.author || "") + " " + (t.lastText || "")).toLowerCase().indexOf(q) >= 0)
+        const q = Emoji.fold(search.text.trim())
+        return all.filter(t => (!q || Emoji.fold(t.title + " " + (t.author || "") + " " + (t.lastText || "")).indexOf(q) >= 0)
                            && (filter === "" || (filter === "followed" ? t.followed : t.mine)))
     }
 

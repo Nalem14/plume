@@ -6,6 +6,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "components"
+import "components/safe.js" as Safe
+import "emoji.js" as Emoji
 
 Rectangle {
     id: pane
@@ -21,7 +23,7 @@ Rectangle {
     // a group's tab: the chat, or in its place everything shared (FilesPane) or the people (PeoplePane)
     property string tab: "chat"
     readonly property string shownTab: channel && !compact ? tab : "chat"
-    Connections { target: meet; function onRoomChanged() { if (meet.current !== pane.tabRoom) { pane.tabRoom = meet.current; pane.tab = "chat" } } }
+    Connections { target: meet; function onRoomChanged() { if (meet.current !== pane.tabRoom) { pane.tabRoom = meet.current; pane.tab = "chat"; searchBar.stop() } } }
     property string tabRoom: ""
     onShownTabChanged: {
         if (shownTab === "shared") filesPane.focusSearch()
@@ -40,6 +42,9 @@ Rectangle {
     color: c.bg
 
     function focusComposer() { composer.focusText() }
+    function forwardMessage(message) { forward.start(message) }
+    function encode(text) { return composer.encode(text) }
+    function scheduled(text) { composer.scheduled(meet.current, text) }
     function openSearch() {
         if (shownTab === "shared") filesPane.focusSearch()
         else if (shownTab === "people") peoplePane.focusSearch()
@@ -56,16 +61,17 @@ Rectangle {
     property int repliesRequest: -1
     property bool waitingReplies: false     // « Suggérer des réponses » asked: Ornis shows it works, above the field
     property var dismissed: ({})
-    property bool callEndedOffer: false
-    property bool _wasInCall: false
+    property string repliesRoom: ""         // the conversation they were asked for
+    // the minutes offered once a call is over: a real one (not « Prêt à rejoindre ? » let be), in its conversation
+    property string callEnded: ""
+    readonly property bool callEndedOffer: callEnded !== "" && callEnded === meet.current && !calls.active
+    property string _callRoom: ""
+    readonly property int _callTime: calls.active ? calls.elapsed : 0
+    on_CallTimeChanged: if (_callTime > 0) _callRoom = calls.token
     Connections {
         target: calls
-        function onChanged() {
-            if (calls.active) pane._wasInCall = true
-            else if (pane._wasInCall) { pane._wasInCall = false; pane.callEndedOffer = true }
-        }
+        function onChanged() { if (!calls.active && pane._callRoom) { pane.callEnded = pane._callRoom; pane._callRoom = "" } }
     }
-    Connections { target: meet; function onRoomChanged() { pane.callEndedOffer = false } }
     // « Répondre en privé »: the one-to-one is open, its composer quotes the message (its conversation named)
     Connections { target: meet; function onPrivateReplyReady(quote) { composer.replyTo(quote) } }
     function askOrnis(kind, extra) {
@@ -87,6 +93,7 @@ Rectangle {
     }
     function suggest() {
         replies = []
+        repliesRoom = meet.current
         waitingReplies = true
         repliesRequest = ornis.ask("replies", { room: pane.room.name || "", lines: meet.recentLines(20), me: app.profile.name || "" })
     }
@@ -114,8 +121,11 @@ Rectangle {
     Connections {
         target: meet
         function onRoomChanged() {
-            if (ornisCard.visible && meet.current !== ornisCard.token) ornisCard.visible = false
-            if (pane.replies.length && meet.current !== repliesBar.token) pane.replies = []
+            if (ornisCard.visible && meet.current !== ornisCard.token) { ornisCard.visible = false; pane.ornisRequest = -1 }
+            // replies asked for the conversation just left: never offered in this one
+            if (pane.repliesRoom && meet.current !== pane.repliesRoom) {
+                pane.repliesRoom = ""; pane.repliesRequest = -1; pane.waitingReplies = false; pane.replies = []
+            }
         }
     }
 
@@ -241,7 +251,7 @@ Rectangle {
                             { id: "threads", icon: "reply", text: app.t.tab_threads + ((pane.extras.threads || []).length ? " · " + pane.extras.threads.length : ""),
                               hidden: !(pane.extras.threads || []).length && pane.tab !== "threads" },
                             { id: "shared", icon: "folder", text: app.t.tab_files },
-                            { id: "people", icon: "people", text: app.t.rs_tab_people + " · " + meet.participants.length }]
+                            { id: "people", icon: "people", text: app.t.rs_tab_people + (meet.participants.length ? " · " + meet.participants.length : "") }]
                     AbstractButton {
                         id: tab
                         required property var modelData
@@ -296,7 +306,11 @@ Rectangle {
             implicitHeight: visible ? searchColumn.implicitHeight + 16 : 0
             color: pane.c.chrome
             property var results: []
-            Connections { target: meet; function onSearchDone(results) { searchBar.results = results } }
+            property string found: ""         // the words the results are for
+            property bool answered: true
+            function stop() { visible = false; results = []; found = ""; searchField.text = "" }
+            Connections { target: meet; function onSearchDone(results, term, answered) {
+                searchBar.results = results; searchBar.found = term; searchBar.answered = answered } }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: pane.c.hairline }
             ColumnLayout {
                 id: searchColumn
@@ -310,16 +324,23 @@ Rectangle {
                         iconName: "search"
                         placeholderText: app.t.search_in_conversation
                         onAccepted: meet.searchMessages(text)
-                        Keys.onEscapePressed: searchBar.visible = false
+                        Keys.onEscapePressed: searchBar.stop()
                     }
-                    OButton { kind: "quiet"; iconName: "close"; tip: app.t.close; onClicked: { searchBar.visible = false; searchBar.results = [] } }
+                    OButton { kind: "quiet"; iconName: "close"; tip: app.t.close; onClicked: searchBar.stop() }
                 }
-                Repeater {
-                    model: searchBar.results.slice(0, 6)
-                    AbstractButton {
+                ListView {
+                    id: hits
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(contentHeight, 40 * 6)
+                    visible: count > 0
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    model: searchBar.results
+                    delegate: AbstractButton {
                         id: hit
                         required property var modelData
-                        Layout.fillWidth: true
+                        width: hits.width
                         implicitHeight: 40
                         hoverEnabled: true
                         onClicked: meet.jumpTo(modelData.id)
@@ -332,8 +353,9 @@ Rectangle {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: searchField.text !== "" && searchBar.results.length === 0
-                    text: app.t.search_hint
+                    text: searchBar.found !== searchField.text ? app.t.search_hint : searchBar.answered ? app.t.search_nothing : app.t.search_failed
                     font.pixelSize: 12; color: pane.c.faint
                 }
             }
@@ -393,6 +415,7 @@ Rectangle {
                     spacing: 8
                     Icon { Layout.leftMargin: 10; name: "clock"; size: 15; color: pane.c.tintText }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: app.plural("scheduled_count", (pane.extras.scheduled || []).length)
                               + ((pane.extras.scheduled || []).length ? " · " + app.t.next_at.replace("%1", app.when(pane.extras.scheduled[0].at)) : "")
@@ -496,8 +519,8 @@ Rectangle {
                 spacing: 10
                 Icon { name: "ornis"; size: 18; color: pane.c.accent }
                 Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.call_ended_minutes; font.pixelSize: 13; color: pane.c.text; elide: Text.ElideRight }
-                OButton { kind: "accent"; iconName: "ornis"; text: app.t.minutes_title; onClicked: { pane.callEndedOffer = false; pane.askOrnis("minutes") } }
-                OButton { kind: "quiet"; iconName: "close"; tip: app.t.close; onClicked: pane.callEndedOffer = false }
+                OButton { kind: "accent"; iconName: "ornis"; text: app.t.minutes_title; onClicked: { pane.callEnded = ""; pane.askOrnis("minutes") } }
+                OButton { kind: "quiet"; iconName: "close"; tip: app.t.close; onClicked: pane.callEnded = "" }
             }
         }
 
@@ -580,7 +603,7 @@ Rectangle {
                         Text {
                             width: parent.width
                             // Markdown, but no HTML of its own: an answer may repeat a message (an image from elsewhere)
-                            text: pane.ornisText.replace(/</g, "&lt;")
+                            text: Safe.noPictures(pane.ornisText)
                             textFormat: Text.MarkdownText
                             wrapMode: Text.WordWrap
                             lineHeight: 1.3
@@ -607,7 +630,7 @@ Rectangle {
                         }
                     }
                 }
-                Text { visible: pane.ornisKind === "tasks" && pane.ornisText.trim() !== "" && !pane.ornisTasks.length; text: pane.ornisText; font.pixelSize: 13; color: pane.c.muted }
+                Text { textFormat: Text.PlainText; visible: pane.ornisKind === "tasks" && pane.ornisText.trim() !== "" && !pane.ornisTasks.length; text: pane.ornisText; font.pixelSize: 13; color: pane.c.muted }
                 OButton {
                     visible: pane.ornisKind === "tasks" && pane.ornisTasks.some(t => t.on)
                     Layout.alignment: Qt.AlignRight
@@ -826,7 +849,7 @@ Rectangle {
                     anchors.right: parent.right; anchors.top: parent.top; anchors.margins: -6
                     implicitWidth: Math.max(20, unseenText.implicitWidth + 10); implicitHeight: 20; radius: 10
                     color: pane.c.famCommunicate
-                    Text { id: unseenText; anchors.centerIn: parent; text: list.unseen > 99 ? "99+" : list.unseen; font.pixelSize: 11; font.weight: Font.DemiBold; color: "white" }
+                    Text { id: unseenText; textFormat: Text.PlainText; anchors.centerIn: parent; text: list.unseen > 99 ? "99+" : list.unseen; font.pixelSize: 11; font.weight: Font.DemiBold; color: "white" }
                 }
             }
             // nothing here yet and the messages on their way: their shape, at the size of the real rows (MessageRow:
@@ -988,6 +1011,7 @@ Rectangle {
             implicitHeight: 44
             color: pane.c.saffronTint
             Text {
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 text: pane.room.lobbyTimer ? app.t.lobby_until.replace("%1", app.when(pane.room.lobbyTimer)) : app.t.lobby_waiting
                 color: pane.c.saffronInk; font.pixelSize: 13
@@ -1001,14 +1025,13 @@ Rectangle {
             Layout.leftMargin: pane.compact ? 8 : 16; Layout.rightMargin: 16; Layout.bottomMargin: 6
             spacing: 8
             Icon { name: "ornis"; size: 16; color: pane.c.famCommunicate }
-            Text { text: app.t.replies_thinking; font.pixelSize: 13; color: pane.c.tintText }
+            Text { textFormat: Text.PlainText; text: app.t.replies_thinking; font.pixelSize: 13; color: pane.c.tintText }
             OrnisThinking { Layout.preferredWidth: 120 }
             Item { Layout.fillWidth: true }
             OButton { kind: "quiet"; iconName: "close"; height_: 28; tip: app.t.cancel; onClicked: { pane.waitingReplies = false; pane.repliesRequest = -1 } }
         }
         Flow {
             id: repliesBar
-            property string token: meet.current
             visible: pane.replies.length > 0 && pane.room.canPost !== false
             Layout.fillWidth: true
             Layout.leftMargin: pane.compact ? 8 : 16; Layout.rightMargin: 16; Layout.bottomMargin: 6
@@ -1024,7 +1047,7 @@ Rectangle {
                     hoverEnabled: true
                     onClicked: { composer.insertText(modelData); pane.replies = [] }
                     background: Rectangle { radius: 15; color: reply.hovered ? pane.c.tint : pane.c.card; border.width: 1; border.color: pane.c.accentLine }
-                    contentItem: Text { textFormat: Text.PlainText; id: replyText; text: reply.modelData; elide: Text.ElideRight; font.pixelSize: 13; color: pane.c.tintText; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    contentItem: Text { id: replyText; textFormat: Text.PlainText; text: reply.modelData; elide: Text.ElideRight; font.pixelSize: 13; color: pane.c.tintText; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 }
             }
             OButton { kind: "quiet"; iconName: "close"; height_: 30; tip: app.t.close; onClicked: pane.replies = [] }
@@ -1036,6 +1059,7 @@ Rectangle {
             visible: pane.room.canPost !== false
             compact: pane.compact
             onLaterWanted: text => pane.laterWanted(text)
+            onScheduledWanted: message => pane.scheduledEdit(message)
             onSuggestWanted: pane.suggest()
             onCommand: (id, arg) => pane.runCommand(id, arg)
             suggesting: pane.repliesRequest >= 0 && pane.replies.length === 0 && ornis.busy
@@ -1045,7 +1069,7 @@ Rectangle {
             Layout.fillWidth: true
             implicitHeight: 48
             color: pane.c.chrome
-            Text { anchors.centerIn: parent; text: app.t.read_only; color: pane.c.muted; font.pixelSize: 13 }
+            Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: app.t.read_only; color: pane.c.muted; font.pixelSize: 13 }
         }
     }
 
@@ -1056,7 +1080,7 @@ Rectangle {
         else if (id === "meeting") pane.planWanted()
         else if (id === "summary" || id === "minutes" || id === "tasks") pane.askOrnis(id)
         else if (id === "ask") { if (arg) { pane.openAsk(); question.text = arg; pane.askOrnis("ask", { question: arg }) } else pane.openAsk() }
-        else if (id === "search") { pane.openSearch(); searchField.text = arg }
+        else if (id === "search") { pane.openSearch(); searchField.text = arg; if (arg) meet.searchMessages(arg) }
     }
 
     // files dropped anywhere on the conversation wait above the field; a note, a task, a mail: its link
@@ -1100,12 +1124,12 @@ Rectangle {
         title: app.t.forward
         tint: pane.c.famCommunicate
         onOpened: forwardSearch.forceActiveFocus()
-        OTextField { id: forwardSearch; Layout.fillWidth: true; Layout.preferredWidth: 380; iconName: "search"; placeholderText: app.t.search_conversations; onTextChanged: forward.query = text.toLowerCase() }
+        OTextField { id: forwardSearch; Layout.fillWidth: true; Layout.preferredWidth: 380; iconName: "search"; placeholderText: app.t.search_conversations; onTextChanged: forward.query = Emoji.fold(text.trim()) }
         ListView {
             Layout.fillWidth: true
             Layout.preferredHeight: 300
             clip: true
-            model: !forward.visible ? [] : meet.allRooms.filter(r => r.canPost !== false && (!forward.query || String(r.name).toLowerCase().indexOf(forward.query) >= 0))
+            model: !forward.visible ? [] : meet.allRooms.filter(r => r.canPost !== false && (!forward.query || Emoji.fold(r.name).indexOf(forward.query) >= 0))
             delegate: AbstractButton {
                 id: target
                 required property var modelData
@@ -1132,7 +1156,7 @@ Rectangle {
         title: app.t.thread_from
         tint: pane.c.famCommunicate
         onOpened: { threadFromTitle.forceActiveFocus(); threadFromTitle.selectAll() }
-        Text { Layout.fillWidth: true; Layout.preferredWidth: 380; text: app.t.thread_from_lead; wrapMode: Text.WordWrap; font.pixelSize: 13; color: pane.c.muted }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; Layout.preferredWidth: 380; text: app.t.thread_from_lead; wrapMode: Text.WordWrap; font.pixelSize: 13; color: pane.c.muted }
         OTextField { id: threadFromTitle; Layout.fillWidth: true; placeholderText: app.t.thread_title; onAccepted: threadFromGo.clicked() }
         footer: [
             OButton { text: app.t.cancel; onClicked: threadFrom.close() },

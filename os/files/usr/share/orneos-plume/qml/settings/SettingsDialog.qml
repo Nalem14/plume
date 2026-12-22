@@ -78,6 +78,7 @@ Popup {
 
     // a heading between groups
     component Heading: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.topMargin: 14
         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -86,6 +87,7 @@ Popup {
     }
     // a line under a heading, saying what the group is for
     component Lead: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         lineHeight: 1.2
@@ -114,6 +116,7 @@ Popup {
         Layout.fillWidth: true
         spacing: 2
         Text {
+            textFormat: Text.PlainText
             visible: parent.label !== ""
             Layout.fillWidth: true
             text: parent.label
@@ -122,6 +125,7 @@ Popup {
             color: dialog.c.text
         }
         Text {
+            textFormat: Text.PlainText
             visible: parent.hint !== ""
             Layout.fillWidth: true
             text: parent.hint
@@ -187,8 +191,8 @@ Popup {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 0
-            Text { Layout.fillWidth: true; text: boxRow.address; elide: Text.ElideMiddle; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.Medium; color: dialog.c.text }
-            Text { Layout.fillWidth: true; text: boxRow.detail; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: boxRow.warn ? dialog.c.danger : dialog.c.muted }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: boxRow.address; elide: Text.ElideMiddle; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.Medium; color: dialog.c.text }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: boxRow.detail; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: boxRow.warn ? dialog.c.danger : dialog.c.muted }
         }
         RowLayout { id: boxButtons; spacing: 4 }
     }
@@ -221,6 +225,7 @@ Popup {
                 spacing: 10
                 Icon { name: tb.modelData.icon; size: 17; color: tb.current ? dialog.c.tintText : dialog.c.muted }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: tb.modelData.text
                     elide: Text.ElideRight
@@ -273,6 +278,7 @@ Popup {
                 anchors.fill: parent; anchors.margins: 12; anchors.topMargin: 18
                 spacing: 2
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     Layout.leftMargin: 10; Layout.bottomMargin: 12
                     text: plume.t.settings
@@ -297,6 +303,7 @@ Popup {
                 Layout.leftMargin: dialog.narrow ? 20 : 28; Layout.rightMargin: 12
                 Layout.topMargin: 14; Layout.bottomMargin: 6
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: dialog.narrow || dialog.tabs.length === 1 ? plume.t.settings : dialog.tabs[dialog.tab].text
                     elide: Text.ElideRight
@@ -493,8 +500,9 @@ Popup {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 0
-                                    Text { Layout.fillWidth: true; text: templateRow.modelData.name; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.Medium; color: dialog.c.text }
+                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: templateRow.modelData.name; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.Medium; color: dialog.c.text }
                                     Text {
+                                        textFormat: Text.PlainText
                                         visible: !!templateRow.modelData.subject
                                         Layout.fillWidth: true
                                         text: templateRow.modelData.subject || ""
@@ -506,7 +514,12 @@ Popup {
                                 OButton {
                                     kind: "quiet"; height_: 28; implicitWidth: 28; iconName: "trash"; iconSize: 14; danger: true
                                     tip: plume.t.template_delete.replace("%1", templateRow.modelData.name)
-                                    onClicked: mail.deleteTemplate(templateRow.modelData.name)
+                                    onClicked: {
+                                        const name = templateRow.modelData.name
+                                        confirm.ask(plume.t.template_delete_title.replace("%1", name), plume.t.template_delete_text,
+                                                    [{ id: "cancel", text: plume.t.cancel }, { id: "go", text: plume.t.delete, kind: "danger" }],
+                                                    () => mail.deleteTemplate(name))
+                                    }
                                 }
                             }
                         }
@@ -549,6 +562,7 @@ Popup {
                                 spacing: 10
                                 Icon { name: "image"; size: 16; color: dialog.c.muted }
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: parent.modelData
                                     elide: Text.ElideMiddle
@@ -702,9 +716,9 @@ Popup {
                             visible: plume.notifyPrefs.quiet
                             Layout.fillWidth: true
                             spacing: 8
-                            Text { text: plume.t.notify_quiet_from; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dialog.c.text }
+                            Text { textFormat: Text.PlainText; text: plume.t.notify_quiet_from; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dialog.c.text }
                             TimeField { value: plume.notifyPrefs.quiet_from; onValueChanged: if (value !== plume.notifyPrefs.quiet_from) plume.setNotify("quiet_from", value) }
-                            Text { text: plume.t.notify_quiet_to; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dialog.c.text }
+                            Text { textFormat: Text.PlainText; text: plume.t.notify_quiet_to; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dialog.c.text }
                             TimeField { value: plume.notifyPrefs.quiet_to; onValueChanged: if (value !== plume.notifyPrefs.quiet_to) plume.setNotify("quiet_to", value) }
                             Item { Layout.fillWidth: true }
                         }

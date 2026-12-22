@@ -27,6 +27,7 @@ Rectangle {
         Layout.topMargin: 14
         Layout.bottomMargin: 4
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.leftMargin: 10
             text: section.text
@@ -92,6 +93,7 @@ Rectangle {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: row.text
                 elide: Text.ElideRight
@@ -108,6 +110,7 @@ Rectangle {
                 HoverHandler { id: pendingHover }
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.rightMargin: 10
                 text: row.count || ""
                 font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -116,7 +119,7 @@ Rectangle {
         }
         TapHandler {
             acceptedButtons: Qt.RightButton
-            enabled: row.album !== null && row.album.owner === (app.profile.user || "")
+            enabled: row.album !== null
             onTapped: albumRowMenu.openFor(row.album, row)
         }
         // photos dragged from the grid onto an album join it
@@ -144,6 +147,7 @@ Rectangle {
             Layout.bottomMargin: 8
             spacing: 10
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 Layout.leftMargin: 4
                 text: app.t.app_name
@@ -266,6 +270,7 @@ Rectangle {
                         spacing: 7
                         Icon { name: "album"; size: 14; color: side.c.famMedia }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: modelData.text
                             elide: Text.ElideRight
@@ -273,6 +278,7 @@ Rectangle {
                             color: side.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: modelData.done + " / " + modelData.total
                             font.family: "JetBrains Mono"; font.pixelSize: 11
                             color: side.c.muted
@@ -308,6 +314,7 @@ Rectangle {
                     spacing: 7
                     Icon { name: photos.online ? "export" : "offline"; size: 14; color: side.c.saffronInk }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: !photos.online ? (photos.pending ? app.plural("offline_pending", photos.pending) : app.t.offline)
                                              : app.plural("uploading", photos.uploads)

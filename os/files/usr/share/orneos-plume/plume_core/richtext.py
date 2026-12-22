@@ -12,7 +12,7 @@ import time
 import uuid
 
 from PySide6.QtCore import QBuffer, QIODevice, QObject, QUrl, Slot
-from PySide6.QtGui import (QColor, QGuiApplication, QImage, QTextCharFormat, QTextCursor,
+from PySide6.QtGui import (QColor, QTextBlockFormat, QGuiApplication, QImage, QTextCharFormat, QTextCursor,
                            QTextDocument, QTextFormat, QTextImageFormat, QTextListFormat)
 from PySide6.QtQuick import QQuickTextDocument
 
@@ -270,6 +270,21 @@ class RichText(QObject):
         cursor.insertText(text, fmt)
         cursor.endEditBlock()
         return cursor.position()
+
+    @Slot(QQuickTextDocument, str)
+    def replaceAll(self, handle, page):
+        """The whole text replaced (what Ornis rewrote), as one step: Ctrl+Z brings the text back, pictures and all."""
+        cursor = QTextCursor(_document(handle))
+        cursor.beginEditBlock()
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.removeSelectedText()
+        if cursor.currentList() is not None:            # what comes in does not land in the list it replaces
+            cursor.currentList().remove(cursor.block())
+        cursor.setBlockFormat(QTextBlockFormat())
+        cursor.setBlockCharFormat(QTextCharFormat())
+        cursor.setCharFormat(QTextCharFormat())
+        cursor.insertHtml(page)
+        cursor.endEditBlock()
 
     @Slot(QQuickTextDocument)
     def resetFormat(self, handle):

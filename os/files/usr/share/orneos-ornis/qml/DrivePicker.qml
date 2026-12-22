@@ -48,6 +48,7 @@ ODialog {
         }
         Icon { visible: picker.path === "/"; name: "cloud"; size: 18; color: picker.c.muted }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: picker.path === "/" ? app.t.drive_home : picker.path.split("/").filter(p => p).join(" › ")
             elide: Text.ElideLeft
@@ -88,6 +89,7 @@ ODialog {
                     color: row.modelData.folder ? picker.c.accent : picker.c.muted
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: row.modelData.name
                     elide: Text.ElideMiddle
@@ -104,6 +106,7 @@ ODialog {
             }
         }
         Text {
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             width: parent.width - 40
             horizontalAlignment: Text.AlignHCenter

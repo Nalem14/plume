@@ -11,6 +11,7 @@ ODialog {
     title: app.t.settings
 
     component Label_: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.topMargin: 6
         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -31,7 +32,7 @@ ODialog {
     RowLayout {
         Layout.fillWidth: true
         spacing: 12
-        Text { text: "A"; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: dialog.c.muted }
+        Text { textFormat: Text.PlainText; text: "A"; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: dialog.c.muted }
         Slider {
             id: size
             Layout.fillWidth: true
@@ -39,7 +40,7 @@ ODialog {
             value: app.prefs.text_size || 16
             onMoved: app.setPref("text_size", Math.round(value))
         }
-        Text { text: "A"; font.family: "Schibsted Grotesk"; font.pixelSize: 21; color: dialog.c.muted }
+        Text { textFormat: Text.PlainText; text: "A"; font.family: "Schibsted Grotesk"; font.pixelSize: 21; color: dialog.c.muted }
     }
 
     Label_ { text: app.t.quick_folder }
@@ -50,6 +51,7 @@ ODialog {
         onActivated: app.setPref("quick_folder", currentValue)
     }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.quick_lead
         wrapMode: Text.WordWrap
@@ -57,6 +59,7 @@ ODialog {
         color: dialog.c.muted
     }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.topMargin: 8
         text: app.t.settings_cloud

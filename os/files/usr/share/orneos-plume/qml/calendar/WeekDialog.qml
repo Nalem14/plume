@@ -82,6 +82,7 @@ ODialog {
                 Layout.fillWidth: true
                 spacing: 3
                 Text {
+                    textFormat: Text.PlainText
                     text: D.capitalize(dialog.loc.toString(dayBox.day, "dddd d MMMM"))
                     font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.4
                     color: theme.c.muted
@@ -102,6 +103,7 @@ ODialog {
                             anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 10
                             spacing: 10
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.preferredWidth: 96
                                 text: row.modelData.allDay ? plume.t.all_day_short
                                                            : D.hm(new Date(row.modelData.start)) + " – " + D.hm(new Date(row.modelData.end))
@@ -109,6 +111,7 @@ ODialog {
                                 color: theme.c.muted
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: row.modelData.title
                                 elide: Text.ElideRight
@@ -117,12 +120,14 @@ ODialog {
                                 color: theme.c.text
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 visible: row.modelData.already || row.modelData.clash
                                 text: row.modelData.already ? plume.t.cal_week_already : plume.t.cal_week_clash
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
                                 color: row.modelData.already ? theme.c.muted : theme.c.saffron
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.maximumWidth: 120
                                 text: row.modelData.calendarName
                                 elide: Text.ElideRight
@@ -141,6 +146,7 @@ ODialog {
         Layout.topMargin: 10
         spacing: 10
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             text: plume.t.cal_week_skip.replace("%1", dialog.already)

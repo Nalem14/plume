@@ -34,6 +34,7 @@ Rectangle {
         anchors.fill: parent; anchors.leftMargin: row.compact ? 0 : 8; anchors.rightMargin: 8
         spacing: 10
         Text {
+            textFormat: Text.PlainText
             Layout.preferredWidth: row.compact ? implicitWidth : 46
             Layout.minimumWidth: 40
             text: {
@@ -54,6 +55,7 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 0
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: row.entry.title || row.entry.action || ""
                 elide: Text.ElideRight
@@ -61,6 +63,7 @@ Rectangle {
                 color: row.c.text
             }
             Text {
+                textFormat: Text.PlainText
                 visible: !row.compact
                 Layout.fillWidth: true
                 text: row.service + (row.entry.source ? "  ·  " + row.entry.source : "")
@@ -74,6 +77,7 @@ Rectangle {
             color: row.outcome[0]
             Text {
                 id: outText
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 text: row.outcome[2]
                 font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold

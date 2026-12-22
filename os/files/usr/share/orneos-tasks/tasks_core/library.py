@@ -9,6 +9,7 @@ every device), so they show here at once.
 """
 import json
 import re
+import sqlite3
 import threading
 import time
 import traceback
@@ -39,7 +40,13 @@ MISSED_S = 36 * 3600         # a reminder missed while the computer was off stil
 
 
 def fold(text):
-    return unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode().lower()
+    """Lower case, without accents, « œ » and « ß » as two letters; every other alphabet stays (dropped, a search in
+    Greek or Cyrillic found every task)."""
+    text = str(text or "")
+    if text.isascii():
+        return text.lower()
+    text = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in text if not unicodedata.combining(c)).casefold().replace("œ", "oe").replace("æ", "ae")
 
 
 def day_of(ts):
@@ -78,6 +85,8 @@ class Library(QObject):
         self._undone = None          # (what it was before a tick: {key: ics}, the copies made) for « Annuler »
         self._lingering = {}
         self._last_sync = 0.0
+        self._told_error = ""            # the trouble last said: once, not at every sync while it lasts
+        self._told_refused = set()
         self._version = None
         self._sync_finished.connect(self._after_sync)
         self._ran.connect(lambda fn: fn())
@@ -124,6 +133,15 @@ class Library(QObject):
         if self._store is not None:
             self._store.forget()
             self._store = None
+            self._held.clear()
+            self._release.stop()
+            self._lingering.clear()
+            self._undone = None
+            self._pushed = None
+            self._card_cache.clear()
+            self._told_error, self._told_refused = "", set()
+            if self._view.startswith(("list:", "tag:")):
+                self.setView("today")
         self._tasks, self._lists = {}, []
         if account is None:
             self._set_state("signed_out")
@@ -215,6 +233,8 @@ class Library(QObject):
                 store.sync(client, report=self._refused)
             except DavError as e:
                 error = "offline" if e.status == 0 else "auth" if e.status == 401 else "server"
+            except sqlite3.ProgrammingError:
+                error = "gone"             # signed out meanwhile: this copy was closed
             except Exception:
                 traceback.print_exc()
                 error = "server"
@@ -237,10 +257,17 @@ class Library(QObject):
         return time.monotonic() - self._last_sync > seconds
 
     def _refused(self, title, error):
-        self._ran.emit(lambda: self.done.emit("sync", False, self._app.t["sync_refused"].replace("%1", title)))
+        if title not in self._told_refused:
+            self._told_refused.add(title)
+            self._ran.emit(lambda: self.done.emit("sync", False, self._app.t["sync_refused"].replace("%1", title)))
 
     def _after_sync(self, error):
         self._syncing = False
+        if error == "gone":                # the copy of the account before: this one has its own sync to do
+            self._queued = False
+            self.stateChanged.emit()
+            self.refresh()
+            return
         was_online = self._online
         self._online = error != "offline"
         if self._store is None:
@@ -249,9 +276,13 @@ class Library(QObject):
             self._set_state("offline_first" if error == "offline" else "error_first")
         else:
             self._set_state("ready")
-        if error == "auth":
-            self.done.emit("sync", False, self._app.t["error_auth"])
-        elif error == "offline" and was_online and self._store.pending_count():
+        if error in ("auth", "server"):
+            if error != self._told_error and self._store.loaded:
+                self.done.emit("sync", False, self._app.t["error_" + error])
+            self._told_error = error
+        elif not error:
+            self._told_error = ""
+        if error == "offline" and was_online and self._store.pending_count():
             self._app.toast.emit(self._app.t["offline_saved"])
         self.stateChanged.emit()
         self._reload()
@@ -293,10 +324,26 @@ class Library(QObject):
         self._version = version
 
     def shutdown(self):
+        store = self._store
+        if store is not None and self._online and store.pending_count():
+            # what was changed just before closing goes up when it can, briefly; else it goes next time
+            client = self.client()
+            store.hold = ()
+
+            def last():
+                try:
+                    store.sync(client)
+                finally:
+                    client.close()
+            try:
+                self._pool.submit(last).result(timeout=4)
+            except Exception:  # noqa: BLE001 - offline, slow: it is kept here
+                pass
         self._pool.shutdown(wait=False, cancel_futures=True)
 
     # ---- reading the copy ------------------------------------------------------------------------------------
     def _reload(self):
+        self._follow_lists()
         if self._store is None:
             self._tasks, self._lists = {}, []
         else:
@@ -304,6 +351,19 @@ class Library(QObject):
             self._lists = [self._named(l) for l in self._store.lists()]
             self._version = self._store.version()
         self._rebuild()
+
+    def _follow_lists(self):
+        """A list made here gets its address in the cloud on the next sync: the view shown, its order, its sections and
+        the settings that name it go on with it."""
+        if self._store is None:
+            return
+        for old, new in list(self._store.moved.items()):
+            if self._app.pref("view") == "list:" + old:
+                self._app.setPref("view", "list:" + new)
+            self._app.move_list_prefs(old, new)
+            if self._view == "list:" + old:
+                self._view = "list:" + new
+                self.viewChanged.emit()
 
     # ---- the cards of Deck (its boards are read-only task lists: board-<id>, « Deck: <board> »), ticked and opened
     # through the cloud's Kanban ------------------------------------------------------------------------------------
@@ -716,9 +776,20 @@ class Library(QObject):
     def _tree(self, tasks, sort, section="", label="", color=""):
         """Rows with each subtask under its parent (when the parent is in the same rows)."""
         by_uid = {t.get("uid"): t for t in tasks}
+
+        def looped(t):
+            """Under itself (two devices made each the subtask of the other): shown at the top, never lost."""
+            seen, at = {t.get("uid")}, t
+            while at.get("parent") in by_uid:
+                at = by_uid[at["parent"]]
+                if at.get("uid") in seen:
+                    return at.get("uid") == t.get("uid")
+                seen.add(at.get("uid"))
+            return False
+        tops = {t["key"] for t in tasks if t.get("parent") not in by_uid or looped(t)}
         kids = {}
         for t in tasks:
-            if t.get("parent") in by_uid:
+            if t["key"] not in tops:
                 kids.setdefault(t["parent"], []).append(t)
         all_kids = {}
         for t in self._tasks.values():
@@ -733,7 +804,7 @@ class Library(QObject):
                 return
             for child in sorted(kids.get(t.get("uid"), []), key=self._sort_key(sort)):
                 walk(child, depth + 1)
-        for t in sorted([t for t in tasks if t.get("parent") not in by_uid], key=self._sort_key(sort)):
+        for t in sorted([t for t in tasks if t["key"] in tops], key=self._sort_key(sort)):
             walk(t, 0)
         return out
 
@@ -1132,8 +1203,10 @@ class Library(QObject):
         if parent_key and parent_key in self._tasks:
             fields["parent"] = self._tasks[parent_key]["uid"]
             target = self._tasks[parent_key]["list"]
-        if self._view == "today" and not fields.get("due") and not fields.get("parent"):
+        if self._view in ("today", "scheduled") and not fields.get("due") and not fields.get("parent"):
             fields["due"] = date.today().isoformat()
+        if self._view.startswith("smart:") and not fields.get("parent"):
+            target = self._fit(self._smart(self._view[6:]) or {}, fields, target)
         if self._view == "flagged":
             fields.setdefault("flagged", True)
         if self._view.startswith("tag:"):
@@ -1142,10 +1215,26 @@ class Library(QObject):
             fields["alarm"] = "0"           # a time given: reminded then, as on macOS
         if fields.get("repeat") and not fields.get("due"):
             fields["due"] = date.today().isoformat()
+        if fields.get("repeat"):                # « en semaine » said on a Saturday: from Monday on
+            fields["due"] = self._align(fields["due"], todo.REPEATS.get(fields["repeat"], fields["repeat"]))
         fields["sort"] = self._next_sort(target, fields.get("parent", ""))
         key = self._store.add(target, fields)
         self._changed_here()
         return key
+
+    def _fit(self, rule, fields, target):
+        """A task made in one of one's smart lists takes what the list asks for (it would not show in it otherwise).
+        Returns its list."""
+        if rule.get("tags") and not {str(x).lower() for x in rule["tags"]} & {str(x).lower() for x in fields.get("tags") or []}:
+            fields["tags"] = list(fields.get("tags") or []) + [str(rule["tags"][0])]
+        if rule.get("due") in ("today", "week", "any") and not fields.get("due"):
+            fields["due"] = date.today().isoformat()
+        if rule.get("priority") and not fields.get("priority"):
+            fields["priority"] = int(rule["priority"])
+        if rule.get("flagged"):
+            fields.setdefault("flagged", True)
+        lists = [h for h in rule.get("lists") or [] if any(l["href"] == h and not l["readonly"] for l in self._lists)]
+        return lists[0] if lists and target not in lists else target
 
     @Slot(str, result="QVariantMap")
     def preview(self, text):
@@ -1242,11 +1331,7 @@ class Library(QObject):
             self._store.complete(key, False)
             self._changed_here()
             return
-        # its open subtasks are done with it (as in the cloud's Tasks app); a repeating one moves to its next date
-        kids = [k for k in self._descendants(t) if self._open(self._tasks[k])]
-        before = {k: (self._store.task(k) or {}).get("ics") for k in [key] + kids}
-        copies = [c for c in [self._store.complete(k, True) for k in [key] + kids] if c]
-        self._undone = (before, copies)
+        kids, self._undone = self._complete([key])
         if self._view != "completed":
             self._lingering[key] = time.monotonic()
             self._linger.start(LINGER_MS)
@@ -1260,6 +1345,30 @@ class Library(QObject):
             self.done.emit("completed", True, self._app.t["done_next"].replace("%1", self._due_label(after)[0]))
         elif kids:
             self.done.emit("completed", True, self._app.plural("done_with_subtasks", len(kids)))
+
+    def _complete(self, keys):
+        """Done, and their open subtasks with them (as in the cloud's Tasks app). A repeating one moves to its next date:
+        its subtasks are to do again with it. Returns (the subtasks done with them, what « Annuler » needs)."""
+        before, copies, kids = {}, [], []
+
+        def tick(key, done):
+            before.setdefault(key, (self._store.task(key) or {}).get("ics"))
+            copy = self._store.complete(key, done)
+            if copy:
+                copies.append(copy)
+            return bool(copy)
+        for key in keys:
+            if key in before:
+                continue
+            again = tick(key, True)
+            for k in self._descendants(self._tasks[key]):
+                child = self._tasks[k]
+                if again and child.get("done") and not child.get("repeat"):
+                    tick(k, False)
+                elif not again and self._open(child) and k not in before:
+                    tick(k, True)
+                    kids.append(k)
+        return kids, (before, copies)
 
     def _descendants(self, t):
         out, todo_ = [], [t.get("uid")]
@@ -1303,16 +1412,18 @@ class Library(QObject):
             self._deck_done(cards, done)
             keys = [k for k in keys if not self._deck_card(self._tasks[k])]
         if done:
-            keys += [k for key in list(keys) for k in self._descendants(self._tasks[key]) if k not in keys and self._open(self._tasks[k])]
-        before = {k: (self._store.task(k) or {}).get("ics") for k in keys}
-        copies = [c for c in [self._store.complete(k, done) for k in keys] if c]
+            kids, undone = self._complete(keys)
+            keys += [k for k in kids if k not in keys]
+        else:
+            for k in keys:
+                self._store.complete(k, False)
         if done and self._view != "completed":
             now = time.monotonic()
             self._lingering.update({k: now for k in keys})
             self._linger.start(LINGER_MS)
         self._changed_here()
         if done and keys:
-            self._undone = (before, copies)
+            self._undone = undone
             self.done.emit("completed", True, self._app.plural("done_many", len(keys)))
 
     @Slot("QVariantList", int)
@@ -1362,14 +1473,21 @@ class Library(QObject):
     def move(self, keys, list_href):
         if self._store is None or self._list_info(list_href)["readonly"]:
             return
+        known = self._sections(list_href)
         for key in keys:
             t = self._tasks.get(key)
-            if not t:
+            if not t or t["list"] == list_href or self._list_info(t["list"])["readonly"]:
                 continue
-            self._store.move(key, list_href)
-            # its subtasks follow
-            for child in [c for c in self._tasks.values() if c.get("parent") == t.get("uid")]:
-                self._store.move(child["key"], list_href)
+            # its subtasks follow, all the way down; what it had in the other list (its section, the task it was under)
+            # stays there
+            below = self._descendants(t)
+            for k in [key] + below:
+                self._store.move(k, list_href)
+                if self._tasks[k].get("section") and self._tasks[k]["section"] not in known:
+                    self._store.edit(k, {"section": ""})
+            parent = next((p for p in self._tasks.values() if t.get("parent") and p.get("uid") == t["parent"]), None)
+            if parent and parent["key"] not in keys:
+                self._store.edit(key, {"parent": ""})
         self._changed_here()
 
     @Slot(str, str)
@@ -1378,6 +1496,17 @@ class Library(QObject):
         t = self._tasks.get(key)
         if not t or self._store is None:
             return
+        target = self._tasks.get(before)
+        if target and target["list"] == t["list"] and target.get("parent", "") != t.get("parent", ""):
+            by_uid = {x.get("uid"): x for x in self._tasks.values()}
+            up, seen = target, 0
+            while up is not None and up.get("parent", "") != t.get("parent", "") and seen < 50:
+                up, seen = by_uid.get(up.get("parent")), seen + 1
+            if up is not None and up["key"] != key:
+                before = up["key"]                  # dropped on a subtask of another one: before that one
+            elif target["key"] not in self._descendants(t):
+                self._store.edit(key, {"parent": target.get("parent", "")})        # dropped among others: with them
+                t = dict(t, parent=target.get("parent", ""))
         siblings = sorted([x for x in self._tasks.values() if x["list"] == t["list"] and x.get("parent", "") == t.get("parent", "")
                            and x["key"] != key and self._open(x)], key=self._sort_key("manual"))
         at = next((i for i, x in enumerate(siblings) if x["key"] == before), len(siblings))
@@ -1386,7 +1515,6 @@ class Library(QObject):
             if x.get("sort") != i:
                 self._store.edit(x["key"], {"sort": i})
         self._app.setPref("sort_" + t["list"], "manual")
-        target = self._tasks.get(before)
         if target and target["list"] == t["list"] and (target.get("section") or "") != (t.get("section") or "") and not t.get("parent"):
             self._store.edit(key, {"section": target.get("section") or ""})
         self._changed_here()
@@ -1415,6 +1543,8 @@ class Library(QObject):
             return
         above = next((r for r in reversed(rows[:i]) if r["depth"] <= rows[i]["depth"]), None)
         if above and above["key"] != key:
+            if above["key"] in (self._app.pref("collapsed") or []):
+                self.toggleCollapsed(above["key"])           # it would vanish under it
             self.edit(key, {"parent": above["uid"]})
 
     @Slot(str)
@@ -1436,12 +1566,12 @@ class Library(QObject):
         if not keys or self._store is None:
             return
         # with their subtasks
-        uids = {self._tasks[k].get("uid") for k in keys}
-        keys += [t["key"] for t in self._tasks.values() if t.get("parent") in uids and t["key"] not in keys]
-        kept = {k: self._store.task(k) for k in keys if not self._tasks[k].get("href")}
-        self._store.delete(*keys)
+        for k in list(keys):
+            keys += [below for below in self._descendants(self._tasks[k]) if below not in keys]
         for k in keys:
-            self._held[k] = kept.get(k)
+            self._held[k] = self._store.task(k)
+        self._store.hold = tuple(self._held)       # first: a sync already running leaves them too, while « Annuler » shows
+        self._store.delete(*keys)
         self._release.start(UNDO_MS)
         self._reload()
         self.stateChanged.emit()
@@ -1452,20 +1582,23 @@ class Library(QObject):
         if self._store is None:
             return
         for key, kept in list(self._held.items()):
-            if kept is None:
+            if self._store.task(key) is not None:
                 self._store.undelete(key)
-            elif kept.get("ics"):
+            elif kept and kept.get("ics"):          # never sent, or gone from the cloud meanwhile: made again
                 index = todo.index(kept["ics"]) or {}
                 with self._store.lock:
                     self._store.db.execute("INSERT OR REPLACE INTO tasks (key, list, uid, ics, data, rev) VALUES (?, ?, ?, ?, ?, 1)",
                                            (key, kept["list"], index.get("uid", ""), kept["ics"], json.dumps(index)))
         self._held.clear()
+        self._store.hold = ()
         self._release.stop()
         self._reload()
         self.stateChanged.emit()
 
     def _release_held(self):
         self._held.clear()
+        if self._store is not None:
+            self._store.hold = ()
         self.refresh()
 
     @Slot(str)

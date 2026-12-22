@@ -72,7 +72,7 @@ Item {
         property var person: ({})
         function ask(p) { person = p; note.text = ""; open() }
         title: app.t.ban_title.replace("%1", person.name || "")
-        Text { Layout.fillWidth: true; text: app.t.ban_lead; wrapMode: Text.WordWrap; font.pixelSize: 13; color: theme.c.muted }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.ban_lead; wrapMode: Text.WordWrap; font.pixelSize: 13; color: theme.c.muted }
         OTextField { id: note; Layout.fillWidth: true; placeholderText: app.t.ban_note }
         footer: [
             OButton { text: app.t.cancel; onClicked: banDialog.close() },

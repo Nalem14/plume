@@ -235,9 +235,12 @@ def _parse_due(value):
     """"2026-10-22" (all day) or "2026-10-22T18:00" (local) → date or UTC datetime."""
     if not value:
         return None
-    if "T" not in value:
-        return date.fromisoformat(value[:10])
-    moment = datetime.fromisoformat(value[:16])
+    try:
+        if "T" not in value:
+            return date.fromisoformat(value[:10])
+        moment = datetime.fromisoformat(value[:16])
+    except ValueError:                  # an impossible date (Ornis, another program): none, rather than no task
+        return None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=local_zone())
     return moment.astimezone(timezone.utc)
@@ -311,7 +314,7 @@ def _set_alarm(comp, key, title):
 
 def _apply(comp, fields):
     if "title" in fields:
-        _set(comp, "SUMMARY", str(fields["title"]).strip())
+        _set(comp, "SUMMARY", " ".join(str(fields["title"]).split()))
     if "notes" in fields:
         _set(comp, "DESCRIPTION", str(fields["notes"]).strip())
     if "url" in fields:
@@ -322,9 +325,12 @@ def _apply(comp, fields):
         before_key, was_all_day = _alarm_state(comp)
         had_date = comp.get("DUE") is not None or comp.get("DTSTART") is not None
         due = _parse_due(fields["due"])
+        # a repeat starts where the date is (DTSTART, written with it): it goes along with it
+        together = _value(comp, "DUE") is not None and _value(comp, "DUE") == _value(comp, "DTSTART")
         _set(comp, "DUE", due)
         if due is None:
             comp.pop("DTSTART", None)
+            comp.pop("RRULE", None)              # nothing left to repeat from
             # the reminders relative to the date go with it; one at a precise moment stays
             for sub in list(comp.subcomponents):
                 if sub.name == "VALARM" and isinstance(getattr(sub.get("TRIGGER"), "dt", None), timedelta):
@@ -336,7 +342,7 @@ def _apply(comp, fields):
         if due is not None and comp.get("DTSTART") is not None:
             # a start after the new due date would make the task invalid: it follows
             start = _value(comp, "DTSTART")
-            if type(start) is not type(due) or start > due:
+            if together or type(start) is not type(due) or start > due:
                 _set(comp, "DTSTART", due)
     if "priority" in fields:
         prio = int(fields["priority"] or 0)
@@ -345,7 +351,12 @@ def _apply(comp, fields):
         _set(comp, "X-PINNED", "true" if fields["flagged"] else None)
     if "tags" in fields:
         comp.pop("CATEGORIES", None)
-        tags = [str(t).strip().lstrip("#") for t in fields["tags"] if str(t).strip().lstrip("#")]
+        tags = {}
+        for tag in fields["tags"]:
+            tag = str(tag).strip().lstrip("#")
+            if tag:
+                tags.setdefault(tag.lower(), tag)          # « Travail » and « travail »: once
+        tags = list(tags.values())
         if tags:
             comp.add("CATEGORIES", tags)
     if "parent" in fields:
@@ -416,7 +427,10 @@ def update(ics, fields):
     comp = _todo(cal)
     if comp is None:
         return ics
+    before = comp.to_ical()
     _apply(comp, fields)
+    if comp.to_ical() == before:
+        return ics                      # nothing changed: nothing to send
     _stamp(comp)
     return cal.to_ical().decode()
 
@@ -437,9 +451,14 @@ def complete(ics, done=True):
         first, _ = _moment(start_value if start_value is not None else anchor)
         parts = rule_parts(rule)
         count = int(parts.get("COUNT") or 0) if str(parts.get("COUNT") or "").isdigit() else 0
+        start_wall, due_wall = first.replace(tzinfo=None), moment.replace(tzinfo=None)
+        origin = due_wall
         try:
-            rr = rrulestr(_local_rule(rule), dtstart=first.replace(tzinfo=None))
-            following = rr.after(moment.replace(tzinfo=None))
+            rr = rrulestr(_local_rule(rule), dtstart=start_wall)
+            if start_wall != due_wall and rr.before(due_wall, inc=True) != due_wall:
+                # it starts one day and is due on another (from Monday to Wednesday): the whole moves by one turn
+                origin = start_wall
+            following = rr.after(origin)
         except Exception:
             following = None
         if count == 1:
@@ -460,8 +479,15 @@ def complete(ics, done=True):
             _set_done(copy, True)
             _stamp(copy)
             # in wall-clock time: a task at 18:00 stays at 18:00 across a change of summer time
-            shift = following - moment.replace(tzinfo=None)
+            shift = following - origin
             tz = local_zone()
+            # a reminder at a precise moment comes back with the next turn too
+            for sub in comp.subcomponents:
+                at = getattr(sub.get("TRIGGER"), "dt", None) if sub.name == "VALARM" else None
+                if isinstance(at, datetime):
+                    wall = _moment(at)[0].replace(tzinfo=None) + shift
+                    sub.pop("TRIGGER")
+                    sub.add("TRIGGER", wall.replace(tzinfo=tz).astimezone(timezone.utc), parameters={"VALUE": "DATE-TIME"})
             for key, value in (("DUE", due_value), ("DTSTART", start_value)):
                 if value is None:
                     continue

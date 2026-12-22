@@ -8,7 +8,7 @@ import json
 import os
 import time
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QSize, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
 import cloud
@@ -69,7 +69,7 @@ class App(QObject):
         for path in (cloud.CFG, cloud.TOKEN):
             if path.exists() and str(path) not in self._watcher.files():
                 self._watcher.addPath(str(path))
-        account = cloud.account()
+        account = cloud.account_now(self._account)
         if account != self._account:
             self._account = account
             self._profile = {}
@@ -126,7 +126,9 @@ class App(QObject):
     def _write(self):
         try:
             CONFIG.parent.mkdir(parents=True, exist_ok=True)
-            CONFIG.write_text(json.dumps(self._config))
+            part = CONFIG.with_suffix(".part")          # whole or not at all: a full disk does not lose the settings
+            part.write_text(json.dumps(self._config))
+            os.replace(part, CONFIG)
         except OSError:
             pass
 
@@ -138,7 +140,7 @@ class App(QObject):
     @Property(QSize, constant=True)
     def windowSize(self):
         size = self._config.get("window")
-        if not (isinstance(size, list) and len(size) == 2):
+        if not (isinstance(size, list) and len(size) == 2 and all(isinstance(n, (int, float)) for n in size)):
             size = [1280, 820]
         return QSize(max(800, int(size[0])), max(540, int(size[1])))
 
@@ -174,7 +176,7 @@ class App(QObject):
         files, taking = [], False
         for arg in args:
             if taking and not arg.startswith("--"):
-                path = arg.removeprefix("file://")
+                path = QUrl(arg).toLocalFile() if arg.startswith("file:") else arg
                 if os.path.exists(path):
                     files.append(os.path.abspath(path))
                 continue

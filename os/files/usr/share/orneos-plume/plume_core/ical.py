@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from dateutil.rrule import rrulestr
 import meeting
+from plume_core.store import fold
 from icalendar import Alarm, Calendar, Event, Timezone, TimezoneDaylight, TimezoneStandard, vCalAddress, vRecur, vUri
 
 PRODID = "-//Orneos//Plume//FR"
@@ -111,8 +112,9 @@ def _rid_key(value, tz):
 
 
 def _rule_set(master, start, all_day):
-    """dateutil rruleset of the master's RRULE, RDATE and EXDATE, anchored on start."""
-    rule = dict(master["RRULE"])
+    """dateutil rruleset of the master's RRULE, RDATE and EXDATE, anchored on start (RDATE alone: a list of dates,
+    the start among them)."""
+    rule = dict(master["RRULE"]) if "RRULE" in master else {"FREQ": ["DAILY"], "COUNT": [1]}
     anchor = start.replace(tzinfo=None) if all_day else start
     until = rule.get("UNTIL")
     if until:
@@ -163,7 +165,7 @@ def index(ics, my_addresses=()):
     if recurring:
         last = None
         rule = master.get("RRULE")
-        if rule is not None and ("UNTIL" in rule or "COUNT" in rule):
+        if rule is None or "UNTIL" in rule or "COUNT" in rule:
             try:
                 occurrences = list(_rule_set(master, start, all_day))
                 if occurrences:
@@ -188,6 +190,18 @@ def index(ics, my_addresses=()):
         "recurring": recurring,
         "pending": pending,
     }
+
+
+def priority_marks(priority):
+    """A task's priority as Tâches shows it: iCalendar says 1 for the highest, 9 for the lowest, 0 for none."""
+    priority = int(priority or 0)
+    return "" if not priority else "!!!" if priority < 5 else "!!" if priority == 5 else "!"
+
+
+def search_text(ics):
+    """An object's text to look words up in: folded (no accents, lower case), its broken lines joined."""
+    text = (ics or "").replace("\r\n ", "").replace("\n ", "").replace("\\,", ",").replace("\\;", ";").replace("\\n", " ")
+    return fold(text)
 
 
 def _address(value):
@@ -255,7 +269,7 @@ def occurrences(ics, range_start, range_end, my_addresses=()):
     duration = end - start
     found = []
     recurring = "RRULE" in master or "RDATE" in master
-    if recurring and "RRULE" in master:
+    if recurring:
         try:
             rules = _rule_set(master, start, all_day)
         except Exception:
@@ -907,6 +921,108 @@ def delete_occurrence(ics, rid):
             cal.subcomponents.remove(event)
     master.add("EXDATE", _rid_value(rid, master, tz))
     return cal.to_ical().decode()
+
+
+# What says when an event is: changed here and there, only one of the two can be right
+_TIMES = ("DTSTART", "DTEND", "DURATION", "RRULE", "RDATE", "EXDATE")
+_STAMPS = ("DTSTAMP", "LAST-MODIFIED", "CREATED", "SEQUENCE", "UID", "RECURRENCE-ID")
+
+
+def _facts(event):
+    """{what: [(name, value)]}: the properties of an event in the groups a change is about (its times together,
+    each guest apart, its reminders together, every other property by itself)."""
+    out = {}
+    for name in event:
+        if name in _STAMPS:
+            continue
+        values = event[name] if isinstance(event[name], list) else [event[name]]
+        for value in values:
+            key = "times" if name in _TIMES else f"guest:{_address(value)}" if name == "ATTENDEE" else name
+            out.setdefault(key, []).append((name, value))
+    for sub in event.subcomponents:
+        out.setdefault("alarms" if sub.name == "VALARM" else "sub:" + sub.name, []).append(("", sub))
+    return out
+
+
+def _text_of(facts):
+    def one(name, value):
+        if not name:
+            return value.to_ical()
+        params = getattr(value, "params", {})
+        raw = value.to_ical()
+        return (name, tuple(sorted((k, str(v)) for k, v in params.items())), raw if isinstance(raw, bytes) else str(raw).encode())
+    return sorted((one(n, v) for n, v in facts or []), key=repr)
+
+
+def merge(base, mine, theirs):
+    """The object changed here (base → mine) and in the cloud (base → theirs, a guest's answer most often): both
+    changes in one, or "" when they are about the same thing."""
+    tz = local_zone()
+
+    def by_rid(ics):
+        return {(_rid_key(e.decoded("RECURRENCE-ID"), tz) if "RECURRENCE-ID" in e else ""): e for e in _events(parse(ics))}
+    out = parse(theirs)
+    was, here, there = by_rid(base), by_rid(mine), by_rid(theirs)
+    if out is None or not was or not here or not there:
+        return ""
+    result = {(_rid_key(e.decoded("RECURRENCE-ID"), tz) if "RECURRENCE-ID" in e else ""): e for e in _events(out)}
+    for rid in set(was) | set(here):
+        if rid not in here:                          # an occurrence as the others again, here
+            if rid in there and _differs(was[rid], there[rid]):
+                return ""
+            if rid in result:
+                out.subcomponents.remove(result[rid])
+            continue
+        if rid not in was:                           # an occurrence changed here only
+            if rid in there:
+                if _differs(here[rid], there[rid]):
+                    return ""
+            else:
+                out.add_component(here[rid])
+            continue
+        if not _differs(was[rid], here[rid]):
+            continue
+        if rid not in there:
+            return ""
+        old, new, other = _facts(was[rid]), _facts(here[rid]), _facts(there[rid])
+        event = result[rid]
+        for key in set(old) | set(new):
+            before, after, cloud = _text_of(old.get(key)), _text_of(new.get(key)), _text_of(other.get(key))
+            if before == after or after == cloud:
+                continue
+            if cloud != before:
+                return ""
+            _put_facts(event, key, new.get(key) or [])
+        stamp = max(int(here[rid].get("SEQUENCE", 0)), int(there[rid].get("SEQUENCE", 0)))
+        for name, value in (("DTSTAMP", datetime.now(timezone.utc)), ("SEQUENCE", stamp)):
+            event.pop(name, None)
+            event.add(name, value)
+    _ensure_zone(out)
+    return out.to_ical().decode()
+
+
+def _differs(one, other):
+    a, b = _facts(one), _facts(other)
+    return any(_text_of(a.get(k)) != _text_of(b.get(k)) for k in set(a) | set(b))
+
+
+def _put_facts(event, key, facts):
+    """The properties of this group replaced in event by those of facts, as they are written."""
+    if key == "alarms" or key.startswith("sub:"):
+        name = "VALARM" if key == "alarms" else key[4:]
+        event.subcomponents = [s for s in event.subcomponents if s.name != name] + [s for _, s in facts]
+        return
+    if key.startswith("guest:"):
+        kept = event.get("ATTENDEE") or []
+        kept = [a for a in (kept if isinstance(kept, list) else [kept]) if f"guest:{_address(a)}" != key]
+        event.pop("ATTENDEE", None)
+        values = [("ATTENDEE", a) for a in kept] + facts
+    else:
+        for name in (_TIMES if key == "times" else (key,)):
+            event.pop(name, None)
+        values = facts
+    for name, value in values:
+        event.add(name, value, encode=0)
 
 
 def set_status(ics, my_addresses, status):

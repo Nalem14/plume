@@ -18,6 +18,7 @@ attachments. Pure Python (no Qt): the window runs it on a worker thread; every m
 """
 import json
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -55,6 +56,8 @@ class Store:
         self.path = Path(path or DB)
         self.untitled = untitled
         self.conflict = conflict
+        self._skip = set()               # notes the cloud would not take in this sync: the next one tries again
+        self._refused_files = set()      # files the cloud refused, said once
         self.lock = threading.RLock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
@@ -79,11 +82,14 @@ class Store:
 
     def _wipe(self):
         self.db.executescript("DELETE FROM notes; DELETE FROM uploads; DELETE FROM meta;")
+        shutil.rmtree(FILES, ignore_errors=True)
 
     def forget(self):
-        """Signed out, or another account: the copy goes (the cloud keeps everything)."""
+        """Signed out, or another account: the copy goes, its files too (the cloud keeps everything). Closed: a sync
+        still running cannot write the notes of this account among those of the next one."""
         with self.lock:
             self._wipe()
+            self.db.close()
 
     def close(self):
         with self.lock:
@@ -117,7 +123,8 @@ class Store:
     def deleted_here(self):
         """Notes deleted here and not yet in the cloud's trash (shown first in « Récemment supprimées »)."""
         with self.lock:
-            return [dict(r) for r in self.db.execute("SELECT * FROM notes WHERE deleted = 1 ORDER BY modified DESC")]
+            return [dict(r) for r in self.db.execute("SELECT * FROM notes WHERE deleted = 1 AND (rid IS NOT NULL OR "
+                                                     "trim(content, char(9, 10, 13, 32)) <> '') ORDER BY modified DESC")]
 
     def pending_count(self):
         with self.lock:
@@ -154,17 +161,11 @@ class Store:
             return True
 
     def delete(self, *keys):
-        """To the cloud's trash on the next sync (a note never sent is simply forgotten)."""
+        """To the cloud's trash on the next sync. A note never sent goes then too: until there it can come back with
+        its pictures, and if it was just being sent, the cloud's copy goes as well."""
         with self.lock:
             for key in keys:
-                row = self.note(key)
-                if row is None:
-                    continue
-                if row["rid"] is None:
-                    self.db.execute("DELETE FROM notes WHERE key = ?", (key,))
-                    self.db.execute("DELETE FROM uploads WHERE note_key = ?", (key,))
-                else:
-                    self.db.execute("UPDATE notes SET deleted = 1, rev = rev + 1 WHERE key = ?", (key,))
+                self.db.execute("UPDATE notes SET deleted = 1, rev = rev + 1 WHERE key = ?", (key,))
 
     def undelete(self, *keys):
         with self.lock:
@@ -246,6 +247,8 @@ class Store:
     def _insert_remote(self, remote):
         key = "n" + str(int(remote["id"]))
         with self.lock:
+            if self.note(key) is not None:         # that key is a note which has another id now (deleted there, sent again)
+                key += "-" + uuid.uuid4().hex[:8]
             self.db.execute("INSERT OR IGNORE INTO notes (key, created) VALUES (?, ?)",
                             (key, int(remote.get("modified") or time.time())))
             self._store_remote(key, remote)
@@ -266,6 +269,11 @@ class Store:
         """The cloud changed a note that also changed here: one version of both (or the cloud's in a copy).
         Returns True when the merged note still has to go up."""
         theirs = remote.get("content") or ""
+        with self.lock:
+            row = self.note(row["key"]) or row     # what was typed since the row was read counts too
+            return self._merge_row(row, remote, theirs)
+
+    def _merge_row(self, row, remote, theirs):
         base = row["b_content"] if row["b_content"] is not None else ""
         text, clean = merge(base, row["content"], theirs)
         category = row["category"] if row["b_category"] is None or row["category"] != row["b_category"] else (remote.get("category") or "")
@@ -290,10 +298,9 @@ class Store:
         locked(key, title), and the other notes go on."""
         while True:
             with self.lock:
-                held = ",".join("?" * len(self.hold))
-                where = f"{DIRTY} AND key NOT IN ({held})" if self.hold else DIRTY
-                row = self.db.execute(f"SELECT * FROM notes WHERE {where} ORDER BY modified LIMIT 1 OFFSET ?",
-                                      (*self.hold, self._skip)).fetchone()
+                out = [*self.hold, *self._skip]
+                row = self.db.execute(f"SELECT * FROM notes WHERE {DIRTY} AND key NOT IN ({','.join('?' * len(out))}) "
+                                      "ORDER BY modified LIMIT 1", out).fetchone()
                 row = dict(row) if row else None
             if row is None:
                 break
@@ -301,13 +308,20 @@ class Store:
                 self._send(api, row)
             except ApiError as error:
                 if error.status == 423:
-                    self._skip += 1
+                    self._skip.add(row["key"])
                     if locked:
                         locked(row["key"], self._title(row["content"]))
                     continue
-                if error.status in (0, 401, 429) or error.status >= 500:
+                if error.status in (0, 401, 429) or error.status >= 500 and error.status not in (500, 507):
                     raise
+                if error.status in (500, 507):
+                    # this one only (storage full, a name the cloud cannot take): it waits, the others and what is
+                    # new in the cloud go on, and it is said at the end
+                    self._skip.add(row["key"])
+                    self._late = error
+                    continue
                 with self.lock:
+                    row = self.note(row["key"]) or row
                     if row["rid"] is not None and row["b_content"] is not None:
                         # back to the cloud's version, so a refused change is not sent again and again; what
                         # was typed here stays, in a new note
@@ -317,12 +331,12 @@ class Store:
                         self.db.execute("UPDATE notes SET content = b_content, category = b_category, "
                                         "favorite = b_favorite, deleted = 0 WHERE key = ?", (row["key"],))
                     else:
-                        self._skip += 1
+                        self._skip.add(row["key"])
                 if report:
                     report(self._title(row["content"]), error)
-        self._send_uploads(api)
+        self._send_uploads(api, report)
 
-    _skip = 0
+    _late = None        # a refusal that did not stop the sync, said once it is over
     hold = ()           # notes deleted a moment ago: not sent while « Annuler » is still on screen
 
     def _send(self, api, row):
@@ -346,6 +360,8 @@ class Store:
                 current = self.note(key)
                 if current is not None and current["deleted"] and current["rev"] == row["rev"]:
                     self.db.execute("DELETE FROM notes WHERE key = ?", (key,))
+                    self.db.execute("DELETE FROM uploads WHERE note_key = ?", (key,))
+                    shutil.rmtree(FILES / key, ignore_errors=True)
             return
         note = {"title": self._title(row["content"]), "content": row["content"], "category": row["category"],
                 "favorite": row["favorite"], "modified": row["modified"]}
@@ -365,9 +381,7 @@ class Store:
                     remote = api.update(row["rid"], note, fresh.get("etag") or "")
                     row = merged
                 else:
-                    with self.lock:
-                        self._store_remote(key, fresh)
-                    return
+                    return                         # the same text on both sides: in step already
             elif error.status == 404:
                 remote = api.create(note)
             else:
@@ -395,7 +409,7 @@ class Store:
             new_ref = f".attachments.{int(remote['id'])}/"
             self.db.execute("UPDATE uploads SET ref = replace(ref, ?, ?) WHERE note_key = ?", (old_ref, new_ref, key))
 
-    def _send_uploads(self, api):
+    def _send_uploads(self, api, report=None):
         """Images added here, for notes the cloud has: up, and the note's link follows the cloud's file name."""
         with self.lock:
             rows = [dict(r) for r in self.db.execute(
@@ -408,7 +422,18 @@ class Store:
                 with self.lock:
                     self.db.execute("DELETE FROM uploads WHERE id = ?", (up["id"],))
                 continue
-            ref = api.upload(up["rid"], up["name"], data, up["type"])
+            try:
+                ref = api.upload(up["rid"], up["name"], data, up["type"])
+            except ApiError as error:
+                if error.status in (0, 401, 429) or error.status >= 500 and error.status not in (500, 507):
+                    raise
+                # refused (too large, storage full, read-only): it stays here and is tried again, the rest goes on
+                if up["id"] not in self._refused_files:
+                    self._refused_files.add(up["id"])
+                    error.file = up["name"]
+                    if report:
+                        report(up["name"], error)
+                continue
             with self.lock:
                 self.db.execute("DELETE FROM uploads WHERE id = ?", (up["id"],))
                 note = self.note(up["note_key"])
@@ -444,23 +469,29 @@ class Store:
                     self.db.execute("UPDATE notes SET readonly = ?, shared = ?, path = ? WHERE key = ?",
                                     (int(bool(meta.get("readonly"))), int(bool(meta.get("isShared"))),
                                      meta.get("internalPath") or "", row["key"]))
-        fresh = api.notes_full() if len(changed) > 12 else [api.note(rid) for rid in changed]
+        fresh = api.notes_full() if len(changed) > 12 else [self._read(api, rid) for rid in changed]
         for remote in fresh:
             if not isinstance(remote, dict) or remote.get("id") is None or int(remote["id"]) not in changed:
                 continue
             row = local.get(int(remote["id"]))
-            if row is None:
-                self._insert_remote(remote)
-            elif not row["dirty"] or row["deleted"]:
-                with self.lock:
+            with self.lock:
+                # as it is now: something may have been typed while the cloud was answering
+                row = self._now(row)
+                if row is None:
+                    if not self.by_rid(remote["id"]):
+                        self._insert_remote(remote)
+                elif not row["pending"] or row["deleted"] and row["key"] not in self.hold:
                     self._store_remote(row["key"], remote)        # an edit elsewhere wins over a delete here
-            else:
-                self._merge_into(row, remote)
+                elif not row["deleted"]:
+                    self._merge_into(row, remote)
         for rid, row in local.items():
             if rid in seen:
                 continue
             with self.lock:
-                if row["deleted"] or not row["dirty"]:
+                row = self._now(row)
+                if row is None or row["key"] in self.hold:         # « Annuler » still shows: it may come back
+                    continue
+                if row["deleted"] or not row["pending"]:
                     self.db.execute("DELETE FROM notes WHERE key = ?", (row["key"],))
                 else:
                     # deleted in the cloud while it changed here: it goes up again as a new note
@@ -468,8 +499,22 @@ class Store:
                                     "b_favorite = NULL WHERE key = ?", (row["key"],))
         self.set_meta("synced_at", int(time.time()))
 
+    @staticmethod
+    def _read(api, rid):
+        try:
+            return api.note(rid)
+        except ApiError as error:
+            if error.status in (403, 404):         # deleted (or no longer shared) since the list was read: the next
+                return None                        # sync says so
+            raise
+
+    def _now(self, row):
+        """A note read before the cloud was asked, as it is now (None: gone meanwhile, or never here)."""
+        return self.note(row["key"]) if row is not None else None
+
     def sync(self, api, report=None, locked=None):
-        self._skip = 0
+        self._skip = set()
+        self._late = None
         if not self.meta("settings_at") or time.time() - int(self.meta("settings_at") or 0) > 6 * 3600:
             try:
                 settings = api.settings()
@@ -482,3 +527,5 @@ class Store:
         self.push(api, report, locked)
         self.pull(api)
         self.push(api, report, locked)        # what changed here while reading, and the merges
+        if self._late is not None:
+            raise self._late

@@ -50,7 +50,7 @@ Rectangle {
         const lead = e.lowPercent ? app.t.work_estimate_text.replace("%1", e.lowPercent).replace("%2", e.highPercent) : ""
         workDialog.ask(research ? app.t.research_estimate_title : app.t.work_estimate_title, lead,
                        [{ id: "cancel", text: app.t.cancel }, { id: "go", text: research ? app.t.research_start : app.t.work_start, kind: "primary" }],
-                       () => { conversation.clearComposer(); chat.sendWork(text) })
+                       () => { if (chat.sendWork(text)) conversation.clearComposer() })
     }
     function resumeWork() {
         chat.loadEstimate()

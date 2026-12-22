@@ -21,6 +21,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.conflict_lead
         wrapMode: Text.WordWrap
@@ -44,6 +45,7 @@ ODialog {
         }
     }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.conflict_legend
         wrapMode: Text.WordWrap

@@ -23,7 +23,7 @@ ODialog {
     function openFor(k, rule) {
         key = k
         const d = tasks.detail(k)
-        due = d.dueValue || new Date().toISOString().slice(0, 10)
+        due = d.dueValue || isoOf(new Date())
         const p = tasks.ruleParts(rule)
         freq = p.freq; interval = p.interval; days = p.days; end = p.end; count = p.count
         if (p.until) until = p.until
@@ -56,7 +56,8 @@ ODialog {
             font.family: "JetBrains Mono"; font.pixelSize: 14
             color: dialog.c.text
             background: Rectangle { radius: 6; color: dialog.c.field; border.width: 1; border.color: parent.activeFocus ? dialog.c.action : dialog.c.line }
-            onEditingFinished: if (acceptableInput) stepper.moved(parseInt(text))
+            // as one types: a click on « Enregistrer » does not always take the focus away first (macOS)
+            onTextEdited: if (acceptableInput && parseInt(text) !== stepper.value) stepper.moved(parseInt(text))
             Accessible.name: dialog.title
         }
         OButton { kind: "quiet"; implicitWidth: 30; height_: 30; text: "+"; enabled: stepper.value < stepper.maximum; tip: "+"; onClicked: stepper.moved(stepper.value + 1) }
@@ -74,6 +75,7 @@ ODialog {
         }
     }
     component Label_: Text {
+        textFormat: Text.PlainText
         font.family: "Schibsted Grotesk"; font.pixelSize: 14
         color: dialog.c.text
     }
@@ -99,7 +101,7 @@ ODialog {
         Layout.fillWidth: true
         visible: dialog.freq === "WEEKLY"
         spacing: 6
-        Text { text: app.t.repeat_on; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.muted }
+        Text { textFormat: Text.PlainText; text: app.t.repeat_on; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.muted }
         RowLayout {
             spacing: 6
             Repeater {
@@ -122,6 +124,7 @@ ODialog {
                         border.width: dayBtn.on ? 0 : 1; border.color: dialog.c.line
                     }
                     contentItem: Text {
+                        textFormat: Text.PlainText
                         text: app.t.weekdays_letters.split(",")[dayBtn.index]
                         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -132,13 +135,14 @@ ODialog {
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: dialog.freq === "MONTHLY"
         text: app.t.repeat_monthday.replace("%1", String(parseInt(dialog.due.slice(8, 10), 10) || ""))
         font.family: "Schibsted Grotesk"; font.pixelSize: 13
         color: dialog.c.muted
     }
 
-    Text { Layout.topMargin: 6; text: app.t.repeat_end; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.muted }
+    Text { textFormat: Text.PlainText; Layout.topMargin: 6; text: app.t.repeat_end; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.muted }
     RowLayout {
         spacing: 10
         Choice { on: dialog.end === "never"; onClicked: dialog.end = "never"; Accessible.name: app.t.repeat_end_never }
@@ -170,6 +174,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.topMargin: 8
         text: tasks.describeRule(tasks.buildRule(dialog.key, dialog.choice()))

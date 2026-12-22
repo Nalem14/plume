@@ -17,6 +17,16 @@ Item {
     // call in a small bar on top (the call goes on)
     readonly property bool callShown: calls.active && meet.current === calls.token
     function backToCall() { if (calls.active) meet.open(calls.token) }
+    // the call in full screen: Escape leaves it, so does hanging up (or the call ending) and another conversation
+    property bool callFull: false
+    onCallShownChanged: if (!callShown) leaveFull()
+    function leaveFull() {
+        if (!callFull) return
+        callFull = false
+        if (stage.item) stage.item.fullScreen = false
+        win.fullScreenWanted(false)
+    }
+    Shortcut { sequence: "Escape"; enabled: win.shown && win.callFull; onActivated: win.leaveFull() }
     property bool viewKeys: true        // false in Plume: its rail carries the colour, no band
     property alias toast: toast
     signal raiseWanted()
@@ -77,7 +87,8 @@ Item {
     Timer { id: speakingTip; interval: 30000 }
 
     Shortcut { sequence: "Ctrl+N"; enabled: win.shown; onActivated: newConversation.start() }
-    Shortcut { sequence: "Ctrl+K"; enabled: win.shown; onActivated: sidebar.focusSearch() }
+    // in Plume, Ctrl+K is the palette of the whole suite (it finds the conversations too)
+    Shortcut { sequence: "Ctrl+K"; enabled: win.shown && win.viewKeys; onActivated: sidebar.focusSearch() }
     Shortcut { sequence: "Ctrl+F"; enabled: win.shown && meet.current !== ""; onActivated: chat.openSearch() }
     Shortcut { sequence: "Ctrl+,"; enabled: win.shown; onActivated: settings.open() }
     Shortcut { sequence: "Ctrl+I"; enabled: win.shown && meet.current !== ""; onActivated: win.infoOpen = !win.infoOpen }
@@ -85,11 +96,13 @@ Item {
     Shortcut { sequence: "Ctrl+D"; enabled: win.shown && calls.active; onActivated: calls.toggleAudio() }
     Shortcut { sequence: "Ctrl+E"; enabled: win.shown && calls.active; onActivated: calls.toggleVideo() }
     Shortcut { sequence: "Ctrl+Shift+H"; enabled: win.shown && calls.active; onActivated: calls.toggleHand() }
+    function openShortcuts() { shortcutSheet.open() }
+    Shortcut { sequences: ["Ctrl+/", "F1"]; enabled: win.shown; onActivated: win.openShortcuts() }
     Shortcut { sequence: "Alt+Up"; enabled: win.shown; onActivated: sidebar.step(-1) }
     Shortcut { sequence: "Alt+Down"; enabled: win.shown; onActivated: sidebar.step(1) }
     // push to talk: Space held while muted, outside a text field
     Item {
-        focus: calls.active && !chat.typing
+        focus: calls.active && !chat.typing && !thread.typing
         Keys.onPressed: e => { if (e.key === Qt.Key_Space && !e.isAutoRepeat && calls.active && !calls.state.audio) { calls.send("audio", true); pushing.held = true; e.accepted = true } }
         Keys.onReleased: e => { if (e.key === Qt.Key_Space && !e.isAutoRepeat && pushing.held) { calls.send("audio", false); pushing.held = false; e.accepted = true } }
         QtObject { id: pushing; property bool held: false }
@@ -146,7 +159,7 @@ Item {
                     ignoreUnknownSignals: true
                     function onChatWanted() { win.callChat = !win.callChat }
                     function onWriteWanted(user) { meet.openWith(user) }
-                    function onFullScreenWanted(on) { win.fullScreenWanted(on) }
+                    function onFullScreenWanted(on) { win.callFull = on; win.fullScreenWanted(on) }
                 }
             }
 
@@ -180,6 +193,7 @@ Item {
                         font.pixelSize: 13; font.weight: Font.DemiBold; color: "#E8ECF3"
                     }
                     Text {
+                        textFormat: Text.PlainText
                         visible: calls.elapsed > 0
                         text: app.duration(calls.elapsed)
                         font.family: "JetBrains Mono"; font.pixelSize: 12; color: "#9AA8BF"
@@ -217,7 +231,7 @@ Item {
                         hoverEnabled: true
                         onClicked: win.backToCall()
                         background: Rectangle { radius: 18; color: back.hovered ? "#3D5BD6" : "#2A47B8" }
-                        contentItem: Text { id: backText; text: app.t.back_to_call; font.pixelSize: 13; font.weight: Font.DemiBold; color: "white"
+                        contentItem: Text { id: backText; textFormat: Text.PlainText; text: app.t.back_to_call; font.pixelSize: 13; font.weight: Font.DemiBold; color: "white"
                                             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                     }
                     BarButton { iconName: "hangup"; tint: "#B8331C"; tip: app.t.hang_up; onClicked: calls.hangup() }
@@ -228,6 +242,7 @@ Item {
                 anchors.fill: parent
                 anchors.topMargin: callBar.visible ? 68 : 0
                 visible: meet.current === ""
+                onRoomWanted: (token, id) => win.openRoom(token + "#" + id)
                 onNewConversation: newConversation.start()
                 onCallRoom: (token, video) => win.startCall(token, video)
                 onPlanWanted: meeting.start(null)
@@ -261,6 +276,7 @@ Item {
             Layout.fillHeight: true
             visible: !!meet.thread.id && !win.callShown
             onCloseWanted: meet.closeThread()
+            onForwardWanted: message => chat.forwardMessage(message)
         }
 
         Rectangle { Layout.fillHeight: true; implicitWidth: 1; color: win.c.hairline; visible: info.visible }
@@ -278,7 +294,7 @@ Item {
     IncomingCall { id: incoming; onAnswer: (token, video) => { win.raiseWanted(); win.startCall(token, video, true) } }   // a ring answered joins at once
     NewConversation { id: newConversation }
     MeetingDialog { id: meeting }
-    ScheduleDialog { id: schedule }
+    ScheduleDialog { id: schedule; objectName: "scheduleDialog"; encode: text => chat.encode(text); onScheduled: text => chat.scheduled(text) }
     BreakoutDialog { id: breakout }
     SettingsDialog { id: settings; objectName: "meetSettings" }
     // the settings of the open conversation: built the first time they are asked for
@@ -288,6 +304,18 @@ Item {
     }
     Loader { id: conversationSettings; active: false; sourceComponent: ConversationSettings { objectName: "conversationSettings" } }
     ChoiceDialog { id: choice }
+    // the keys are bound above, in HomePane.qml and in Composer.qml: change both together
+    ShortcutSheet {
+        id: shortcutSheet
+        title: app.t.shortcuts_title
+        groups: [
+            { title: app.t.kb_conversations, keys: [["Ctrl+N", app.t.new_conversation]].concat(win.viewKeys ? [["Ctrl+K", app.t.kb_find_room]] : [], [["Alt+↑ · Alt+↓", app.t.kb_step],
+                ["Ctrl+F", app.t.search_in_conversation], ["Ctrl+I", app.t.details], ["Ctrl+Maj+,", app.t.kb_room_settings], ["Ctrl+,", app.t.settings], ["Ctrl+/ · F1", app.t.kb_help]]) },
+            { title: app.t.kb_home, keys: [["N", app.t.kb_now], ["P", app.t.kb_plan], ["C", app.t.new_conversation]] },
+            { title: app.t.kb_write, keys: [["Ctrl+B · Ctrl+I", app.t.kb_format], ["Ctrl+Maj+X · Ctrl+Maj+C", app.t.kb_strike_code], ["↑", app.t.kb_edit_last], ["Ctrl+Espace", app.t.kb_voice]] },
+            { title: app.t.kb_call, keys: [["Ctrl+D", app.t.kb_mic], ["Ctrl+E", app.t.kb_camera], ["Espace", app.t.kb_talk], ["Ctrl+Maj+H", app.t.kb_hand]] }
+        ]
+    }
     ODialog {
         id: problem
         property string message

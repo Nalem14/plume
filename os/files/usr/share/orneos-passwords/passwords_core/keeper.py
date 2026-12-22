@@ -43,7 +43,13 @@ TILES = ("#002FA7", "#2F7D6D", "#1A5F7A", "#0F2440", "#7A5200", "#3D5AA8", "#5B6
 
 
 def fold(text):
-    return unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode().lower()
+    """Lower case, without accents, « œ » and « ß » as two letters; every other alphabet stays (dropped, two folders in
+    Greek were the same one, and a search in Cyrillic found everything)."""
+    text = str(text or "")
+    if text.isascii():
+        return text.lower()
+    text = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in text if not unicodedata.combining(c)).casefold().replace("œ", "oe").replace("æ", "ae")
 
 
 def title_of(entry):
@@ -62,7 +68,7 @@ class Keeper(QObject):
     stateChanged = Signal()
     iconsChanged = Signal()
     historyReady = Signal(str, "QVariantList")
-    recipientsReady = Signal("QVariantList")
+    recipientsReady = Signal(str, "QVariantList")     # the search they answer
     importReady = Signal("QVariantMap")
     done = Signal(str, bool, str)    # what, ok, message (share, history…)
     acted = Signal(str, bool)        # what was just done, in words; True when undo() can take it back
@@ -157,8 +163,11 @@ class Keeper(QObject):
                 self.poll()
             return
         if self._vault is not None:
+            self._vault.close()                # a sync still running must not write the file again
             secure.forget()                    # another account (or signed out): nothing of the previous stays
+            self._forget_icons()               # …nor the list of its sites, which the names of the icons are
         self._vault = None
+        self._import, self._last_error = None, ""
         self._entries, self._issues, self._folders, self._tags, self._rows, self._hay = {}, {}, {}, {}, {}, {}
         self._announced, self._undo, self._revisions, self._cloud_settings, self._weak = {}, None, {}, {}, {}
         self._local_shares, self._share_edits, self._hidden_shares = [], {}, set()
@@ -175,9 +184,17 @@ class Keeper(QObject):
         threading.Thread(target=self._load_profile, args=(account,), daemon=True).start()
         self._start(True)                            # everything, without a word: nobody asked
 
+    def _forget_icons(self):
+        self._icon_files, self._icon_asked = {}, set()
+        for f in ICONS.glob("*"):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+
     def _load_profile(self, account):
         info = cloud.userinfo(*account)
-        if info:
+        if info and account == self._app.account():
             profile = {"name": str(info.get("displayname") or info.get("display-name") or account[1]),
                        "email": str(info.get("email") or "")}
             self._ran.emit(lambda: self._app.set_profile(profile))
@@ -288,11 +305,15 @@ class Keeper(QObject):
 
     def _refused(self, kind, entry, error):
         name = title_of(entry) if entry else ""
-        self._ran.emit(lambda: self.done.emit("sync", False, self._app.t["sync_refused"].replace("%1", name)))
+        kept = kind == "save" and str(entry.get("id") or "").startswith("local-") and "password" in entry
+        self._ran.emit(lambda: self.done.emit("sync", False, self._app.t["refused_kept" if kept else "sync_refused"].replace("%1", name)))
 
     def _on_moved(self):
+        start = time.monotonic()
         self._reload()
         self.stateChanged.emit()
+        # an import of thousands: the list is made again less often, the window stays free
+        self._moved_soon.setInterval(max(120, int((time.monotonic() - start) * 8000)))
 
     def _after_sync(self, error):
         self._syncing = False
@@ -338,6 +359,13 @@ class Keeper(QObject):
 
     def shutdown(self):
         self._closing = True
+        vault, api = self._vault, self.api()
+        if vault is not None and api is not None and self._online and vault.pending_count():
+            # what was changed just before closing goes up when it can, briefly; else it goes next time
+            try:
+                self._pool.submit(vault.push, api).result(timeout=4)
+            except Exception:  # noqa: BLE001 - offline, slow, refused: it is kept here
+                pass
         self._pool.shutdown(wait=False, cancel_futures=True)
         self._icons.shutdown(wait=False, cancel_futures=True)
 
@@ -374,12 +402,22 @@ class Keeper(QObject):
         """Objects made here that got the cloud's id: what is open (a folder, an entry) follows them."""
         fresh = {k: v for k, v in (self._vault.aliases if self._vault else {}).items() if self._announced.get(k) != v}
         self._announced.update(fresh)
+        for pref in ("ignored", "closed_folders"):          # what was set for them follows too
+            kept = self._app.pref(pref) or []
+            moved = [self._follow(i, fresh) for i in kept]
+            if moved != kept:
+                self._app.setPref(pref, moved)
         for old, new in fresh.items():
             kind, _, object_id = self._category.partition(":")
             if object_id == old:
                 self._category = f"{kind}:{new}"
                 self.categoryChanged.emit()
             self.renamed.emit(old, new)
+
+    @staticmethod
+    def _follow(name, fresh):
+        object_id, bar, rest = str(name).partition("|")
+        return fresh.get(object_id, object_id) + bar + rest
 
     @Slot(str, result=str)
     def real(self, name):
@@ -407,7 +445,8 @@ class Keeper(QObject):
 
     def _review(self, entries):
         """id → issues: breached, reused, weak, old, twofa (a site that takes a code, and none here)."""
-        ignored = set(self._app.pref("ignored") or [])
+        ignored = self._ignored()
+        whole = not self.unreadable              # some entries cannot be read here: only the cloud can compare those
         live = [e for e in entries.values() if not e.get("trashed")]
         by_password = {}
         for e in live:
@@ -418,7 +457,7 @@ class Keeper(QObject):
             found = []
             if e.get("statusCode") == "BREACHED" or e.get("status") == 2:
                 found.append("breached")
-            if len(by_password.get(e.get("password"), [])) > 1 or e.get("statusCode") == "DUPLICATE":
+            if len(by_password.get(e.get("password"), [])) > 1 or (e.get("statusCode") == "DUPLICATE" and not whole):
                 found.append("reused")
             context = (e.get("label"), e.get("username"), sites.site_of(e.get("url")).split(".")[0])
             key = (e.get("password"), context)       # slow to work out: done again only for what changed
@@ -430,8 +469,19 @@ class Keeper(QObject):
                 found.append("old")
             if sites.two_factor(e.get("url")) and totp.find(e.get("customFields")) < 0:
                 found.append("twofa")
-            if found and e["id"] not in ignored:
+            hidden = ignored.get(e["id"], ())
+            found = [] if hidden is None else [i for i in found if i not in hidden]
+            if found:
                 out[e["id"]] = found
+        return out
+
+    def _ignored(self):
+        """entry → the warnings put aside (None: all of them, as written before they had a kind). A new kind shows:
+        a weak password one lives with must still be told when it leaks."""
+        out = {}
+        for item in self._app.pref("ignored") or []:
+            entry_id, bar, kinds = str(item).partition("|")
+            out[entry_id] = set(kinds.split(",")) if bar else None
         return out
 
     def _row(self, e):
@@ -440,7 +490,7 @@ class Keeper(QObject):
         name = title_of(e)
         issues = [i for i in self._issues.get(e["id"], []) if i != "twofa"]
         key = site or fold(name)
-        if host and site not in self._icon_files and self._state in ("ready",):
+        if site and site not in self._icon_files and self._state in ("ready",):
             self._fetch_icon(site)
         folder = self._folders.get(e.get("folder")) or {}
         return {
@@ -450,7 +500,8 @@ class Keeper(QObject):
             "icon": self._icon_files.get(site, ""), "favorite": bool(e.get("favorite")),
             "code": totp.find(e.get("customFields")) >= 0, "issue": issues[0] if issues else "",
             "shared": bool(e.get("shared") or e.get("share")), "sharedIn": bool(e.get("share")),
-            "pending": bool(e.get("pending")), "trashed": bool(e.get("trashed")), "updated": int(e.get("updated") or 0),
+            "pending": bool(e.get("pending")), "refused": bool(e.get("refused")),
+            "trashed": bool(e.get("trashed")), "updated": int(e.get("updated") or 0),
             "folder": folder.get("id", ""), "folderName": folder.get("label", ""),
             "folderPath": self._path_text(folder.get("id")) if folder else "",
             "tags": [{"id": t, "label": self._tags[t]["label"], "color": self._tags[t].get("color") or TILES[0]}
@@ -538,7 +589,7 @@ class Keeper(QObject):
 
         # the review, by kind: rows of the entries concerned (the most serious first)
         groups = {k: [] for k in ("breached", "reused", "weak", "old", "twofa")}
-        ignored = set(self._app.pref("ignored") or [])
+        ignored = self._ignored()
         for entry_id, found in self._issues.items():
             for issue in found:
                 groups[issue].append(self._rows[entry_id])
@@ -696,12 +747,12 @@ class Keeper(QObject):
             "notes": e.get("notes") or "", "fields": shown, "otp": totp.uri(otp, e.get("username"), e.get("label")) if otp else "",
             "otpIssuer": (otp or {}).get("issuer", ""),
             "issues": issues, "reusedWith": others[:6], "strength": strength.score(e.get("password"), context),
-            "ignored": entry_id in set(self._app.pref("ignored") or []),
+            "ignored": entry_id in self._ignored() and not issues,
             "editable": e.get("editable", True) is not False and not e.get("trashed"),
             "sharedBy": ((received or {}).get("owner") or {}).get("name", "") if e.get("share") else "",
             # one's own, or one received with the right to pass it on
             "canShare": not e.get("trashed") and (not e.get("share") or bool((received or {}).get("shareable"))),
-            "shares": [{"id": s["id"], "name": (s.get("receiver") or {}).get("name") or (s.get("receiver") or {}).get("id", ""),
+            "shares": [{"id": s["id"], "user": (s.get("receiver") or {}).get("id", ""), "name": (s.get("receiver") or {}).get("name") or (s.get("receiver") or {}).get("id", ""),
                         "editable": bool(s.get("editable")), "shareable": bool(s.get("shareable")), "expires": int(s.get("expires") or 0),
                         "until": self._app.day(s.get("expires")), "pending": bool(s.get("pending")) or s["id"] in self._share_edits} for s in sent],
             "created": int(e.get("created") or 0), "edited": int(e.get("edited") or 0),
@@ -745,25 +796,40 @@ class Keeper(QObject):
     @Slot("QVariantMap", result=str)
     def save(self, data):
         """From the editor: {id?, label, username, password, url, notes, fields, folder, tags, otp}. What it does not
-        name stays as it is."""
+        name stays as it is. changed: what the person touched; the rest stays as it is now (it may have changed
+        elsewhere while the editor was open)."""
         if self._vault is None:
             return ""
         data = {k: (v.toVariant() if hasattr(v, "toVariant") else v) for k, v in dict(data).items()}
         data["id"] = self.real(data.get("id") or "")
         current = self._entries.get(data["id"]) or {}
+        if current and "changed" in data:
+            mine = set(data["changed"])
+            if mine & {"fields", "otp"}:              # one list in the entry: both, or neither
+                mine |= {"fields", "otp"}
+            data = {k: v for k, v in data.items() if k in mine or k == "id"}
+        index = totp.find(current.get("customFields"))
         fields = [{"label": str(f.get("label") or "").strip(), "type": f.get("type") or "text", "value": str(f.get("value") or "")}
                   for f in (data.get("fields") or []) if str(f.get("value") or "").strip() or str(f.get("label") or "").strip()]
         otp = totp.parse(data.get("otp") or "")
         if otp:
-            fields.append({"label": totp.FIELD_LABEL, "type": "secret",
-                           "value": totp.uri(otp, data.get("username") or "", data.get("label") or "")})
+            before = current["customFields"][index] if index >= 0 else None
+            if before and totp.same(totp.parse(before["value"]), otp):
+                fields.insert(min(index, len(fields)), before)           # untouched: as it was written, where it was
+            else:
+                fields.append({"label": totp.FIELD_LABEL, "type": "secret",
+                               "value": totp.uri(otp, data.get("username") or "", data.get("label") or "")})
         # what other apps keep in an entry: never shown, never lost
         kept = [f for f in (current.get("customFields") or []) if f.get("type") == "data"]
+
+        def text(name):
+            return (data[name] if name in data else current.get(name)) or ""
         entry = {
-            **current, "id": data.get("id") or "", "label": str(data.get("label") or "").strip(),
-            "username": str(data.get("username") or "").strip(), "password": str(data.get("password") or ""),
-            "url": str(data.get("url") or "").strip(), "notes": str(data.get("notes") or ""),
-            "customFields": fields + kept, "folder": (self.real(data["folder"] or "") if "folder" in data else current.get("folder")) or ROOT_FOLDER,
+            **current, "id": data.get("id") or "", "label": str(text("label")).strip(),
+            "username": str(text("username")).strip(), "password": str(text("password")),
+            "url": str(text("url")).strip(), "notes": str(text("notes")),
+            "customFields": fields + kept if not current or "fields" in data or "otp" in data else current.get("customFields") or [],
+            "folder": (self.real(data["folder"] or "") if "folder" in data else current.get("folder")) or ROOT_FOLDER,
             "favorite": bool(data.get("favorite", current.get("favorite", False))),
             "tags": [self.real(t) for t in (data["tags"] if "tags" in data else current.get("tags")) or []],
         }
@@ -949,9 +1015,10 @@ class Keeper(QObject):
     @Slot(str, bool)
     def ignore(self, entry_id, on):
         entry_id = self.real(entry_id)
-        ignored = [i for i in (self._app.pref("ignored") or []) if i != entry_id]
+        ignored = [i for i in (self._app.pref("ignored") or []) if str(i).partition("|")[0] != entry_id]
         if on:
-            ignored.append(entry_id)
+            before = self._ignored().get(entry_id) or set()
+            ignored.append(entry_id + "|" + ",".join(sorted(before | set(self._issues.get(entry_id, [])))))
         self._app.setPref("ignored", ignored)
         self._reload(force=True)
 
@@ -960,9 +1027,14 @@ class Keeper(QObject):
     def generate(self, style, length, symbols):
         return generator.make(style, length, symbols, count=length)
 
-    @Slot(str, str, str, result=int)
-    def strength(self, password, label, username):
-        return strength.score(password, (label, username))
+    @Slot(str, str, str, str, result=int)
+    def strength(self, password, label, username, url):
+        """The same measure as the review's: with the site's name."""
+        return strength.score(password, (label, username, sites.site_of(url).split(".")[0]))
+
+    @Slot(str, result=str)
+    def iconOf(self, url):
+        return self._icon_files.get(sites.site_of(url), "")
 
     @Slot(str, str, result="QVariantList")
     def reusedBy(self, password, entry_id):
@@ -972,16 +1044,22 @@ class Keeper(QObject):
         return sorted(title_of(e) for e in self._entries.values()
                       if e["id"] != self.real(entry_id) and not e.get("trashed") and e.get("password") == password)[:4]
 
-    @Slot(str, result="QVariantList")
-    def forOtp(self, uri):
-        """Entries a scanned code may belong to: the same site or issuer first (otpauth:// links, QR codes)."""
+    @Slot(str, str, result="QVariantList")
+    def forOtp(self, uri, query):
+        """Entries a scanned code may belong to: the same site or issuer first (otpauth:// links, QR codes), or the
+        ones a search finds."""
         config = totp.parse(uri) or {}
         issuer, account = fold(config.get("issuer")), fold(config.get("account"))
+        words = fold(query).split()
         scored = []
         for e in self._entries.values():
-            if e.get("trashed"):
+            if e.get("trashed") or e.get("editable", True) is False:      # shared to be read only: the code would not stay
                 continue
             hay = fold(" ".join([e.get("label") or "", e.get("url") or ""]))
+            if words:
+                if all(w in self._hay.get(e["id"], "") for w in words):
+                    scored.append((0, fold(title_of(e)), self._row(e)))
+                continue
             score = (2 if issuer and issuer in hay else 0) + (1 if account and account == fold(e.get("username")) else 0)
             if score:
                 scored.append((-score, fold(title_of(e)), self._row(e)))
@@ -993,11 +1071,13 @@ class Keeper(QObject):
         config = totp.parse(uri)
         if not e or not config or not self._vault:
             return
-        fields = [f for i, f in enumerate(e.get("customFields") or []) if i != totp.find(e.get("customFields"))]
+        before = list(e.get("customFields") or [])
+        fields = [f for i, f in enumerate(before) if i != totp.find(before)]
         fields.append({"label": totp.FIELD_LABEL, "type": "secret", "value": totp.uri(config, e.get("username"), e.get("label"))})
         self._vault.save_entry({**e, "customFields": fields}, ["customFields"])
         self._changed_here()
-        self._said("code_added")
+        # the code it replaces may be the only way into the account: it can come back
+        self._said("code_added", self._put_back("customFields", {e["id"]: before}))
 
     # ---- folders and tags: kept in the vault like the entries, so they show at once and work offline ---------
     @Slot(str, str, result=str)
@@ -1116,14 +1196,18 @@ class Keeper(QObject):
     def _online_job(self, what, fn, then=None, undo=None):
         """A change only the cloud can make. The window shows it done already; refused, undo() puts things
         back and done(what, False, why) brings the reason up in a dialog."""
-        api = self.api()
-        if api is None:
+        api, vault = self.api(), self._vault
+        if api is None or vault is None:
             return
+
+        def back(fn):
+            if vault is self._vault:                   # else another account: none of its business
+                fn()
 
         def failed(message):
             if undo:
-                self._ran.emit(undo)
-            self.done.emit(what, False, message)
+                self._ran.emit(lambda: back(undo))
+            self._ran.emit(lambda: back(lambda: self.done.emit(what, False, message)))
 
         def run():
             try:
@@ -1136,8 +1220,8 @@ class Keeper(QObject):
                 failed(self._app.t["error_server"])
                 return
             if then:
-                self._ran.emit(lambda: then(result))
-            self.done.emit(what, True, "")
+                self._ran.emit(lambda: back(lambda: then(result)))
+            self._ran.emit(lambda: back(lambda: self.done.emit(what, True, "")))
         self._pool.submit(run)
 
     def _settle(self, put_away):
@@ -1189,12 +1273,12 @@ class Keeper(QObject):
     @Slot(str)
     def findRecipients(self, search):
         if len(search.strip()) < 2:
-            self.recipientsReady.emit([])
+            self.recipientsReady.emit(search, [])
             return
         me = self._app.account()[1] if self._app.account() else ""
 
         def then(rows):
-            self.recipientsReady.emit([{"id": r.get("id"), "name": r.get("name") or r.get("id")}
+            self.recipientsReady.emit(search, [{"id": r.get("id"), "name": r.get("name") or r.get("id")}
                                        for r in rows if r.get("id") and r.get("id") != me])
         self._online_job("recipients", lambda api: api.recipients(search.strip()), then)
 
@@ -1218,8 +1302,10 @@ class Keeper(QObject):
             self._local_shares = [x for x in self._local_shares if x["id"] not in made]
 
         def job(api):
-            vault.push(api, self._refused, self._moved.emit)     # one just added has to be in the cloud first
+            trouble = vault.push(api, self._refused, self._moved.emit)     # one just added has to be in the cloud first
             for entry_id in ids:
+                if vault.real(entry_id).startswith("local-"):
+                    raise trouble or ApiError(400)
                 api.share(vault.real(entry_id), user_id, editable, shareable, expires)
                 vault.touch(entry_id)
 
@@ -1328,7 +1414,7 @@ class Keeper(QObject):
                 return
         except OSError:
             pass
-        api = self.api()
+        api, account = self.api(), self._app.account()
         if api is None:
             return
 
@@ -1337,6 +1423,8 @@ class Keeper(QObject):
                 raw = api.favicon(site, 64)
             except ApiError:
                 self._icon_asked.discard(site)      # offline: asked again later
+                return
+            if account != self._app.account():
                 return
             if not raw:
                 miss.touch()
@@ -1348,7 +1436,8 @@ class Keeper(QObject):
                 if image.isNull() or image.width() < 16:
                     miss.touch()
                     return
-                image.save(str(path), "PNG")
+                if account != self._app.account() or not image.save(str(path), "PNG"):
+                    return                          # signed out meanwhile: no trace of its sites
             except Exception:
                 return
             self._icon_ready.emit(site)
@@ -1372,12 +1461,25 @@ class Keeper(QObject):
     def readImport(self, path):
         path = QUrl(path).toLocalFile() if path.startswith("file:") else path
 
+        entries = self._entries
+
+        def key(e):
+            site = sites.site_of(e.get("url"))         # without a site, only its name tells two entries apart
+            return site or "name:" + fold(e.get("label")), fold(e.get("username")), e.get("password")
+
         def run():
-            result = importer.read(path)
+            try:
+                result = importer.read(path)
+            except Exception:  # noqa: BLE001 - the window waits for an answer, whatever the file holds
+                traceback.print_exc()
+                result = {"error": "unreadable"}
             if result.get("rows") is not None:
-                known = {(sites.site_of(e.get("url")), fold(e.get("username")), e.get("password"))
-                         for e in self._entries.values() if not e.get("trashed")}
-                fresh = [r for r in result["rows"] if (sites.site_of(r["url"]), fold(r["username"]), r["password"]) not in known]
+                known = {key(e) for e in entries.values() if not e.get("trashed")}
+                fresh = []
+                for r in result["rows"]:
+                    if key(r) not in known:
+                        known.add(key(r))              # twice in the file: once here
+                        fresh.append(r)
                 result["duplicates"] = len(result["rows"]) - len(fresh)
                 result["rows"] = fresh
             self._import = result
@@ -1386,6 +1488,11 @@ class Keeper(QObject):
             preview["codes"] = sum(1 for r in result.get("rows") or [] if r.get("otp"))
             self.importReady.emit(preview)
         threading.Thread(target=run, daemon=True).start()
+
+    @Slot()
+    def dropImport(self):
+        """The dialog is closed: the passwords read from the file do not stay in memory."""
+        self._import = None
 
     @Slot(result=int)
     def confirmImport(self):
@@ -1399,6 +1506,8 @@ class Keeper(QObject):
             config = totp.parse(r.get("otp") or "")
             if config:
                 fields.append({"label": totp.FIELD_LABEL, "type": "secret", "value": totp.uri(config, r["username"], r["label"])})
+            elif r.get("otp"):                               # a kind of code this app does not make: kept as it is
+                fields.append({"label": totp.FIELD_LABEL, "type": "secret", "value": r["otp"]})
             folder = ROOT_FOLDER
             for label in r.get("folder") or []:              # « Travail/Clients »: each step, made when it is missing
                 key = (folder, fold(label))
@@ -1427,6 +1536,8 @@ class Keeper(QObject):
         path = QUrl(path).toLocalFile() if path.startswith("file:") else path
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)                         # a file already there keeps its rights otherwise
             with os.fdopen(fd, "w", newline="", encoding="utf-8") as handle:
                 out = csv.writer(handle)
                 out.writerow(["name", "url", "username", "password", "note", "totp", "folder", "tags", "favorite", "fields"])

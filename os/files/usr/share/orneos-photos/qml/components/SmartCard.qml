@@ -66,6 +66,7 @@ AbstractButton {
             }
             Item { Layout.fillWidth: true }
             Text {
+                textFormat: Text.PlainText
                 text: card.count
                 font.family: "JetBrains Mono"; font.pixelSize: 22; font.weight: Font.Medium
                 font.letterSpacing: -0.6
@@ -78,6 +79,7 @@ AbstractButton {
             text: card.text
             font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
             color: card.c.text
+            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 11      // a narrow column: a little smaller, not cut
             elide: Text.ElideRight
         }
     }

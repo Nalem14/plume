@@ -39,6 +39,7 @@ Rectangle {
         spacing: 10
         Icon { Layout.alignment: Qt.AlignHCenter; name: "wifi"; size: 36; color: pane.c.faint }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             text: wifi.networks.length ? app.t.wifi_pick : app.t.wifi_none
@@ -66,11 +67,13 @@ Rectangle {
                 ColumnLayout {
                     spacing: 3
                     Text {
+                        textFormat: Text.PlainText
                         text: pane.net.name || ""
                         font.family: "Schibsted Grotesk"; font.pixelSize: 23; font.weight: Font.DemiBold
                         color: pane.c.text
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: pane.net.used ? app.t.wifi_used.replace("%1", app.ago(pane.net.used)) : app.t.wifi_saved
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13
                         color: pane.c.muted
@@ -85,7 +88,7 @@ Rectangle {
                     copyAs: "username"
                 }
                 FieldRow {
-                    visible: !!pane.secret.ssid
+                    visible: !!pane.secret.key
                     label: app.t.password
                     value: pane.secret.key || ""
                     secret: true; mono: true
@@ -94,7 +97,7 @@ Rectangle {
                 FieldRow {
                     visible: !!pane.secret.ssid
                     label: app.t.wifi_security
-                    value: pane.secret.security || app.t.wifi_open
+                    value: pane.secret.security === "WPA-EAP" ? app.t.wifi_company : pane.secret.security || app.t.wifi_open
                     last: true
                 }
                 OButton {
@@ -107,6 +110,7 @@ Rectangle {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 visible: pane.refused
                 Layout.fillWidth: true
                 text: app.t.wifi_refused
@@ -126,6 +130,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 6
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: app.t.wifi_qr_title
                             wrapMode: Text.WordWrap
@@ -133,6 +138,7 @@ Rectangle {
                             color: pane.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: app.t.wifi_qr_lead
                             wrapMode: Text.WordWrap
@@ -144,6 +150,7 @@ Rectangle {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t.wifi_local
                 wrapMode: Text.WordWrap

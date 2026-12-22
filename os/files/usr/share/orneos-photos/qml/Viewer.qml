@@ -22,24 +22,42 @@ Item {
     property bool playing: false         // the slideshow
     readonly property string kind: photos.view.split(":")[0]
     readonly property bool canCover: (kind === "albums" && photos.heading.own === true) || kind === "recognize"
-    readonly property int index: photos.indexOf(fileid)
+    // its place in the view, followed as photos arrive or go; once out of it (no longer a favourite), the place it had
+    property int index: -1
+    property bool listed: false
     readonly property bool hasPrev: index > 0
-    readonly property bool hasNext: index >= 0 && index < photos.order.length - 1
+    readonly property bool hasNext: index >= 0 && index < photos.order.length - (listed ? 1 : 0)
+    property int videoAt: -1             // a video on its way: how far, in %
     signal editWanted(int fileid)
     signal albumWanted(var ids, var item)
     signal fullScreenWanted(bool on)
 
     function open(id) { opened = true; show(id); forceActiveFocus() }
+    function follow() {
+        const at = photos.indexOf(fileid)
+        listed = at >= 0
+        if (listed) index = at
+    }
+    function flush() { describe.commit() }        // a description still being typed
     function show(id) {
+        flush()
+        if (videoAt >= 0) photos.stopVideo()
+        videoAt = -1
         fileid = id
+        index = -1
+        follow()
         photo = photos.photo(id)
         info = ({})
         videoUri = ""
         stage.zoom = 1
+        describe.take()
         if (!photo.fileid) { close(); return }
         photos.loadInfo(id)
     }
     function close() {
+        flush()
+        if (videoAt >= 0) photos.stopVideo()
+        videoAt = -1
         playing = false
         if (full) toggleFull()
         opened = false
@@ -47,20 +65,31 @@ Item {
         win.forceActiveFocus()
     }
     function step(delta) {
-        const i = index + delta
+        const i = index + (delta > 0 && !listed ? 0 : delta)
         if (i >= 0 && i < photos.order.length) show(photos.order[i])
     }
     function toggleFull() { full = !full; fullScreenWanted(full) }
+    // the next photo of the view, around and around: a video would hold the slideshow
+    function nextStill() {
+        const order = photos.order, n = order.length
+        for (let k = 1; k <= n; ++k) {
+            const id = order[(index + k + n) % n]
+            if (!photos.photo(id).video) { if (id !== fileid) show(id); return }
+        }
+        slideshow(false)
+    }
     function slideshow(on) {
         playing = on
+        if (on && photo.video) nextStill()
+        if (on && !playing) return       // nothing but videos here
         if (on && !full) toggleFull()
         else if (!on && full) toggleFull()
     }
     function turn(deg) { if (!photo.video && !photo.outside) photos.rotate([fileid], deg) }
     Timer {
         interval: 4500; repeat: true
-        running: viewer.playing && viewer.opened && !viewer.photo.video
-        onTriggered: viewer.show(photos.order[viewer.hasNext ? viewer.index + 1 : 0])
+        running: viewer.playing && viewer.opened
+        onTriggered: viewer.nextStill()
     }
 
     visible: opened
@@ -69,11 +98,13 @@ Item {
     Connections {
         target: photos
         function onInfoReady(id, data) { if (id === viewer.fileid) viewer.info = data }
-        function onVideoReady(id, uri) { if (id === viewer.fileid) viewer.videoUri = uri }
+        function onVideoReady(id, uri) { if (id === viewer.fileid && viewer.opened) viewer.videoUri = uri }
+        function onVideoProgress(id, percent) { if (id === viewer.fileid) viewer.videoAt = percent }
         // a change elsewhere (a sync, a favourite): the shown photo follows, or the viewer moves on if it left
         function onViewChanged() {
             if (!viewer.opened) return
             const fresh = photos.photo(viewer.fileid)
+            viewer.follow()
             if (fresh.fileid) viewer.photo = fresh
             else if (photos.order.length) viewer.show(photos.order[Math.min(Math.max(0, viewer.index), photos.order.length - 1)])
             else viewer.close()
@@ -95,7 +126,10 @@ Item {
         else if (event.key === Qt.Key_Period) { photos.toggleFavorite([viewer.fileid]); event.accepted = true }
         else if (event.key === Qt.Key_E && !viewer.photo.video && !viewer.photo.outside) { viewer.editWanted(viewer.fileid); event.accepted = true }
         else if (event.key === Qt.Key_F) { viewer.toggleFull(); event.accepted = true }
-        else if (event.key === Qt.Key_Space && viewer.photo.video && player.item) { player.item.toggle(); event.accepted = true }
+        else if (event.key === Qt.Key_Space && viewer.photo.video) {
+            if (player.item) player.item.toggle(); else photos.loadVideo(viewer.fileid)
+            event.accepted = true
+        }
         else if ((event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) && !viewer.photo.outside) {
             win.remove([viewer.fileid]); event.accepted = true
         }
@@ -125,12 +159,14 @@ Item {
                     Layout.leftMargin: 6
                     spacing: 0
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: viewer.info.when || viewer.photo.day || ""
                         font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.DemiBold
                         color: "white"; elide: Text.ElideRight
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: (viewer.info.place ? viewer.info.place.split(",")[0] + " · " : "") + (viewer.photo.name || "")
                         font.family: "Schibsted Grotesk"; font.pixelSize: 12
@@ -163,7 +199,7 @@ Item {
                         OMenuItem { text: app.t.copy_image + "  (Ctrl+C)"; iconName: "copy"; onTriggered: photos.copyImage(viewer.fileid) }
                         OMenuItem { text: app.t.download; iconName: "download"; onTriggered: photos.download([viewer.fileid]) }
                         OMenuItem { visible: !viewer.photo.outside && !viewer.photo.video; text: app.t.rotate_left + "  (R)"; iconName: "rotate"; onTriggered: viewer.turn(270) }
-                        OMenuItem { visible: !viewer.photo.outside && !viewer.photo.video; text: app.t.rotate_right + "  (Maj+R)"; iconName: "rotate"; onTriggered: viewer.turn(90) }
+                        OMenuItem { visible: !viewer.photo.outside && !viewer.photo.video; text: app.t.rotate_right + "  (" + app.t.key_shift + "+R)"; iconName: "rotate"; onTriggered: viewer.turn(90) }
                         OMenuItem { visible: !viewer.photo.outside; text: app.t.change_date; iconName: "calendar"; onTriggered: dateDialog.openFor([viewer.fileid], viewer.info.taken || "") }
                         OMenuItem { visible: viewer.canCover; text: app.t.set_cover; iconName: "image"; onTriggered: photos.setCover(viewer.fileid) }
                         OMenuItem {
@@ -192,7 +228,22 @@ Item {
                 property real zoom: 1
                 property real ox: 0
                 property real oy: 0
-                onZoomChanged: if (zoom <= 1) { ox = 0; oy = 0 }
+                onZoomChanged: hold()
+                // the picture never leaves the window: its edge stops at the window's, or it stays centred
+                function hold() {
+                    const w = (sideways ? ph : pw) * zoom, h = (sideways ? pw : ph) * zoom
+                    const mx = Math.max(0, (w - width) / 2), my = Math.max(0, (h - height) / 2)
+                    ox = Math.max(-mx, Math.min(mx, ox)); oy = Math.max(-my, Math.min(my, oy))
+                }
+                // larger or smaller around that point, which stays where it is
+                function zoomAt(z, point) {
+                    const next = Math.max(1, Math.min(6, z)), k = next / zoom
+                    const dx = point.x - width / 2, dy = point.y - height / 2
+                    const nx = dx - (dx - ox) * k, ny = dy - (dy - oy) * k
+                    zoom = next
+                    ox = nx; oy = ny
+                    hold()
+                }
                 // a rotation on its way is shown at once: the picture turned, fitted on its new sides
                 readonly property bool sideways: (viewer.photo.turn || 0) % 180 !== 0
                 readonly property real fit: Math.min(width / Math.max(1, (sideways ? viewer.photo.h : viewer.photo.w) || 1),
@@ -235,10 +286,19 @@ Item {
                         width: 76; height: 76; radius: 38
                         color: Qt.rgba(0, 0, 0, 0.5)
                         border.width: 2; border.color: "white"
-                        Icon { anchors.centerIn: parent; anchors.horizontalCenterOffset: 3; name: "play"; size: 30; color: "white" }
+                        Icon { anchors.centerIn: parent; anchors.horizontalCenterOffset: 3; visible: viewer.videoAt < 0; name: "play"; size: 30; color: "white" }
+                        Text {
+                            textFormat: Text.PlainText
+                            anchors.centerIn: parent
+                            visible: viewer.videoAt >= 0
+                            text: viewer.videoAt > 0 ? viewer.videoAt + " %" : "…"
+                            font.family: "JetBrains Mono"; font.pixelSize: 17; font.weight: Font.Medium
+                            color: "white"
+                        }
                         TapHandler { onTapped: photos.loadVideo(viewer.fileid) }
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
                         Accessible.role: Accessible.Button
-                        Accessible.name: app.t.play
+                        Accessible.name: viewer.videoAt >= 0 ? app.t.video_loading : app.t.play
                     }
                 }
                 Loader {
@@ -246,7 +306,11 @@ Item {
                     anchors.fill: parent
                     active: viewer.videoUri !== ""
                     source: "VideoPlayer.qml"
-                    onLoaded: item.play(viewer.videoUri)
+                    onLoaded: {
+                        // a kind of video this computer cannot read: its own player may
+                        item.failed.connect(() => { const uri = viewer.videoUri; viewer.videoUri = ""; if (uri) photos.openExternal(uri) })
+                        item.play(viewer.videoUri)
+                    }
                     onStatusChanged: if (status === Loader.Error) { photos.openExternal(viewer.videoUri); viewer.videoUri = "" }
                 }
 
@@ -256,25 +320,28 @@ Item {
                     property real sx: 0
                     property real sy: 0
                     onActiveChanged: if (active) { sx = stage.ox; sy = stage.oy }
-                    onTranslationChanged: { stage.ox = sx + translation.x; stage.oy = sy + translation.y }
+                    onTranslationChanged: if (active) { stage.ox = sx + translation.x; stage.oy = sy + translation.y; stage.hold() }
                 }
                 TapHandler {
                     acceptedButtons: Qt.LeftButton
                     onTapped: if (viewer.playing) viewer.slideshow(false)
-                    onDoubleTapped: stage.zoom = stage.zoom > 1 ? 1 : 2.5
+                    onDoubleTapped: eventPoint => {
+                        if (!viewer.photo.video) stage.zoomAt(stage.zoom > 1 ? 1 : 2.5, eventPoint.position)
+                    }
                 }
                 WheelHandler {
+                    id: stageWheel
                     onWheel: event => {
-                        if (viewer.photo.video) return
-                        const z = stage.zoom * (event.angleDelta.y > 0 ? 1.15 : 1 / 1.15)
-                        stage.zoom = Math.max(1, Math.min(6, z))
+                        if (viewer.photo.video || !event.angleDelta.y) return
+                        // a notch is 120; a touchpad sends it in pieces, each its share
+                        stage.zoomAt(stage.zoom * Math.pow(1.15, event.angleDelta.y / 120), stageWheel.point.position)
                     }
                 }
                 PinchHandler {
                     target: null
                     property real start: 1
                     onActiveChanged: if (active) start = stage.zoom
-                    onActiveScaleChanged: stage.zoom = Math.max(1, Math.min(6, start * activeScale))
+                    onActiveScaleChanged: if (active && !viewer.photo.video) stage.zoomAt(start * activeScale, centroid.position)
                 }
 
                 // previous and next, on the sides
@@ -300,7 +367,7 @@ Item {
                         anchors.centerIn: parent
                         spacing: 6
                         Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 7; height: 7; radius: 3.5; color: viewer.c.saffron }
-                        Text { anchors.verticalCenter: parent.verticalCenter; text: app.t.pending_one; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: "white" }
+                        Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: app.t.pending_one; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: "white" }
                     }
                 }
             }
@@ -323,6 +390,7 @@ Item {
                     width: parent.width
                     spacing: 14
                     Text {
+                        textFormat: Text.PlainText
                         text: app.t.details
                         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
                         font.capitalization: Font.AllUppercase; font.letterSpacing: 0.9
@@ -338,11 +406,16 @@ Item {
                     TextArea {
                         id: describe
                         visible: !viewer.photo.outside || text !== ""
-                        readOnly: viewer.photo.outside === true
+                        // what the photo already says comes first: typed over it unseen, it would be lost
+                        readOnly: viewer.photo.outside === true || viewer.info.loaded !== true
                         Layout.fillWidth: true
                         property string saved: viewer.info.description || ""
-                        text: saved
-                        placeholderText: app.t.description_placeholder
+                        property string shown: ""        // as it was put here
+                        property int of: 0               // the photo it is about
+                        function take() { shown = saved; of = viewer.fileid; text = saved }
+                        onSavedChanged: if (of !== viewer.fileid || text.trim() === shown.trim()) take()
+                        placeholderText: viewer.info.loaded === true ? app.t.description_placeholder
+                                       : photos.online ? "" : app.t.description_offline
                         placeholderTextColor: Qt.rgba(1, 1, 1, 0.4)
                         wrapMode: TextEdit.Wrap
                         font.family: "Schibsted Grotesk"; font.pixelSize: 14
@@ -355,17 +428,17 @@ Item {
                         }
                         Accessible.name: app.t.description
                         function commit() {
-                            if (text.trim() !== saved.trim()) {
-                                photos.setDescription(viewer.fileid, text)
-                                viewer.info = Object.assign({}, viewer.info, { description: text.trim() })
-                            }
+                            if (!of || text.trim() === shown.trim()) return
+                            shown = text.trim()
+                            photos.setDescription(of, shown)
+                            if (of === viewer.fileid) viewer.info = Object.assign({}, viewer.info, { description: shown })
                         }
                         onActiveFocusChanged: if (!activeFocus) commit()
                         Keys.onPressed: event => {
                             if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
                                 commit(); viewer.forceActiveFocus(); event.accepted = true
                             } else if (event.key === Qt.Key_Escape) {
-                                text = saved; viewer.forceActiveFocus(); event.accepted = true
+                                take(); viewer.forceActiveFocus(); event.accepted = true
                             }
                         }
                     }
@@ -403,7 +476,7 @@ Item {
                         visible: (viewer.info.people || []).length > 0
                         Layout.fillWidth: true
                         spacing: 6
-                        Text { text: app.t.view_people; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: Qt.rgba(1, 1, 1, 0.6) }
+                        Text { textFormat: Text.PlainText; text: app.t.view_people; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: Qt.rgba(1, 1, 1, 0.6) }
                         Flow {
                             Layout.fillWidth: true
                             spacing: 6
@@ -437,7 +510,7 @@ Item {
                         visible: (viewer.info.albums || []).length > 0
                         Layout.fillWidth: true
                         spacing: 6
-                        Text { text: app.t.albums; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: Qt.rgba(1, 1, 1, 0.6) }
+                        Text { textFormat: Text.PlainText; text: app.t.albums; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: Qt.rgba(1, 1, 1, 0.6) }
                         Flow {
                             Layout.fillWidth: true
                             spacing: 6
@@ -502,6 +575,7 @@ Item {
                 selectionColor: "#7EB8CC"
             }
             Text {
+                textFormat: Text.PlainText
                 visible: line.sub !== ""
                 Layout.fillWidth: true
                 text: line.sub
@@ -527,7 +601,7 @@ Item {
                 anchors.centerIn: parent
                 spacing: 6
                 Icon { anchors.verticalCenter: parent.verticalCenter; name: chip.glyph; size: 13; color: "#7EB8CC" }
-                Text { anchors.verticalCenter: parent.verticalCenter; text: chip.text; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: "white" }
+                Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: chip.text; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: "white" }
             }
         }
     }

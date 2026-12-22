@@ -5,6 +5,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "components"
+import "components/safe.js" as Safe
 
 Item {
     id: ed
@@ -41,6 +42,14 @@ Item {
         problem = ""
         editing = true
         area.forceActiveFocus()
+    }
+    // an edit left open in this file, back as it was (its project was left meanwhile)
+    readonly property alias typed: area.text
+    function resume(text, was, mtime) {
+        original = was
+        baseMtime = mtime
+        editing = true
+        area.text = text
     }
     function cancel() {
         editing = false
@@ -104,7 +113,7 @@ Item {
                                 spacing: 5
                                 Icon { anchors.verticalCenter: parent.verticalCenter; name: mdBtn.modelData.icon; size: 13
                                        color: mdBtn.on ? ed.c.famCommunicate : ed.c.muted }
-                                Text { anchors.verticalCenter: parent.verticalCenter; text: mdBtn.modelData.label
+                                Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: mdBtn.modelData.label
                                        font.family: "Schibsted Grotesk"; font.pixelSize: 12
                                        font.weight: mdBtn.on ? Font.DemiBold : Font.Medium
                                        color: mdBtn.on ? ed.c.text : ed.c.muted }
@@ -114,6 +123,7 @@ Item {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 visible: ed.editing
                 Layout.fillWidth: true
                 text: ed.dirty ? "● " + app.t.bench_unsaved : app.t.bench_editing
@@ -147,6 +157,7 @@ Item {
                 spacing: 8
                 Icon { name: "warning"; size: 14; color: ed.c.saffronInk }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: ed.problem === "changed" ? app.t.bench_save_changed : app.t.bench_save_error
                     wrapMode: Text.Wrap
@@ -176,7 +187,7 @@ Item {
                 width: mdView.width - 36
                 readOnly: true
                 selectByMouse: true
-                text: ed.rendered ? (ed.preview.text || "") : ""
+                text: ed.rendered ? Safe.noPictures(ed.preview.text) : ""
                 textFormat: TextEdit.MarkdownText
                 wrapMode: TextEdit.Wrap
                 font.family: "Schibsted Grotesk"; font.pixelSize: 14
@@ -212,6 +223,7 @@ Item {
             }
             Text {
                 id: gutter
+                textFormat: Text.PlainText
                 y: area.y
                 width: Math.max(34, String(area.lineCount).length * 8 + 18)
                 rightPadding: 10
@@ -248,6 +260,7 @@ Item {
             }
         }
         Text {                                       // a long file: its start only, and not editable here
+            textFormat: Text.PlainText
             visible: !!ed.preview.truncated && !ed.rendered
             Layout.fillWidth: true
             Layout.preferredHeight: 28

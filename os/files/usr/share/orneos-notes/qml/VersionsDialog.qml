@@ -15,6 +15,7 @@ ODialog {
     property bool loading: false
     property string picked: ""
     property string versionText: ""
+    property bool read: false            // its text came (it may be empty)
     property bool showChanges: true
     width: Math.min(900, parent ? parent.width - 48 : 900)
     title: app.t.versions
@@ -37,15 +38,16 @@ ODialog {
             if (list.length) dialog.pick(list[0].href)
         }
         function onVersionReady(k, href, text) {
-            if (k === dialog.key && href === dialog.picked) dialog.versionText = text
+            if (k === dialog.key && href === dialog.picked) { dialog.versionText = text; dialog.read = true }
         }
     }
     function pick(href) {
         picked = href
+        read = false
         versionText = ""
         notes.loadVersion(key, href)
     }
-    readonly property var changes: versionText && showChanges ? notes.compare(editor ? editor.currentText() : "", versionText) : []
+    readonly property var changes: read && showChanges ? notes.compare(editor ? editor.currentText() : "", versionText) : []
 
     RowLayout {
         Layout.fillWidth: true
@@ -80,6 +82,7 @@ ODialog {
                     contentItem: ColumnLayout {
                         spacing: 1
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             leftPadding: 10
                             text: version.modelData.when
@@ -88,6 +91,7 @@ ODialog {
                             color: dialog.picked === version.modelData.href ? dialog.c.tintText : dialog.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             leftPadding: 10
                             text: app.t.version_size.replace("%1", Math.max(1, Math.round(version.modelData.size / 1024 * 10) / 10))
                             font.family: "JetBrains Mono"; font.pixelSize: 11
@@ -103,6 +107,7 @@ ODialog {
                 visible: !dialog.rows.length
                 OrnisThinking { visible: dialog.loading; anchors.horizontalCenter: parent.horizontalCenter }
                 Text {
+                    textFormat: Text.PlainText
                     width: parent.width
                     visible: !dialog.loading
                     horizontalAlignment: Text.AlignHCenter
@@ -135,7 +140,7 @@ ODialog {
                     anchors.fill: parent
                     anchors.margins: 10
                     clip: true
-                    visible: dialog.versionText !== "" && !dialog.showChanges
+                    visible: dialog.read && !dialog.showChanges
                     TextArea {
                         readOnly: true
                         text: dialog.versionText
@@ -151,16 +156,17 @@ ODialog {
                     anchors.fill: parent
                     anchors.margins: 10
                     clip: true
-                    visible: dialog.versionText !== "" && dialog.showChanges
+                    visible: dialog.read && dialog.showChanges
                     model: dialog.changes
                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                     delegate: DiffLine { required property var modelData; width: ListView.view.width; line: modelData }
                 }
-                OrnisThinking { anchors.centerIn: parent; visible: dialog.picked !== "" && dialog.versionText === "" }
+                OrnisThinking { anchors.centerIn: parent; visible: dialog.picked !== "" && !dialog.read }
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
-                visible: dialog.versionText !== "" && dialog.showChanges
+                visible: dialog.read && dialog.showChanges
                 text: app.t.version_legend
                 wrapMode: Text.WordWrap
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12
@@ -173,7 +179,7 @@ ODialog {
         OButton { text: app.t.close; onClicked: dialog.close() },
         OButton {
             kind: "primary"; iconName: "restore"; text: app.t.version_restore
-            enabled: dialog.versionText !== "" && !!dialog.editor && dialog.editor.editable
+            enabled: dialog.read && !!dialog.editor && dialog.editor.editable
             onClicked: {
                 dialog.editor.replaceText(dialog.versionText)
                 win.toast.show(app.t.version_restored, app.t.undo, () => dialog.editor.undo())

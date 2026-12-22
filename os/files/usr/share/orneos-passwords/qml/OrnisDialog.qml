@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "components"
+import "components/safe.js" as Safe
 
 ODialog {
     id: dialog
@@ -51,6 +52,7 @@ ODialog {
         spacing: 8
         Icon { name: "lock"; size: 15; color: theme.c.muted }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: app.t.ornis_privacy
             wrapMode: Text.WordWrap
@@ -64,7 +66,7 @@ ODialog {
         Text {
             visible: dialog.answer !== ""
             Layout.fillWidth: true
-            text: dialog.answer
+            text: Safe.noPictures(dialog.answer)
             textFormat: Text.MarkdownText
             wrapMode: Text.WordWrap
             lineHeight: 1.3
@@ -74,6 +76,7 @@ ODialog {
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: dialog.error !== ""
         Layout.fillWidth: true
         text: dialog.error
@@ -82,6 +85,7 @@ ODialog {
         color: theme.c.saffronInk
     }
     Text {
+        textFormat: Text.PlainText
         visible: dialog.answer !== ""
         Layout.fillWidth: true
         text: app.t.ornis_check

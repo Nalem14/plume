@@ -51,7 +51,14 @@ class Ornis(QObject):
         self._next = 0
         self._busy = set()
         self._cache = {}
+        app.accountChanged.connect(self._account_changed)
+        self._of = app.account()
         self._done.connect(self._finish, Qt.ConnectionType.QueuedConnection)
+
+    def _account_changed(self):
+        if self._app.account() != self._of:          # another account: nothing of what the one before asked
+            self._of = self._app.account()
+            self._cache = {}
 
     @Property(bool, notify=changed)
     def busy(self):
@@ -77,8 +84,15 @@ class Ornis(QObject):
         self.changed.emit()
 
         def run():
-            answer, error = self._run_task(account, prompt)
-            if not error and answer:
+            try:
+                answer, error = self._run_task(account, prompt)
+            except Exception:  # noqa: BLE001 (an answer never read: « en cours » would stay for ever)
+                answer, error = "", "failed"
+            if not error and not answer:
+                error = "failed"
+            if not error and account == self._of:
+                if len(self._cache) > 200:
+                    self._cache.clear()
                 self._cache[key] = answer
             message = "" if not error else self._app.t["ornis_quota" if error == "quota" else
                                                          "ornis_offline" if error == "offline" else "ornis_failed"]

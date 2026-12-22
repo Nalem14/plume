@@ -2,7 +2,7 @@
 
 QML asks with an address (Thumb.qml) and shows the file of the cache as soon as it is there: at once when it
 is on disk, else when the cloud gave it (ready), the thumbnails of a whole screen in one request (Memories'
-multipreview). Qt loads the files itself: no Python image provider, whose answers delivered from another
+multipreview), the last ones asked first: after a long scroll, what is on screen comes before what went by. Qt loads the files itself: no Python image provider, whose answers delivered from another
 thread could lock against Qt's own image loader. A picture is
 named after its photo's ETag, so an edited photo gets new ones. The cache is trimmed to a size, the least
 recently seen first. Offline, what was seen before still shows; the rest stays a tinted tile.
@@ -12,8 +12,8 @@ c/<backend>/<cover>/<cover_etag>/<name> (cover of an album, person, place or tag
 """
 import hashlib
 import os
-import queue
 import re
+import shutil
 import threading
 import time
 import urllib.parse
@@ -27,6 +27,7 @@ from photos_core.api import Api, ApiError
 
 ROOT = system.CACHE / "photos"
 LIMIT = 1536 * 1024 * 1024        # bytes on disk, trimmed at start and every few hundred pictures
+WORKERS = 3
 FAILED_FOR = 30                   # seconds before a picture the cloud did not give is asked again
 SAFE = re.compile(r"[^A-Za-z0-9_.-]")
 
@@ -66,12 +67,16 @@ def trim(limit=LIMIT):
 class Thumbs(QObject):
     """Fetches the pictures (a dispatcher gathers the thumbnails asked together into one request)."""
     ready = Signal(str, str)          # address, file URL ("" when the cloud did not give it)
+    retry = Signal()                  # the cloud answers again: the tiles still empty ask once more
 
     def __init__(self, account_fn):
         super().__init__()
         self._account = account_fn
-        self._queue = queue.Queue()
-        self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="photos-thumbs")
+        self._stack = []                   # the addresses asked, the last one first to go
+        self._asked = threading.Condition()
+        self._slots = threading.Semaphore(WORKERS)      # nothing leaves the stack before a worker is free
+        self._pool = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="photos-thumbs")
+        self._age = 0                      # one more at each forget: what was on its way then is not kept
         self._local = threading.local()
         self._failed = {}
         self._waiting = {}                 # address → [callbacks] (one request for the same picture)
@@ -83,10 +88,18 @@ class Thumbs(QObject):
 
     def forget(self):
         """Another account: none of the previous pictures stay."""
-        import shutil
-        shutil.rmtree(ROOT, ignore_errors=True)
-        ROOT.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            self._age += 1
+            shutil.rmtree(ROOT, ignore_errors=True)
+            ROOT.mkdir(parents=True, exist_ok=True)
         self._failed.clear()
+
+    def again(self):
+        """A sync went well: the pictures the cloud did not give are asked again (offline a moment ago, or a new
+        photo whose preview was not made yet)."""
+        if self._failed:
+            self._failed.clear()
+            self.retry.emit()
 
     def path(self, address):
         path = _file(address)
@@ -123,7 +136,9 @@ class Thumbs(QObject):
                 self._waiting[address].append(callback)
                 return
             self._waiting[address] = [callback]
-        self._queue.put(address)
+        with self._asked:
+            self._stack.append(address)
+            self._asked.notify()
 
     @staticmethod
     def _read(path, callback):
@@ -144,7 +159,7 @@ class Thumbs(QObject):
             self._local.api = api
         return api
 
-    def _done(self, address, data):
+    def _done(self, address, data, age):
         with self._lock:
             callbacks = self._waiting.pop(address, [])
         image = None
@@ -154,13 +169,15 @@ class Thumbs(QObject):
                 image = None
         if image is not None:
             path = _file(address)
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_suffix(".part")
-                tmp.write_bytes(data)
-                tmp.replace(path)
-            except OSError:
-                pass
+            with self._lock:
+                try:
+                    if age == self._age:           # else of an account no longer there: nothing of it on the disk
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        tmp = path.with_suffix(".part")
+                        tmp.write_bytes(data)
+                        tmp.replace(path)
+                except OSError:
+                    pass
         if image is None:
             self._failed[address] = time.monotonic()
         for cb in callbacks:
@@ -171,25 +188,37 @@ class Thumbs(QObject):
 
     def _dispatch(self):
         while True:
-            first = self._queue.get()
-            batch = [first]
-            deadline = time.monotonic() + 0.03
-            while len(batch) < 48:
-                try:
-                    batch.append(self._queue.get(timeout=max(0.0, deadline - time.monotonic())))
-                except queue.Empty:
-                    break
-            grid = [a for a in batch if a.startswith("t/")]
-            for address in batch:
-                if not address.startswith("t/"):
-                    self._pool.submit(self._one, address)
-            for i in range(0, len(grid), 24):
-                self._pool.submit(self._many, grid[i:i + 24])
+            self._slots.acquire()
+            with self._asked:
+                while not self._stack:
+                    self._asked.wait()
+                grid = self._stack[-1].startswith("t/")
+            if grid:
+                time.sleep(0.03)                   # the rest of the screen, asked at the same moment
+            with self._asked:
+                grid = self._stack[-1].startswith("t/")
+                batch = [self._stack.pop()]
+                if grid:
+                    at = len(self._stack) - 1
+                    while at >= 0 and len(batch) < 24:
+                        if self._stack[at].startswith("t/"):
+                            batch.append(self._stack.pop(at))
+                        at -= 1
+            self._pool.submit(self._work, batch)
+
+    def _work(self, batch):
+        try:
+            if batch[0].startswith("t/"):
+                self._many(batch)
+            else:
+                self._one(batch[0])
+        finally:
+            self._slots.release()
 
     def _many(self, addresses):
         """A batch in one answer. Memories leaves out the photos it has no preview of yet (a new one): those
         are asked one by one, which makes the server write their preview for the next time."""
-        api = self._api()
+        api, age = self._api(), self._age
         got, answered = {}, False
         if api is not None:
             wanted = []
@@ -203,12 +232,12 @@ class Thumbs(QObject):
                 got = {}
         for n, address in enumerate(addresses):
             if str(n) in got or not answered:
-                self._done(address, got.get(str(n)))
+                self._done(address, got.get(str(n)), age)
             else:
                 self._pool.submit(self._one, address)
 
     def _one(self, address):
-        api = self._api()
+        api, age = self._api(), self._age
         data = None
         if api is not None:
             parts = address.split("/")
@@ -222,4 +251,4 @@ class Thumbs(QObject):
                 data = None
             except Exception:
                 data = None
-        self._done(address, data)
+        self._done(address, data, age)

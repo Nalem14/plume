@@ -14,8 +14,11 @@ ODialog {
     readonly property var cloud: vault.cloudSettings
     readonly property bool cloudRead: cloud.mail_security !== undefined
     onOpened: vault.loadCloudSettings()
+    // the lock closes the settings: the question and the file picker of the export go too
+    onClosed: { exportQuestion.close(); saveFile.close() }
 
     component Heading: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.topMargin: 8
         font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -23,6 +26,7 @@ ODialog {
         color: theme.c.muted
     }
     component Hint: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
         lineHeight: 1.25
@@ -41,7 +45,7 @@ ODialog {
         default property alias control: holder.data
         Layout.fillWidth: true
         spacing: 12
-        Text { Layout.fillWidth: true; text: parent.label; wrapMode: Text.WordWrap; font.family: "Schibsted Grotesk"; font.pixelSize: 15; color: theme.c.text }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: parent.label; wrapMode: Text.WordWrap; font.family: "Schibsted Grotesk"; font.pixelSize: 15; color: theme.c.text }
         Item { id: holder; implicitWidth: childrenRect.width; implicitHeight: childrenRect.height }
     }
 
@@ -132,6 +136,6 @@ ODialog {
         defaultSuffix: "csv"
         currentFolder: Std.StandardPaths.writableLocation(Std.StandardPaths.DocumentsLocation)
         selectedFile: Std.StandardPaths.writableLocation(Std.StandardPaths.DocumentsLocation) + "/" + encodeURIComponent(vault.exportName().split(/[\\/]/).pop())
-        onAccepted: app.toast(vault.exportCsv(selectedFile.toString()) ? app.t.export_done : app.t.export_failed)
+        onAccepted: if (!lock.locked) app.toast(vault.exportCsv(selectedFile.toString()) ? app.t.export_done : app.t.export_failed)
     }
 }

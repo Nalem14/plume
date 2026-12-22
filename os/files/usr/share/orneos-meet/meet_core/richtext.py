@@ -12,28 +12,72 @@ import json
 import re
 import urllib.parse
 
-URL = re.compile(r"(?<![\w/\"'=])(https?://[^\s<>\"']+[^\s<>\"'.,;:!?)\]])")
+URL = re.compile(r"(?<![^\W_])(?<![/\"'=])https?://[^\s<>\"'\x00-\x04]+")
+NAMED = re.compile(r"\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\((https?://(?:[^()\s\"'<>\x00-\x04]|\([^()\s\"'<>\x00-\x04]*\))+)\)")
+ANGLED = re.compile(r"&lt;(https?://[^\s<>\"'\x00-\x04]+?)&gt;")
 EMOJI = re.compile(r"^(?:[\U0001F000-\U0001FAFF☀-➿⬀-⯿️‍\U0001F3FB-\U0001F3FF\s])+$")
 TOKEN = re.compile(r"\{([a-z0-9-]+)\}")
 
 
-def _inline(text, accent):
-    """Markdown of one line (already escaped): code, bold, italic, strike, links."""
-    codes = []
+def _address(found, before=""):
+    """Where an address of the text ends: not the punctuation of the sentence, nor the « ) » it stands in, nor the marks
+    of a bold around it; its own parentheses stay (…/Paris_(Texas))."""
+    url = re.split(r"&[lg]t;|\]\(", found)[0]
+    while url:
+        last = url[-1]
+        if last == ";" and re.search(r"&\w+;$", url):
+            break                                          # an « & » of the address (escaped)
+        if last in ".,;:!?*~" or (last == "_" and before == "_") or \
+                (last == ")" and url.count(")") > url.count("(")) or (last == "]" and url.count("]") > url.count("[")):
+            url = url[:-1]
+        else:
+            break
+    return url if len(url) > len("https://") else ""
 
-    def keep_code(m):
-        codes.append(m.group(1))
-        return f"\x00{len(codes) - 1}\x00"
-    text = re.sub(r"`([^`]+)`", keep_code, text)
-    text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
-    text = re.sub(r"__(.+?)__", r"<b>\1</b>", text)
-    text = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"<i>\1</i>", text)
-    text = re.sub(r"(?<![\w_])_(?!\s)(.+?)(?<!\s)_(?![\w_])", r"<i>\1</i>", text)
-    text = re.sub(r"~~(.+?)~~", r"<s>\1</s>", text)
-    text = re.sub(r"\[([^\]]+)\]\((https?://[^)\s\"'<>]+)\)",       # no quote: the address stays an address
-                  lambda m: f'<a href="{m.group(2)}" style="color:{accent}">{m.group(1)}</a>', text)
-    text = URL.sub(lambda m: f'<a href="{m.group(1)}" style="color:{accent}">{m.group(1)}</a>', text)
-    return re.sub(r"\x00(\d+)\x00", lambda m: f"<code>{codes[int(m.group(1))]}</code>", text)
+
+def first_url(text):
+    """The first web address of a plain text, as the message shows it, or ""."""
+    for m in URL.finditer(html.escape(text, quote=False)):
+        url = _address(m.group(0), text[m.start() - 1:m.start()])
+        if url:
+            return html.unescape(url)
+    return ""
+
+
+def _link(url, label, accent):
+    return f'<a href="{url}" style="color:{accent}">{label}</a>'
+
+
+def _addresses(text, accent, keep=lambda link: link):
+    def one(m):
+        url = _address(m.group(0), text[m.start() - 1:m.start()])
+        return keep(_link(url, url, accent)) + m.group(0)[len(url):] if url else m.group(0)
+    return URL.sub(one, text)
+
+
+def _inline(text, accent):
+    """Markdown of one line (already escaped): code, bold, italic, strike, links. Code and addresses are put aside first:
+    the « _ » and « * » they hold are theirs (…/__init__.py is not a word in bold), and a link never stands in another."""
+    kept = []
+
+    def keep(piece):
+        kept.append(piece)
+        return f"\x00{len(kept) - 1}\x00"
+
+    def styles(text):
+        text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
+        text = re.sub(r"__(.+?)__", r"<b>\1</b>", text)
+        text = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"<i>\1</i>", text)
+        text = re.sub(r"(?<![\w_])_(?!\s)(.+?)(?<!\s)_(?![\w_])", r"<i>\1</i>", text)
+        return re.sub(r"~~(.+?)~~", r"<s>\1</s>", text)
+    text = re.sub(r"`([^`]+)`", lambda m: keep(f"<code>{m.group(1)}</code>"), text)
+    # no quote in an address: it stays an address
+    text = NAMED.sub(lambda m: keep(_link(m.group(2), m.group(1) if "://" in m.group(1) else styles(m.group(1)), accent)), text)
+    text = ANGLED.sub(lambda m: keep(_link(m.group(1), m.group(1), accent)), text)
+    text = styles(_addresses(text, accent, keep))
+    while "\x00" in text:
+        text = re.sub(r"\x00(\d+)\x00", lambda m: kept[int(m.group(1))], text)
+    return text
 
 
 TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
@@ -103,10 +147,10 @@ def markdown(text, accent="#002FA7", markdown_on=True, colors=None, blocks=None)
     task lists, headings, then inline. Tables and rules go to `blocks` (a placeholder « \x04n\x04 » where they
     stand); without a list for them, a table stays its text."""
     colors = colors or dict(LIGHT, accent=accent)
+    text = text.replace("\x00", "")                # our own mark (_inline)
     text = html.escape(text, quote=False)
     if not markdown_on:
-        return URL.sub(lambda m: f'<a href="{m.group(1)}" style="color:{accent}">{m.group(1)}</a>',
-                       text).replace("\n", "<br>")
+        return _addresses(text, accent).replace("\n", "<br>")
     out, block, in_code, items = [], [], False, []
 
     def flush_list():

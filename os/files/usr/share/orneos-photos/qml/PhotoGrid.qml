@@ -114,10 +114,7 @@ ListView {
         to = Math.max(0, Math.min(n - 1, to))
         if (extend) {
             if (win.anchorIndex < 0) win.anchorIndex = cursor >= 0 ? cursor : to
-            const range = photos.between(win.anchorIndex, to)
-            const next = win.chosen.slice()
-            for (const id of range) if (next.indexOf(id) < 0) next.push(id)
-            win.chosen = next
+            win.chosen = Array.from(new Set(win.chosen.concat(photos.between(win.anchorIndex, to))))
         }
         cursor = to
         const place = placeOf(to)
@@ -219,6 +216,7 @@ ListView {
         border.width: 1; border.color: list.c.overlayLine
         Text {
             id: bubbleText
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             text: list.headTitle(list.indexAt(10, list.contentY + 10))
             font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
@@ -293,6 +291,7 @@ ListView {
                 return out
             }
             Text {
+                textFormat: Text.PlainText
                 required property var modelData
                 anchors.right: parent.right; anchors.rightMargin: 9
                 y: modelData.y - height / 2 + 6
@@ -333,6 +332,7 @@ ListView {
             border.width: 1; border.color: list.c.overlayLine
             Text {
                 id: railMonth
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 text: rail.pointer >= 0 ? list.monthAtRow(list.rowAtFraction(rail.pointer / rail.height)) : ""
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -425,8 +425,9 @@ ListView {
                 HoverHandler { id: headHover }
                 // every photo of the day (or month) already chosen: the button takes them out again
                 readonly property bool allChosen: {
-                    const ids = list.groupIds(row.key)
-                    return ids.length > 0 && ids.every(id => win.chosen.indexOf(id) >= 0)
+                    if (!win.chosen.length) return false
+                    const ids = list.groupIds(row.key), chosen = new Set(win.chosen)
+                    return ids.length > 0 && ids.every(id => chosen.has(id))
                 }
                 RowLayout {
                     anchors.left: parent.left; anchors.right: parent.right
@@ -435,6 +436,7 @@ ListView {
                     spacing: 10
                     Rectangle { implicitWidth: 3; implicitHeight: 18; radius: 1.5; color: list.c.famMedia }
                     Text {
+                        textFormat: Text.PlainText
                         text: headItem.row.title
                         font.family: "Schibsted Grotesk"; font.pixelSize: 17; font.weight: Font.Bold
                         font.letterSpacing: -0.2
@@ -448,6 +450,7 @@ ListView {
                         color: Qt.alpha(list.c.famMedia, theme.dark ? 0.22 : 0.10)
                         Text {
                             id: subText
+                            textFormat: Text.PlainText
                             anchors.centerIn: parent
                             text: app.plural("count_items", Number(headItem.row.sub))
                             font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
@@ -461,9 +464,7 @@ ListView {
                         onClicked: {
                             const ids = list.groupIds(headItem.row.key)
                             if (headItem.allChosen) { win.chosen = win.chosen.filter(id => ids.indexOf(id) < 0); return }
-                            const next = win.chosen.slice()
-                            for (const id of ids) if (next.indexOf(id) < 0) next.push(id)
-                            win.chosen = next
+                            win.chosen = Array.from(new Set(win.chosen.concat(ids)))
                         }
                     }
                 }
@@ -549,6 +550,7 @@ ListView {
                                 spacing: 3
                                 Icon { anchors.verticalCenter: parent.verticalCenter; name: "play"; size: 11; color: "white" }
                                 Text {
+                                    textFormat: Text.PlainText
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: tile.modelData.duration ? app.duration(tile.modelData.duration) : ""
                                     font.family: "JetBrains Mono"; font.pixelSize: 11; color: "white"

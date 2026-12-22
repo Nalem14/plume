@@ -117,14 +117,12 @@ class People(QObject):
         self._asking = set()
         self._hiddenIds = {}               # undo token → ids waiting to be deleted
         self._undo = {}                    # undo token → what to put back (a merge)
-        self._bases = {}                   # (collection id, href) → the card before my change (conflicts)
         self._making = set()               # photos being made
         sync.contactsChanged.connect(self._reload)
         self._cloudFound.connect(self._reload)
         self._photosReady.connect(self._reload)
         sync.busyChanged.connect(self.waitingChanged)
         self.changed.connect(self.waitingChanged)
-        sync.on_conflict = self.merge_conflict
         app = QCoreApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self._flush)
@@ -551,12 +549,12 @@ class People(QObject):
         end = now + timedelta(days=90)
         clause = " OR ".join("lower(ics) LIKE ?" for _ in emails)
         rows = self._store.query(
-            f"SELECT ics FROM events WHERE ({clause}) AND start_ts < ? AND (end_ts IS NULL OR end_ts >= ?)",
+            f"SELECT id, ics FROM events WHERE ({clause}) AND start_ts < ? AND (end_ts IS NULL OR end_ts >= ?)",
             [f"%{e}%" for e in emails] + [int(end.timestamp()), int(now.timestamp())])
         found = []
         for r in rows:
             for item in ical.occurrences(r["ics"], now, end, self._sync.addresses):
-                found.append({"title": item["title"], "start": item["start"], "allDay": item["allDay"],
+                found.append({"ref": f"{r['id']}|{item['start'][:16]}|{item['rid']}", "title": item["title"], "start": item["start"], "allDay": item["allDay"],
                               "location": item["location"]})
         found.sort(key=lambda i: i["start"])
         return found[:3]
@@ -596,6 +594,18 @@ class People(QObject):
             pass
         self._usage_at, self._usage_map = now, use
         return use
+
+    @Slot(str, result=str)
+    def nameOf(self, email):
+        """The name of this address in my contacts ("": nobody's). Not the one a sender gave themselves: a chip
+        that shows a name instead of its address says it is someone I know."""
+        email = (email or "").strip().lower()
+        if "@" not in email:
+            return ""
+        for r in self._store.query("SELECT name, emails FROM contacts WHERE lower(emails) LIKE ? LIMIT 20", (f"%{email}%",)):
+            if email in {e.strip().lower() for e in json.loads(r["emails"] or "[]")} and r["name"]:
+                return r["name"]
+        return ""
 
     @Slot(str, result="QVariantList")
     def suggest(self, text):
@@ -706,35 +716,7 @@ class People(QObject):
 
     def _write(self, collection_id, href, text, etag, base=None):
         """save_contact, remembering the card as it was (a refusal for a change elsewhere is merged)."""
-        if base:
-            self._bases[(collection_id, href)] = base
-        self._sync.save_contact(collection_id, href, text, etag)
-
-    def merge_conflict(self, client, collection_id, href, mine):
-        """The cloud refused my card (changed elsewhere since): both changes in one card, sent again.
-        Runs on the sync thread; False when there is nothing to merge with (Sync then restores theirs)."""
-        base = self._bases.pop((collection_id, href), None)
-        if not base:
-            return False
-        try:
-            found = client.multiget(self._sync._href_of(collection_id), [href], "addressbook")
-            if not found:
-                return False
-            etag, theirs = next(iter(found.values()))
-            merged = vcard.merge(base, mine, theirs)
-            new_etag = client.put(href, merged, "text/vcard; charset=utf-8", etag or None)
-        except DavError:
-            return False
-        card = vcard.parse(merged)
-        from plume_core.sync import sort_key
-        self._store.execute(
-            "UPDATE contacts SET etag = ?, uid = ?, name = ?, sort_key = ?, org = ?, emails = ?, phones = ?, "
-            "categories = ?, vcard = ? WHERE collection_id = ? AND href = ?",
-            (new_etag, card["uid"], card["fn"], sort_key(card["fn"]), card["org"],
-             json.dumps([e["value"] for e in card["emails"]]), json.dumps([p["value"] for p in card["phones"]]),
-             json.dumps(card["categories"]), merged, collection_id, href))
-        self._sync.contactsChanged.emit()
-        return True
+        self._sync.save_contact(collection_id, href, text, etag, base)
 
     @Slot("QVariantMap", result=int)
     def save(self, fields):
@@ -951,10 +933,11 @@ class People(QObject):
     @staticmethod
     def _write_file(path, rows):
         try:
-            Path(mime.local_path(path)).write_text("".join(r["vcard"] if r["vcard"].endswith("\n") else r["vcard"] + "\r\n"
-                                                               for r in rows), encoding="utf-8")
+            # bytes: as text, Windows would write each line end twice
+            Path(mime.local_path(path)).write_bytes("".join(r["vcard"] if r["vcard"].endswith("\n") else r["vcard"] + "\r\n"
+                                                                for r in rows).encode("utf-8"))
         except OSError:
-            return 0
+            return -1
         return len(rows)
 
     @Slot(str, result=str)

@@ -26,7 +26,7 @@ NUMBERS = {"un": 1, "une": 1, "deux": 2, "trois": 3, "quatre": 4, "cinq": 5, "si
            "einem": 1, "einer": 1, "zwei": 2, "drei": 3, "vier": 4, "funf": 5, "zehn": 10}
 PARTS = {"matin": "09:00", "midi": "12:00", "apres-midi": "15:00", "soir": "19:00",
          "morning": "09:00", "noon": "12:00", "afternoon": "15:00", "evening": "19:00", "tonight": "19:00",
-         "fruh": "09:00", "mittag": "12:00", "nachmittag": "15:00", "abend": "19:00"}
+         "fruh": "09:00", "morgen": "09:00", "mittag": "12:00", "nachmittag": "15:00", "abend": "19:00"}
 # words left at the end of the title once a date is taken out (« Appeler Inès le »)
 DANGLING = {"le", "la", "a", "au", "pour", "avant", "des", "de", "d", "on", "at", "by", "for", "in", "am", "um", "bis",
             "fur", "vor", "ab"}
@@ -98,7 +98,8 @@ def rules(lang):
             ("date_n", r"\b(?:le )?(\d{1,2})[/.](\d{1,2})(?:[/.](\d{2,4}))?\b", "dm"),
             ("eom", r"\b(?:a la |en |pour la )?fin (?:du|de) mois\b", None),
             ("dom", r"\b(?:le |avant le |pour le )(\d{1,2}|1er)\b(?![a-z\d]| ?(?:h\b|h\d|:)|[/.]\d)", None),
-            ("time", r"\b(?:a |vers |pour )?(\d{1,2}) ?(?:h|:) ?(\d{2})?\b", None),
+            # « 18h », « 18 h 30 », « 18:30 », never « Étape 2 : … »
+            ("time", r"\b(?:a |vers |pour )?(\d{1,2})(?: ?h ?(\d{2})?|:(\d{2}))\b", "uhr"),
             ("time_word", r"\b(?:a )?(midi|minuit)\b", None),
             ("part", r"\b(?:le |dans la |en )?(matin|apres-midi|soir)\b", None),
         ]

@@ -12,12 +12,14 @@ ODialog {
     title: app.t.settings
 
     component Label_: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.topMargin: 6
         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
         color: dialog.c.muted
     }
     component Lead: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
         lineHeight: 1.25
@@ -26,7 +28,9 @@ ODialog {
     }
 
     Label_ { text: app.t.default_list_label }
+    onAboutToShow: listBox.select(tasks.defaultList)
     OComboBox {
+        id: listBox
         Layout.fillWidth: true
         model: tasks.writableLists.map(l => ({ text: l.name, value: l.href, color: Colors.display(l.color, theme.dark) }))
         Component.onCompleted: select(tasks.defaultList)
@@ -65,6 +69,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.topMargin: 8
         text: app.t.settings_cloud

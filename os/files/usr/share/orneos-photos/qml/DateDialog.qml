@@ -14,20 +14,32 @@ ODialog {
     title: many ? app.plural("date_title_many", ids.length) : app.t.date_title_one
     property bool bad: false
 
-    // taken: « YYYY-MM-DDTHH:MM » when known (the viewer's details), else the day of the first photo
+    // taken: « YYYY-MM-DDTHH:MM » when known (the viewer's details), else the day of the first photo, its time coming
+    // with its details: left empty, the time stays the photo's own
     function openFor(list, taken) {
         ids = list.slice()
         bad = false
         let t = String(taken || "")
         if (!t && ids.length) {
             const p = photos.photo(ids[0])
-            if (p.dayid !== undefined) t = new Date(p.dayid * 86400000).toISOString().slice(0, 10) + "T12:00"
+            if (p.dayid !== undefined) t = new Date(p.dayid * 86400000).toISOString().slice(0, 10)
         }
         day.text = t.slice(0, 10)
         clock.text = t.length >= 16 ? t.slice(11, 16) : ""
         open()
         day.forceActiveFocus()
         day.selectAll()
+        given = day.text
+        if (!many && !clock.text) photos.loadInfo(ids[0])
+    }
+    property string given: ""            // the day put here: once typed over, the details no longer change it
+    Connections {
+        target: photos
+        enabled: dialog.visible        // not « opened »: details already known come before it has finished opening
+        function onInfoReady(id, data) {
+            if (dialog.many || id !== dialog.ids[0] || !data.taken || clock.text || day.text !== dialog.given) return
+            clock.text = data.taken.slice(11, 16)
+        }
     }
     function valid() {
         const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day.text.trim())
@@ -43,6 +55,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         visible: dialog.many
         Layout.fillWidth: true
         text: app.t.date_lead_many
@@ -56,7 +69,7 @@ ODialog {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 4
-            Text { text: app.t.date_day; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted }
+            Text { textFormat: Text.PlainText; text: app.t.date_day; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted }
             OTextField {
                 id: day
                 Layout.fillWidth: true
@@ -70,11 +83,11 @@ ODialog {
             visible: !dialog.many
             Layout.preferredWidth: 110
             spacing: 4
-            Text { text: app.t.date_time; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted }
+            Text { textFormat: Text.PlainText; text: app.t.date_time; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: theme.c.muted }
             OTextField {
                 id: clock
                 Layout.fillWidth: true
-                placeholderText: "14:30"
+                placeholderText: app.t.date_time_kept
                 inputMethodHints: Qt.ImhTime
                 onTextChanged: dialog.bad = false
                 onAccepted: dialog.accept()
@@ -82,6 +95,7 @@ ODialog {
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: dialog.bad
         text: app.t.date_bad
         font.family: "Schibsted Grotesk"; font.pixelSize: 13

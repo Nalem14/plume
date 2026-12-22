@@ -92,6 +92,7 @@ FocusScope {
                 spacing: 8
                 Icon { name: "ornis"; size: 16; color: dock.c.accent }
                 Text {
+                    textFormat: Text.PlainText
                     text: app.t.ask_title
                     font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
                     color: dock.c.accent
@@ -124,6 +125,7 @@ FocusScope {
                                     Icon { visible: tab.done; name: "check"; size: 11; color: dock.c.okInk; anchors.verticalCenter: parent.verticalCenter }
                                     Text {
                                         id: tabText
+                                        textFormat: Text.PlainText
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: tab.modelData.header || (tab.index + 1)
                                         font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: tab.on ? Font.DemiBold : Font.Normal
@@ -147,6 +149,7 @@ FocusScope {
                 color: dock.c.text
             }
             Text {
+                textFormat: Text.PlainText
                 text: dock.q.multi ? app.t.ask_multi : app.t.ask_one
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12
                 color: dock.c.muted
@@ -211,6 +214,7 @@ FocusScope {
                                 }
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.alignment: Qt.AlignTop
                                 Layout.rightMargin: 10
                                 text: opt.index + 1
@@ -225,6 +229,7 @@ FocusScope {
                     Layout.fillWidth: true
                     spacing: 10
                     Text {
+                        textFormat: Text.PlainText
                         Layout.leftMargin: 10
                         text: app.t.ask_other
                         font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.Medium
@@ -248,6 +253,7 @@ FocusScope {
                 Layout.fillWidth: true
                 spacing: 8
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: (dock.questions.length > 1 ? app.t.ask_count.replace("%1", dock.page + 1).replace("%2", dock.questions.length) + " · " : "")
                           + app.t.ask_keys.replace("%1", dock.q.options.length)

@@ -61,19 +61,21 @@ Popup {
                 Layout.fillWidth: true
                 spacing: 2
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: plume.t.brief_title
                     font.family: "Schibsted Grotesk"; font.pixelSize: 19; font.weight: Font.Bold
                     color: dlg.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: dlg.loc.toString(new Date(), "dddd d MMMM yyyy")
                     font.family: "Schibsted Grotesk"; font.pixelSize: 13
                     color: dlg.c.muted
                 }
             }
-            OButton { kind: "quiet"; iconName: "close"; iconSize: 14; implicitWidth: 32; onClicked: dlg.close() }
+            OButton { kind: "quiet"; iconName: "close"; iconSize: 14; implicitWidth: 32; tip: plume.t.close; onClicked: dlg.close() }
         }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: dlg.c.hairline }
 
@@ -96,11 +98,13 @@ Popup {
                     Layout.fillWidth: true
                     spacing: 6
                     Text {
+                        textFormat: Text.PlainText
                         text: plume.t.brief_events
                         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium; font.letterSpacing: 0.8
                         color: dlg.c.famOrganize
                     }
                     Text {
+                        textFormat: Text.PlainText
                         visible: (dlg.data.events || []).length === 0
                         text: plume.t.brief_empty
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.italic: true
@@ -118,8 +122,8 @@ Popup {
                             contentItem: RowLayout {
                                 anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
                                 spacing: 10
-                                Text { text: modelData.time; font.family: "JetBrains Mono"; font.pixelSize: 12; font.weight: Font.Medium; color: dlg.c.famOrganize }
-                                Text { Layout.fillWidth: true; text: modelData.title; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dlg.c.text }
+                                Text { textFormat: Text.PlainText; text: modelData.time; font.family: "JetBrains Mono"; font.pixelSize: 12; font.weight: Font.Medium; color: dlg.c.famOrganize }
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: modelData.title; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dlg.c.text }
                             }
                         }
                     }
@@ -130,11 +134,13 @@ Popup {
                     Layout.fillWidth: true
                     spacing: 6
                     Text {
+                        textFormat: Text.PlainText
                         text: plume.t.brief_mails
                         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium; font.letterSpacing: 0.8
                         color: dlg.c.famCommunicate
                     }
                     Text {
+                        textFormat: Text.PlainText
                         visible: (dlg.data.mails || []).length === 0
                         text: plume.t.brief_empty
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.italic: true
@@ -153,8 +159,8 @@ Popup {
                                 anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
                                 spacing: 10
                                 Icon { name: "mail"; size: 15; color: dlg.c.famCommunicate }
-                                Text { Layout.fillWidth: true; text: modelData.title; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dlg.c.text }
-                                Text { Layout.maximumWidth: 160; text: modelData.from; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: dlg.c.muted }
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: modelData.title; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dlg.c.text }
+                                Text { textFormat: Text.PlainText; Layout.maximumWidth: 160; text: modelData.from; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: dlg.c.muted }
                             }
                         }
                     }
@@ -165,11 +171,13 @@ Popup {
                     Layout.fillWidth: true
                     spacing: 6
                     Text {
+                        textFormat: Text.PlainText
                         text: plume.t.brief_tasks
                         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium; font.letterSpacing: 0.8
                         color: dlg.c.accent
                     }
                     Text {
+                        textFormat: Text.PlainText
                         visible: (dlg.data.tasks || []).length === 0
                         text: plume.t.brief_empty
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.italic: true
@@ -188,7 +196,7 @@ Popup {
                                 anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
                                 spacing: 10
                                 Icon { name: "checklist"; size: 15; color: dlg.c.accent }
-                                Text { Layout.fillWidth: true; text: (modelData.priority > 0 ? "!".repeat(modelData.priority) + " " : "") + modelData.title; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dlg.c.text }
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: (modelData.marks ? modelData.marks + " " : "") + modelData.title; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dlg.c.text }
                             }
                         }
                     }

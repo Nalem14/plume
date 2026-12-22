@@ -45,29 +45,19 @@ Rectangle {
         return extra
     }
     function composeUri(uri) {
-        // mailto:a@b.c,d@e.f?subject=…&cc=…&body=…
-        const f = mail.compose("new")
-        const text = String(uri).replace(/^mailto:/i, "")
-        const q = text.indexOf("?")
-        const head = decodeURIComponent(q >= 0 ? text.slice(0, q) : text)
-        f.to = head ? head.split(",").map(x => x.trim()).filter(x => x) : []
-        if (q >= 0) {
-            for (const pair of text.slice(q + 1).split("&")) {
-                const eq = pair.indexOf("=")
-                const key = decodeURIComponent(pair.slice(0, eq)).toLowerCase()
-                const value = decodeURIComponent(pair.slice(eq + 1).replace(/\+/g, " "))
-                if (key === "subject") f.subject = value
-                else if (key === "body") f.body = value + f.body
-                else if (key === "cc" || key === "bcc") f[key] = value.split(",").map(x => x.trim()).filter(x => x)
-            }
-        }
+        const asked = mail.mailtoFields(String(uri))
+        const f = Object.assign({}, mail.compose("new"))
+        for (const key of ["to", "cc", "bcc"]) f[key] = Array.from(asked[key] || [])
+        f.subject = asked.subject
+        f.body = asked.body + f.body
         view.openComposer(f)
     }
     // files given by Dolphin (« Send with Orneos Mail »): a new message with them attached
     function composeFiles(paths) {
         const f = mail.compose("new")
-        f.subject = paths.map(p => String(p).split("/").pop()).join(", ").slice(0, 120)
+        f.subject = paths.map(p => mail.fileInfo(String(p)).name).join(", ").slice(0, 120)
         f.attachments = paths
+        f.fresh = false                     // the files were chosen: kept as a draft if it is closed so
         view.openComposer(f)
     }
     function openId(id) {
@@ -144,7 +134,10 @@ Rectangle {
         const many = selection.length > 0 && (id === 0 || picked(id))
         if (!id && !many)
             return
-        const forever = role === "trash" && mail.folderRole === "trash"
+        const lines = many ? selection : [id]
+        if (!mail.movable(lines, role))
+            return
+        const forever = role === "trash" && mail.erases(lines)
         const run = many ? () => view.applyMany(role) : () => view.apply(id, role)
         if (plume.prefs.mail_confirm && (role === "junk" || forever)) {
             confirm.ask(forever ? plume.t.confirm_delete_title : plume.t.confirm_spam_title,
@@ -189,15 +182,17 @@ Rectangle {
         selection = []
         mail.snooze(leads, at)
     }
-    // the next (1) or previous (-1) line opened, as ↓ and ↑ do in the list
+    // the next (1) or previous (-1) line opened (J, K, ↓ and ↑ in the list). In the outbox it is only chosen: opening
+    // a message there takes it out of the queue (Enter or a click does).
     function step(delta) {
-        const row = view.currentId ? mail.rowOf(view.currentId) : -1
+        const row = view.currentId ? mail.rowOf(view.currentId) : list.currentIndex
         const next = Math.max(0, Math.min(list.count - 1, row + delta))
-        if (next === row)
+        if (next === row || !list.count)
             return
         list.currentIndex = next
         list.positionViewAtIndex(next, ListView.Contain)
-        openId(mail.idAt(next))
+        if (mail.folderRole !== "outbox")
+            openId(mail.idAt(next))
     }
     // « Déplacer vers » of the opened message or the selection, at the top of the reader
     function moveMenu() {
@@ -213,6 +208,8 @@ Rectangle {
             return
         const ids = JSON.parse(drop.getDataAsString("application/x-plume-messages") || "[]")
         if (!ids.length || folder.id <= 0)
+            return
+        if (!mail.movable(ids, String(folder.id)))
             return
         const all = mail.threadsIds(ids)
         if (ids.indexOf(currentId) >= 0)
@@ -245,16 +242,22 @@ Rectangle {
 
     Shortcut { enabled: plume.module === "mail" && mail.state === "ready"; sequences: ["Ctrl+N", "C"]; onActivated: view.compose("new") }
     Shortcut { enabled: plume.module === "mail" && (view.currentId > 0 || view.selection.length > 0); sequences: ["E", "A"]; onActivated: view.act(view.currentId, "archive") }   // A as in the browser
-    Shortcut { enabled: plume.module === "mail" && (view.currentId > 0 || view.selection.length > 0); sequences: [StandardKey.Delete]; onActivated: view.act(view.currentId, "trash") }
+    Shortcut { enabled: plume.module === "mail" && (view.currentId > 0 || view.selection.length > 0); sequences: view.mac ? [StandardKey.Delete, "Backspace"] : [StandardKey.Delete]; onActivated: view.act(view.currentId, "trash") }
     Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "R"; onActivated: view.compose("reply") }
     Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "Shift+R"; onActivated: view.compose("all") }
     Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "F"; onActivated: view.compose("forward") }
-    Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "S"; onActivated: mail.setFlagged(view.currentId, !mail.current.flagged) }
+    // (a selection has its own S and Échap below: two at once would cancel each other)
+    Shortcut { enabled: plume.module === "mail" && view.currentId > 0 && view.selection.length === 0; sequence: "S"; onActivated: mail.setFlagged(view.currentId, !mail.current.flagged) }
     Shortcut { enabled: plume.module === "mail" && view.selection.length > 0; sequence: "S"; onActivated: mail.setFlaggedMany(view.selection, !mail.selectionInfo(view.selection).flagged) }
-    Shortcut { enabled: plume.module === "mail" && view.currentId > 0 && !filter.activeFocus; sequence: "Escape"; onActivated: view.toggle(view.currentId, -1) }
+    Shortcut { enabled: plume.module === "mail" && view.currentId > 0 && view.selection.length === 0 && !filter.activeFocus; sequence: "Escape"; onActivated: reader.finding ? reader.shutFind() : view.toggle(view.currentId, -1) }
     Shortcut { enabled: plume.module === "mail" && view.selection.length > 0 && !filter.activeFocus; sequence: "Escape"; onActivated: view.selection = [] }
     Shortcut { enabled: plume.module === "mail"; sequence: "Ctrl+F"; onActivated: filter.forceActiveFocus() }
     Shortcut { enabled: plume.module === "mail" && mail.state === "ready"; sequence: "F5"; onActivated: mail.refresh() }
+    readonly property bool mac: Qt.platform.os === "osx" || Qt.platform.os === "macos"      // its « Suppr » is Backspace
+    Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequences: ["Ctrl++", "Ctrl+="]; onActivated: reader.zoomBy(1) }
+    Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "Ctrl+-"; onActivated: reader.zoomBy(-1) }
+    Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "Ctrl+0"; onActivated: reader.zoomBy(0) }
+    Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "Ctrl+Shift+F"; onActivated: reader.openFind() }
     // U: read or unread; J / K: next and previous line; /: search; V: move to a folder; Ctrl+P: print
     Shortcut {
         enabled: plume.module === "mail" && !filter.activeFocus && (view.currentId > 0 || view.selection.length > 0)
@@ -315,6 +318,8 @@ Rectangle {
         function onCurrentChanged() { if (!mail.current.messageId) view.currentId = 0 }
         // a message asked by its Message-ID (a task of Tâches): shown, its line chosen
         function onReveal(id) {
+            filter.text = ""
+            debounce.stop()
             view.openId(id)
             Qt.callLater(() => { list.currentIndex = mail.rowOf(id); list.positionViewAtIndex(Math.max(0, list.currentIndex), ListView.Center) })
         }
@@ -322,13 +327,17 @@ Rectangle {
         function onComposeRecovered(f) { view.openComposer(f) }
         // a message cancelled (« Annuler »), refused by the server, or taken from the outbox: back in a composer
         function onSendCancelled(f) { view.openComposer(f) }
-        // a move undone: the conversation comes back, opened again
-        function onMoveCancelled(lead) {
+        // a move undone: the conversation comes back, opened again if it was (an unread one archived from the list
+        // stays unread)
+        function onMoveCancelled(lead, opened) {
             const row = mail.rowOf(lead)
-            if (row >= 0) {
+            if (row < 0)
+                return
+            if (opened) {
                 list.currentIndex = row
                 view.openId(mail.idAt(row))
             }
+            list.positionViewAtIndex(row, ListView.Contain)
         }
     }
 
@@ -359,12 +368,14 @@ Rectangle {
                     Layout.leftMargin: 4; Layout.bottomMargin: 10
                     spacing: 8
                     Text {
+                        textFormat: Text.PlainText
                         text: plume.t.mail
                         font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
                         font.capitalization: Font.AllUppercase; font.letterSpacing: 0.9
                         color: view.c.famCommunicate
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: mail.account.email || ""
                         font.family: "JetBrains Mono"; font.pixelSize: 11
@@ -441,6 +452,7 @@ Rectangle {
                                             color: view.c.muted
                                         }
                                         Text {
+                                            textFormat: Text.PlainText
                                             Layout.fillWidth: true
                                             text: entry.modelData.boxLabel
                                             elide: Text.ElideMiddle
@@ -449,6 +461,7 @@ Rectangle {
                                         }
                                         // the inbox's unread count stays in sight when folded
                                         Text {
+                                            textFormat: Text.PlainText
                                             visible: entry.modelData.folded && view.boxUnseen(entry.modelData.box) > 0
                                             text: view.boxUnseen(entry.modelData.box)
                                             font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -471,6 +484,7 @@ Rectangle {
                                     }
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     // a heading before the first folder of a mailbox that is not a special one
                                     visible: !view.compact && !entry.hidden && !entry.modelData.role && (entry.firstOfBox || !!entry.previous.role)
                                     Layout.leftMargin: 12; Layout.topMargin: 16; Layout.bottomMargin: 4
@@ -480,6 +494,7 @@ Rectangle {
                                     color: view.c.muted
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     visible: !view.compact && entry.modelData.role === "tag" && (!entry.previous || entry.previous.role !== "tag")
                                     Layout.leftMargin: 12; Layout.topMargin: 16; Layout.bottomMargin: 4
                                     text: plume.t.tags_heading
@@ -540,6 +555,7 @@ Rectangle {
                                             }
                                         }
                                         Text {
+                                            textFormat: Text.PlainText
                                             visible: !view.compact
                                             Layout.fillWidth: true
                                             text: view.folderName(entry.modelData)
@@ -550,6 +566,7 @@ Rectangle {
                                         }
                                         Item { visible: view.compact; Layout.fillWidth: true }
                                         Text {
+                                            textFormat: Text.PlainText
                                             Layout.rightMargin: view.compact ? 4 : 10
                                             visible: !view.compact && (entry.modelData.role === "drafts" ? entry.modelData.total > 0 : entry.modelData.unseen > 0)
                                             text: entry.modelData.role === "drafts" ? entry.modelData.total : entry.modelData.unseen
@@ -566,6 +583,7 @@ Rectangle {
                             Layout.topMargin: 14
                             kind: "quiet"; height_: 32
                             iconName: "plus"; iconSize: 15
+                            leading: !view.compact
                             text: view.compact ? "" : plume.t.box_add_short
                             tip: view.compact ? plume.t.box_add_short : ""
                             onClicked: plume.openSettings("add_box")
@@ -612,6 +630,7 @@ Rectangle {
                         spacing: 1
                         readonly property var shownFolder: mail.folders.find(f => f.id === mail.folderId) || { role: "inbox" }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: view.folderName(parent.shownFolder)
                             elide: Text.ElideRight
@@ -620,6 +639,7 @@ Rectangle {
                             Accessible.role: Accessible.Heading
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: (parent.shownFolder.unseen === 1 ? plume.t.unread_one + " · "
                                    : parent.shownFolder.unseen > 1 ? plume.t.unread.replace("%1", parent.shownFolder.unseen) + " · " : "")
@@ -644,6 +664,7 @@ Rectangle {
                                 spacing: 5
                                 Icon { anchors.verticalCenter: parent.verticalCenter; name: "offline"; size: 13; color: view.c.saffronInk }
                                 Text {
+                                    textFormat: Text.PlainText
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: plume.connection.mail.online ? "" : plume.offlineLine("mail")
                                     font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -676,7 +697,7 @@ Rectangle {
                         placeholderText: plume.t.search_short
                         onTextChanged: debounce.restart()
                         onCleared: { debounce.stop(); mail.search("") }
-                        Keys.onDownPressed: { list.forceActiveFocus(); list.currentIndex = 0 }
+                        Keys.onDownPressed: { list.forceActiveFocus(); if (!view.currentId) { list.currentIndex = -1; view.step(1) } }
                         Timer { id: debounce; interval: 220; onTriggered: mail.search(filter.text) }
                     }
                     Rectangle {
@@ -701,6 +722,7 @@ Rectangle {
                                     }
                                     contentItem: Text {
                                         id: segLabel
+                                        textFormat: Text.PlainText
                                         text: seg.modelData[1]
                                         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                                         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: seg.active ? Font.DemiBold : Font.Medium
@@ -718,6 +740,7 @@ Rectangle {
                     Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.topMargin: -4; Layout.bottomMargin: 8
                     spacing: 6
                     Text {
+                        textFormat: Text.PlainText
                         visible: filter.text.trim() === ""
                         Layout.fillWidth: true
                         text: plume.t.search_filters
@@ -737,6 +760,7 @@ Rectangle {
                             background: Rectangle { radius: 13; color: scope.active ? view.c.tint : scope.hovered ? view.c.hover : "transparent"; border.width: scope.active ? 0 : 1; border.color: view.c.line }
                             contentItem: Text {
                                 id: scopeLabel
+                                textFormat: Text.PlainText
                                 text: scope.modelData[1]
                                 horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: scope.active ? Font.DemiBold : Font.Medium
@@ -753,6 +777,7 @@ Rectangle {
                     visible: view.selection.length > 0
                     spacing: 6
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: view.selection.length === 1 ? plume.t.selected_one : plume.t.selected_many.replace("%1", view.selection.length)
                         elide: Text.ElideRight
@@ -781,11 +806,27 @@ Rectangle {
                     model: mail.model
                     reuseItems: true
                     boundsBehavior: Flickable.StopAtBounds
-                    keyNavigationEnabled: true
+                    // ↑ ↓ here rather than the view's own: a line that leaves or arrives changes currentIndex too, and
+                    // that must never open (and mark read) a message nobody chose
+                    keyNavigationEnabled: false
+                    Keys.onUpPressed: view.step(-1)
+                    Keys.onDownPressed: view.step(1)
                     currentIndex: -1
                     ScrollBar.vertical: ScrollBar {}
-                    onCurrentIndexChanged: if (activeFocus && currentIndex >= 0) view.openId(mail.idAt(currentIndex))
-                    Keys.onReturnPressed: view.openId(mail.idAt(currentIndex))
+                    Keys.onReturnPressed: if (currentIndex >= 0) view.openId(mail.idAt(currentIndex))
+                    Keys.onEnterPressed: if (currentIndex >= 0) view.openId(mail.idAt(currentIndex))
+                    // at the top, a new message shows at once; further down, what is being read does not move
+                    Connections {
+                        target: mail.model
+                        property bool top
+                        function onRowsAboutToBeInserted() { top = list.contentY <= list.originY + 8 }
+                        function onRowsInserted() { if (top) Qt.callLater(list.positionViewAtBeginning) }
+                        function onRowsAboutToBeMoved() { top = list.contentY <= list.originY + 8 }
+                        function onRowsMoved() { if (top) Qt.callLater(list.positionViewAtBeginning) }
+                    }
+                    // another folder: its own list, not the last one's search
+                    readonly property int folderId: mail.folderId
+                    onFolderIdChanged: { currentIndex = -1; view.anchorRow = -1; if (filter.text) { filter.text = ""; debounce.stop() } }
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier)) {
                             view.selectAll()
@@ -801,6 +842,7 @@ Rectangle {
                         z: 3
                         color: view.c.card
                         Text {
+                            textFormat: Text.PlainText
                             x: 20; anchors.bottom: parent.bottom; anchors.bottomMargin: 7
                             text: (plume.t["head_" + parent.section] || "").toUpperCase()
                             font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.Bold; font.letterSpacing: 1.1
@@ -854,7 +896,7 @@ Rectangle {
                         width: ListView.view.width
                         height: 84
                         hoverEnabled: true
-                        Accessible.name: fromName + ", " + subject
+                        Accessible.name: (seen ? "" : plume.t.row_unread + ", ") + fromName + ", " + subject
                         onClicked: view.clickLine(messageId, index, plume.modifier())
                         // a line taken back from the pool (removed with its fade) shows again
                         ListView.onReused: opacity = 1
@@ -945,6 +987,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     spacing: 6
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         text: row.fromName
                                         elide: Text.ElideRight
@@ -958,6 +1001,7 @@ Rectangle {
                                         color: row.seen ? (row.active ? view.c.card : view.c.hover) : view.c.tint
                                         Text {
                                             id: countLabel
+                                            textFormat: Text.PlainText
                                             anchors.centerIn: parent
                                             text: row.count
                                             font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -973,6 +1017,7 @@ Rectangle {
                                         border.width: 1; border.color: view.c.line
                                         Text {
                                             id: boxText
+                                            textFormat: Text.PlainText
                                             anchors.centerIn: parent
                                             width: Math.min(implicitWidth, parent.width - 12)
                                             text: row.boxLabel
@@ -982,6 +1027,7 @@ Rectangle {
                                         }
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: view.when(row.date)
                                         font.family: "JetBrains Mono"; font.pixelSize: 12; font.weight: row.seen ? Font.Normal : Font.DemiBold
                                         color: row.seen ? view.c.muted : view.c.action
@@ -991,6 +1037,7 @@ Rectangle {
                                     Layout.fillWidth: true
                                     spacing: 6
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         text: row.subject || plume.t.subject_empty
                                         elide: Text.ElideRight
@@ -1020,6 +1067,7 @@ Rectangle {
                                     spacing: 5
                                     Icon { name: "bell"; size: 13; color: view.c.saffronInk }
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         text: row.waiting
                                         elide: Text.ElideRight
@@ -1028,6 +1076,7 @@ Rectangle {
                                     }
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     visible: row.waiting === ""
                                     Layout.fillWidth: true
                                     text: row.preview
@@ -1109,12 +1158,22 @@ Rectangle {
                             }
                         }
                         Text {
+                            textFormat: Text.PlainText
                             width: parent.width
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.WordWrap
-                            text: filter.text.trim() !== "" ? plume.t.search_none : mail.unreadOnly ? plume.t.empty_unread : plume.t.empty_folder
+                            text: filter.text.trim() !== "" ? plume.t.search_none : mail.unreadOnly ? plume.t.empty_unread
+                                  : !plume.connection.mail.online ? plume.t.empty_offline : plume.t.empty_folder
                             font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.Medium
                             color: view.c.muted
+                        }
+                        // not here, maybe in another folder: one click rather than starting again
+                        OButton {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            visible: filter.text.trim() !== "" && !mail.everywhere
+                            height_: 32
+                            text: plume.t.search_elsewhere; iconName: "search"; iconSize: 15
+                            onClicked: mail.setEverywhere(true)
                         }
                     }
                 }
@@ -1171,6 +1230,7 @@ Rectangle {
                         Icon { anchors.centerIn: parent; name: "mail"; size: 28; color: view.c.tintText }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         text: view.selection.length === 1 ? plume.t.selected_one : plume.t.selected_many.replace("%1", view.selection.length)
@@ -1178,6 +1238,7 @@ Rectangle {
                         color: view.c.text
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap

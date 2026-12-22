@@ -19,6 +19,7 @@ Item {
         color: avatar.c.tint
         visible: image.status !== Image.Ready
         Text {
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             text: {
                 const parts = String(avatar.name).replace(/\s*\([^)]*\)\s*$/, "").replace(/[._()]/g, " ").split(/\s+/).filter(p => p)

@@ -7,13 +7,15 @@ import QtQuick.Controls
 import QtQuick.Effects
 import QtQuick.Layouts
 import "components"
+import "components/safe.js" as Safe
 
 Item {
     id: panel
     readonly property var c: theme.c
     property var editor
     property string kind: ""
-    property string noteKey: ""
+    property string noteKey: ""          // the note asked about: the panel (and its answer) stays with it
+    property string asked: ""            // its whole text then: « Remplacer » never takes away what was typed since
     property int request: -1
     property bool working: false
     property string error: ""
@@ -22,7 +24,7 @@ Item {
     property string lang: ""
     property var part: null              // {start, end, text}: the passage chosen, else null (the whole note)
     property int at: 0                   // « Continuer »: where the new text goes
-    readonly property bool opened: kind !== ""
+    readonly property bool opened: kind !== "" && !!editor && editor.key === noteKey
     readonly property var partKinds: ["summary", "tidy", "proofread", "concise", "checklist", "translate"]
     visible: opened
     width: 380
@@ -42,13 +44,19 @@ Item {
         }
         ask()
     }
-    function ask() {
+    function ask(again) {
         working = true
         error = ""
         result = null
         const full = editor.currentText()
-        request = ornis.ask(kind, kind === "continue" ? { text: full, before: full.slice(0, at) }
-                                                     : { text: part ? part.text : full, lang: lang, part: !!part })
+        asked = full
+        request = ornis.ask(kind, kind === "continue" ? { text: full, before: full.slice(0, at), again: !!again }
+                                                     : { text: part ? part.text : full, lang: lang, part: !!part, again: !!again })
+    }
+    // « Annuler »: in the note it was done in, even when another one is shown by then
+    function back() {
+        const key = noteKey, e = editor
+        return () => { if (e.key !== key) win.openNote(key); else e.undo() }
     }
     function close() { kind = ""; working = false; request = -1 }
 
@@ -94,6 +102,7 @@ Item {
                     Layout.fillWidth: true
                     spacing: 0
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: app.t["ornis_" + panel.kind] || "Ornis"
                         elide: Text.ElideRight
@@ -101,6 +110,7 @@ Item {
                         color: panel.c.text
                     }
                     Text {
+                        textFormat: Text.PlainText
                         visible: !!panel.part
                         text: app.t.ornis_on_part
                         font.family: "Schibsted Grotesk"; font.pixelSize: 12
@@ -137,6 +147,7 @@ Item {
             OrnisThinking { visible: panel.working; Layout.topMargin: 6 }
 
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 visible: panel.error !== ""
                 text: panel.error
@@ -158,7 +169,7 @@ Item {
                     clip: true
                     Text {
                         width: parent.width
-                        text: typeof panel.result === "string" ? panel.result : ""
+                        text: typeof panel.result === "string" ? Safe.noPictures(panel.result) : ""
                         textFormat: Text.MarkdownText
                         wrapMode: Text.WordWrap
                         lineHeight: 1.3
@@ -179,6 +190,7 @@ Item {
                     visible: panel.kind === "tasks" && panel.result !== null
                     spacing: 6
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: (panel.result || []).length ? app.t.tasks_found_lead : app.t.tasks_none
                         wrapMode: Text.WordWrap
@@ -215,6 +227,7 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 1
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         text: item.modelData.title
                                         wrapMode: Text.WordWrap
@@ -222,6 +235,7 @@ Item {
                                         color: panel.c.text
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         visible: !!item.modelData.due
                                         text: app.t.due_on.replace("%1", item.modelData.due || "")
                                         font.family: "Schibsted Grotesk"; font.pixelSize: 12
@@ -248,15 +262,21 @@ Item {
                                 win.toast.show(app.t.ornis_part_moved)
                                 return
                             }
-                        } else panel.editor.replaceText(panel.result)
-                        win.toast.show(app.t.ornis_replaced, app.t.undo, () => panel.editor.undo())
+                        } else {
+                            if (panel.editor.currentText() !== panel.asked) {
+                                win.toast.show(app.t.ornis_note_changed)
+                                return
+                            }
+                            panel.editor.replaceText(panel.result)
+                        }
+                        win.toast.show(app.t.ornis_replaced, app.t.undo, panel.back())
                         panel.close()
                     }
                 }
                 OButton {
                     visible: panel.kind === "continue"
                     kind: "primary"; iconName: "edit"; text: app.t.ornis_insert
-                    onClicked: { panel.editor.insertAt(panel.at, String(panel.result)); win.toast.show(app.t.ornis_inserted, app.t.undo, () => panel.editor.undo()); panel.close() }
+                    onClicked: { panel.editor.insertAt(panel.at, String(panel.result)); win.toast.show(app.t.ornis_inserted, app.t.undo, panel.back()); panel.close() }
                 }
                 OButton {
                     visible: panel.kind === "translate"
@@ -280,11 +300,12 @@ Item {
                     iconName: "copy"; text: app.t.copy
                     onClicked: { clip.text = String(panel.result); clip.selectAll(); clip.copy(); win.toast.show(app.t.copied) }
                 }
-                OButton { kind: "quiet"; iconName: "refresh"; text: app.t.ornis_again; onClicked: panel.ask() }
+                OButton { kind: "quiet"; iconName: "refresh"; text: app.t.ornis_again; onClicked: panel.ask(true) }
             }
             TextEdit { id: clip; visible: false }
 
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t.ornis_privacy + (ornis.quota.percent !== undefined ? "  ·  " + app.t.ornis_quota_used.replace("%1", ornis.quota.percent) : "")
                 wrapMode: Text.WordWrap

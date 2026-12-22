@@ -57,6 +57,7 @@ Flickable {
             color: welcome.kind === "plan" ? welcome.c.saffronTint : welcome.c.tint
             Text {
                 id: eyebrow
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 text: welcome.kind === "research" ? app.t.research_mode : welcome.kind === "plan" ? app.t.mode_plan + " · " + app.t.plan_readonly : app.t.mode_goal
                 font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
@@ -65,6 +66,7 @@ Flickable {
             }
         }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.topMargin: welcome.work ? 14 : 20
             horizontalAlignment: Text.AlignHCenter
@@ -75,6 +77,7 @@ Flickable {
             Accessible.role: Accessible.Heading
         }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.topMargin: 10
             horizontalAlignment: Text.AlignHCenter
@@ -111,6 +114,7 @@ Flickable {
                             implicitWidth: 24; implicitHeight: 24; radius: 12
                             color: welcome.c.action
                             Text {
+                                textFormat: Text.PlainText
                                 anchors.centerIn: parent
                                 text: step.index + 1
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -118,6 +122,7 @@ Flickable {
                             }
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: step.modelData
                             wrapMode: Text.WordWrap
@@ -130,6 +135,7 @@ Flickable {
         }
 
         Text {
+            textFormat: Text.PlainText
             visible: app.prefs.suggestions !== false
             Layout.topMargin: 22
             Layout.bottomMargin: 8
@@ -164,6 +170,7 @@ Flickable {
                         Item { implicitWidth: 4 }
                         Icon { name: idea.modelData.icon; size: 18; color: welcome.work ? welcome.c.famCommunicate : welcome.c.accent }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: idea.modelData.text
                             wrapMode: Text.Wrap
@@ -204,17 +211,19 @@ Flickable {
                 RowLayout {
                     Layout.leftMargin: 14; Layout.rightMargin: 14
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: app.t.mode_details
                         font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
                         color: welcome.c.text
                     }
-                    Text { text: more.checked ? "−" : "+"; font.pixelSize: 16; color: welcome.c.muted }
+                    Text { textFormat: Text.PlainText; text: more.checked ? "−" : "+"; font.pixelSize: 16; color: welcome.c.muted }
                 }
                 Repeater {
                     model: more.checked ? [app.t.mode_explain].concat(welcome.kind === "work" ? [app.t.mode_researchExplain] : [])
                                                               .concat(chat.workEstimate.allowed === false ? [app.t.mode_paid] : []) : []
                     Text {
+                        textFormat: Text.PlainText
                         required property string modelData
                         Layout.fillWidth: true
                         Layout.leftMargin: 14; Layout.rightMargin: 14

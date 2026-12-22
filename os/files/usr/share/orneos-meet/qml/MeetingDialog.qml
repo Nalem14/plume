@@ -8,6 +8,7 @@ import QtQuick.Layouts
 import "components"
 
 ODialog {
+    guard: true
     id: dialog
     readonly property var c: theme.c
     property bool forRoom: false
@@ -27,13 +28,13 @@ ODialog {
         name.forceActiveFocus()
     }
 
-    Text { text: app.t.meeting_title; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+    Text { textFormat: Text.PlainText; text: app.t.meeting_title; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
     OTextField {
         id: name
         Layout.fillWidth: true
         placeholderText: app.t.meeting_default
     }
-    Text { text: app.t.meeting_when; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+    Text { textFormat: Text.PlainText; text: app.t.meeting_when; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
     WhenPicker { id: when; Layout.fillWidth: true }
     RowLayout {
         Layout.fillWidth: true
@@ -41,7 +42,7 @@ ODialog {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 6
-            Text { text: app.t.meeting_length; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+            Text { textFormat: Text.PlainText; text: app.t.meeting_length; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
             OComboBox {
                 id: length
                 Layout.fillWidth: true
@@ -52,7 +53,7 @@ ODialog {
             Layout.fillWidth: true
             spacing: 6
             visible: (meet.home.calendars || []).length > 1
-            Text { text: app.t.meeting_calendar; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+            Text { textFormat: Text.PlainText; text: app.t.meeting_calendar; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
             OComboBox {
                 id: calendar
                 Layout.fillWidth: true
@@ -62,7 +63,7 @@ ODialog {
     }
 
     // from the home: who to invite (accounts, groups, teams, emails, Plume's contacts)
-    Text { visible: !dialog.forRoom; text: app.t.meeting_people; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+    Text { textFormat: Text.PlainText; visible: !dialog.forRoom; text: app.t.meeting_people; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
     Flow {
         visible: !dialog.forRoom && dialog.invites.length > 0
         Layout.fillWidth: true
@@ -121,6 +122,7 @@ ODialog {
         }
     }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.meeting_help
         wrapMode: Text.WordWrap

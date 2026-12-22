@@ -35,12 +35,21 @@ Item {
         selected = id
     }
     function newEntry(start) {
+        if (mode !== "view" && !detail.confirmLeave(() => newEntry(start)))
+            return
+        mode = "view"                       // one being made already: the editor starts again
         if (vault.category === "wifi" || vault.category === "trash")
             vault.setCategory("all")
         draft = start || {}
         selected = ""
         mode = "new"
     }
+    // the window closes: an entry being typed is not thrown away without a word
+    function canLeave(then) { return mode === "view" || !ready || detail.confirmLeave(then) }
+    // asked from outside (KRunner, a link of the browser) while locked: done once unlocked, not over the lock
+    property var later: null
+    function whenReady(fn) { if (ready) fn(); else later = fn }
+    onReadyChanged: if (ready && later) { const fn = later; later = null; Qt.callLater(fn) }
     // what a folder or a tag of the list, a crumb or an entry opens: the search goes away with it
     function show(category) { sidebar.show(category) }
     function edit() { if (selected) mode = "edit" }
@@ -69,17 +78,19 @@ Item {
         }
         function onRaiseRequested() { win.raiseWanted() }
         function onShowRequested(id) {
-            if (vault.category === "wifi" || vault.category === "trash")
-                vault.setCategory("all")
-            vault.setQuery("")
-            win.select(id)
+            win.whenReady(() => {
+                win.show(vault.category === "wifi" || vault.category === "trash" ? "all" : vault.category)
+                win.select(id)
+            })
         }
         function onActionRequested(action, value) {
-            if (action === "new") win.newEntry()
-            else if (action === "security") vault.setCategory("security")
-            else if (action === "wifi") vault.setCategory("wifi")
-            else if (action === "generator") generatorDialog.open()
-            else if (action === "otpauth") codeSetup.openWith(value, "")
+            win.whenReady(() => {
+                if (action === "new") win.newEntry()
+                else if (action === "security") win.show("security")
+                else if (action === "wifi") win.show("wifi")
+                else if (action === "generator") generatorDialog.open()
+                else if (action === "otpauth") codeSetup.openWith(value, "")
+            })
         }
     }
 
@@ -106,7 +117,7 @@ Item {
         function onChanged() {
             if (lock.locked) {
                 generatorDialog.close(); shareDialog.close(); settings.close(); codeSetup.close()
-                importDialog.close(); ornisDialog.close(); moveDialog.closeAll(); tagsDialog.closeAll(); qrDialog.close()
+                importDialog.close(); ornisDialog.close(); problem.close(); shortcutSheet.close(); moveDialog.closeAll(); tagsDialog.closeAll(); qrDialog.close()
                 // …and the menus: « Copier le mot de passe » left open would still answer over the lock
                 sidebar.closeAll(); list.closeAll(); detail.closeAll(); toast.hide()
             }
@@ -118,8 +129,12 @@ Item {
     Shortcut { sequence: "Ctrl+,"; enabled: win.shown; onActivated: settings.open() }
     Shortcut { sequence: "Ctrl+L"; enabled: win.visible && lock.available && !lock.locked; onActivated: lock.lock() }
     Shortcut { sequence: "Ctrl+G"; enabled: win.shown; onActivated: generatorDialog.open() }
+    // in a field, Ctrl+C stays the field's own
+    Shortcut { sequence: "Ctrl+C"; enabled: win.shown && win.mode === "view"; onActivated: win.copySelected("password") }
     Shortcut { sequence: "Ctrl+Shift+C"; enabled: win.shown && win.mode === "view"; onActivated: win.copySelected("username") }
     Shortcut { sequence: "Ctrl+Alt+C"; enabled: win.shown && win.mode === "view"; onActivated: win.copySelected("code") }
+    function openShortcuts() { shortcutSheet.open() }
+    Shortcut { sequences: ["Ctrl+/", "F1"]; enabled: win.shown; onActivated: win.openShortcuts() }
     Shortcut { sequence: "F5"; enabled: win.shown; onActivated: vault.refresh() }
 
     // ---- the app ---------------------------------------------------------------------------------------
@@ -161,6 +176,7 @@ Item {
                     Layout.fillHeight: true
                     Layout.preferredWidth: win.wide ? 340 : 290
                     selected: win.selected
+                    editing: win.mode !== "view"
                     onPicked: id => win.select(id)
                     onOrnisPlan: ornisDialog.plan()
                     onOpened: category => win.show(category)
@@ -260,6 +276,16 @@ Item {
         onSaveAs: password => win.newEntry({ password: password })
     }
     ShareDialog { id: shareDialog }
+    // the keys are bound above and in EntryList.qml: change both together
+    ShortcutSheet {
+        id: shortcutSheet
+        title: app.t.shortcuts_title
+        groups: [
+            { title: app.t.kb_all, keys: [["Ctrl+N", app.t.new_entry], ["Ctrl+F", app.t.search], [app.t.key_enter, app.t.kb_open], ["Ctrl+A", app.t.kb_select], [app.t.key_delete, app.t.kb_delete],
+                ["Ctrl+G", app.t.generator], ["Ctrl+L", app.t.lock_now], ["F5", app.t.refresh], ["Ctrl+,", app.t.settings], ["Ctrl+/ · F1", app.t.kb_help]] },
+            { title: app.t.kb_entry, keys: [["Ctrl+C", app.t.copy_password], ["Ctrl+" + app.t.key_shift + "+C", app.t.copy_username], ["Ctrl+Alt+C", app.t.copy_code]] }
+        ]
+    }
     MoveDialog { id: moveDialog }
     TagsDialog { id: tagsDialog }
     QrDialog { id: qrDialog }

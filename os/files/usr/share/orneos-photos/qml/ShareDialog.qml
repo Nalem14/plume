@@ -10,23 +10,37 @@ ODialog {
     property string album
     property var people: []
     property var found: []
+    property bool loaded: false          // who is in it already is known: before, a change would put them all out
+    property var waiting: []             // people picked meanwhile
     readonly property var link: people.find(p => p.type === 3) || null
     width: Math.min(520, parent ? parent.width - 48 : 520)
     tint: theme.c.famMedia
     title: app.t.album_share_title.replace("%1", (photos.lists.albums || []).find(a => a.id === album)?.name || "")
 
     function openFor(id) {
-        album = id; people = []; found = []; who.text = ""
+        album = id; people = []; found = []; waiting = []; loaded = false; who.text = ""
         photos.loadCollaborators(id)
         open()
         who.forceActiveFocus()
     }
     function apply(list) { people = list; photos.setCollaborators(album, list) }
+    function has(p) { return people.concat(waiting).some(q => q.id === p.id && q.type === p.type) }
+    function add(p) {
+        if (has(p)) return
+        if (loaded) apply(people.concat([p])); else waiting = waiting.concat([p])
+    }
 
     Connections {
         target: photos
-        function onCollaboratorsReady(id, list) { if (id === dialog.album) dialog.people = list }
-        function onPeopleFound(list) { dialog.found = list.filter(p => !dialog.people.some(q => q.id === p.id && q.type === p.type)) }
+        function onCollaboratorsReady(id, list) {
+            if (id !== dialog.album) return
+            dialog.people = list
+            dialog.loaded = true
+            const more = dialog.waiting.filter(p => !list.some(q => q.id === p.id && q.type === p.type))
+            dialog.waiting = []
+            if (more.length) dialog.apply(list.concat(more))
+        }
+        function onPeopleFound(term, list) { if (term === who.text.trim()) dialog.found = list.filter(p => !dialog.has(p)) }
     }
 
     OTextField {
@@ -45,17 +59,18 @@ ODialog {
             Layout.fillWidth: true
             implicitHeight: 40
             hoverEnabled: true
-            onClicked: { dialog.apply(dialog.people.concat([modelData])); who.text = "" }
+            onClicked: { dialog.add(modelData); who.text = "" }
             background: Rectangle { radius: 8; color: hit.hovered ? theme.c.hover : "transparent" }
             contentItem: RowLayout {
                 spacing: 10
                 Icon { Layout.leftMargin: 8; name: hit.modelData.type === 1 ? "people" : "user"; size: 18; color: theme.c.muted }
-                Text { Layout.fillWidth: true; text: hit.modelData.label; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: theme.c.text; elide: Text.ElideRight }
+                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: hit.modelData.label; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: theme.c.text; elide: Text.ElideRight }
                 Icon { Layout.rightMargin: 8; name: "plus"; size: 16; color: theme.c.action }
             }
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: dialog.people.filter(p => p.type !== 3).length > 0
         Layout.topMargin: 4
         text: app.t.shared_with
@@ -74,7 +89,7 @@ ODialog {
                 color: theme.c.tint
                 Icon { anchors.centerIn: parent; name: modelData.type === 1 ? "people" : "user"; size: 16; color: theme.c.tintText }
             }
-            Text { Layout.fillWidth: true; text: modelData.label || modelData.id; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: theme.c.text; elide: Text.ElideRight }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: modelData.label || modelData.id; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: theme.c.text; elide: Text.ElideRight }
             OButton {
                 kind: "quiet"; implicitWidth: 30; height_: 30; iconName: "close"; tip: app.t.share_stop
                 onClicked: dialog.apply(dialog.people.filter(p => !(p.id === modelData.id && p.type === modelData.type)))
@@ -89,8 +104,9 @@ ODialog {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 1
-            Text { text: app.t.public_link; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.c.text }
+            Text { textFormat: Text.PlainText; text: app.t.public_link; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.c.text }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: dialog.link ? (dialog.link.url || app.t.share_making) : app.t.public_link_off
                 font.family: dialog.link && dialog.link.url ? "JetBrains Mono" : "Schibsted Grotesk"; font.pixelSize: 12
@@ -104,6 +120,7 @@ ODialog {
         }
         OSwitch {
             checked: dialog.link !== null
+            enabled: dialog.loaded
             Accessible.name: app.t.public_link
             onToggled: dialog.apply(checked ? dialog.people.concat([{ id: "", label: app.t.public_link, type: 3 }])
                                             : dialog.people.filter(p => p.type !== 3))

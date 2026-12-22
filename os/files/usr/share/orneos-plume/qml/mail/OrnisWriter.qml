@@ -5,6 +5,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "../components"
+import "../components/safe.js" as Safe
 
 Rectangle {
     id: writer
@@ -80,20 +81,34 @@ Rectangle {
             ornis.cancel(request)
         mode = ""; request = -1; loading = false; asking = false; error = ""; proposal = ""
     }
+    // where the text worked on is now: one may have gone on typing while Ornis was writing ([-1, -1]: no longer there)
+    function place() {
+        const area = editor.area
+        const plain = area.getText(0, area.length).replace(/[\u2028\u2029]/g, "\n")
+        if (plain.slice(start, end) === source)
+            return [start, end]
+        const at = plain.indexOf(source)
+        return at >= 0 && plain.indexOf(source, at + 1) < 0 ? [at, at + source.length] : [-1, -1]
+    }
     function apply(replace) {
         const area = editor.area
         const html = rich.markdownHtml(proposal) || htmlOf(proposal)
-        if (mode === "draft") {                  // the proposal starts with what was already written
-            editor.load(html)
+        // the text written on while Ornis was working: nothing of it is taken away
+        const moved = start < 0 && editor.exported().text !== source
+        if (mode === "draft" && !moved) {        // the proposal starts with what was already written
+            rich.replaceAll(area.textDocument, html)
         } else if (start >= 0) {
-            if (replace) {
-                area.remove(start, end)
-                area.insert(start, html)
+            const at = place()
+            if (at[0] < 0) {                     // rewritten since: the proposal goes in, nothing is taken away
+                area.insert(area.cursorPosition, (area.cursorPosition > 0 ? "<br>" : "") + html)
+            } else if (replace) {
+                area.remove(at[0], at[1])
+                area.insert(at[0], html)
             } else {
-                area.insert(end, "<br>" + html)
+                area.insert(at[1], "<br>" + html)
             }
-        } else if (replace) {
-            editor.load(html)
+        } else if (replace && !moved) {
+            rich.replaceAll(area.textDocument, html)
         } else {
             area.insert(area.cursorPosition, (area.cursorPosition > 0 ? "<br>" : "") + html)
         }
@@ -106,7 +121,7 @@ Rectangle {
         function onAnswered(id, kind, value) {
             if (id !== writer.request) return
             writer.loading = false
-            writer.proposal = String(value)
+            writer.proposal = Safe.noPictures(value)
         }
         function onFailed(id, kind, text) {
             if (id !== writer.request) return
@@ -126,11 +141,13 @@ Rectangle {
             spacing: 8
             Icon { name: "ornis"; size: 17; color: writer.c.accent }
             Text {
+                textFormat: Text.PlainText
                 text: writer.title
                 font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
                 color: writer.c.accent
             }
             Text {
+                textFormat: Text.PlainText
                 visible: writer.start >= 0 && writer.mode !== "draft"
                 text: "·  " + plume.t.ornis_selection_note
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -138,12 +155,13 @@ Rectangle {
             }
             Item { Layout.fillWidth: true }
             Text {
+                textFormat: Text.PlainText
                 visible: (ornis.quota.percent || 0) >= 50
                 text: plume.t.ornis_quota_use.replace("%1", ornis.quota.percent || 0)
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12
                 color: writer.c.muted
             }
-            OButton { kind: "quiet"; height_: 26; implicitWidth: 26; iconName: "close"; iconSize: 12; Accessible.name: plume.t.close; onClicked: writer.close() }
+            OButton { kind: "quiet"; height_: 26; implicitWidth: 26; iconName: "close"; iconSize: 12; tip: plume.t.close; onClicked: writer.close() }
         }
 
         OTextField {
@@ -158,6 +176,7 @@ Rectangle {
         OrnisThinking { visible: writer.loading }
 
         Text {
+            textFormat: Text.PlainText
             visible: writer.error !== ""
             Layout.fillWidth: true
             text: writer.error

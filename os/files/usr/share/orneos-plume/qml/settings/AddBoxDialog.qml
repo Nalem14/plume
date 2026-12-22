@@ -180,6 +180,7 @@ ODialog {
             }
         }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.topMargin: 4
             text: plume.t.box_signin_or
@@ -189,6 +190,7 @@ ODialog {
         }
     }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         visible: !dialog.boxKey
         text: plume.t.box_add_lead
@@ -263,7 +265,7 @@ ODialog {
         Layout.fillWidth: true
         columns: 3
         columnSpacing: 8; rowSpacing: 8
-        Text { text: "IMAP"; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.muted }
+        Text { textFormat: Text.PlainText; text: "IMAP"; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.muted }
         OTextField { id: imapHost; Layout.fillWidth: true; placeholderText: "imap.exemple.fr" }
         RowLayout {
             spacing: 6
@@ -275,7 +277,7 @@ ODialog {
                 onActivated: imapPort.text = currentValue === "ssl" ? "993" : "143"
             }
         }
-        Text { text: "SMTP"; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.muted }
+        Text { textFormat: Text.PlainText; text: "SMTP"; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.muted }
         OTextField { id: smtpHost; Layout.fillWidth: true; placeholderText: "smtp.exemple.fr" }
         RowLayout {
             spacing: 6
@@ -287,7 +289,7 @@ ODialog {
                 onActivated: smtpPort.text = currentValue === "ssl" ? "465" : "587"
             }
         }
-        Text { text: plume.t.box_login; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.muted }
+        Text { textFormat: Text.PlainText; text: plume.t.box_login; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.muted }
         OTextField { id: login; Layout.fillWidth: true; Layout.columnSpan: 2; placeholderText: address.text || plume.t.box_login_ph }
     }
     // Gmail and Outlook keep their own copy in Sent: Plume's would be a second one
@@ -296,6 +298,7 @@ ODialog {
         Layout.fillWidth: true
         spacing: 12
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: plume.t.box_save_sent
             wrapMode: Text.Wrap
@@ -305,6 +308,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         visible: dialog.error !== ""
         Layout.fillWidth: true
         text: dialog.error
@@ -317,6 +321,7 @@ ODialog {
         spacing: 10
         BusyIndicator { implicitWidth: 20; implicitHeight: 20; running: parent.visible }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: dialog.signingIn ? plume.t.box_signing_in : dialog.manual || dialog.boxKey ? plume.t.box_checking : plume.t.box_finding
             wrapMode: Text.Wrap

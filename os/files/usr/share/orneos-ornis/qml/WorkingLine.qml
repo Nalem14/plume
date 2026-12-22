@@ -62,6 +62,7 @@ Item {
         }
         Text {
             id: label
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: (line.verbs[line.verb] || "") + "…"
             elide: Text.ElideRight
@@ -69,6 +70,7 @@ Item {
             color: line.c.accent
         }
         Text {
+            textFormat: Text.PlainText
             text: line.elapsed(line.seconds) + " · " + app.t.work_stop
             font.family: "Schibsted Grotesk"; font.pixelSize: 12
             color: line.c.muted

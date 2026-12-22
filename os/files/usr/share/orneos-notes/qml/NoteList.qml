@@ -114,6 +114,7 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: 2
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: notes.heading
                         elide: Text.ElideRight
@@ -125,6 +126,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 8
                         Text {
+                            textFormat: Text.PlainText
                             height: 20; verticalAlignment: Text.AlignVCenter
                             text: app.plural(notes.query !== "" ? "results_count" : "notes_count", pane.rows.length)
                             font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -166,10 +168,11 @@ Rectangle {
                         y: moreNew.height + 6
                         x: moreNew.width - width
                         implicitWidth: 290
-                        OMenuItem { text: app.t.new_note + "   Ctrl+N"; iconName: "compose"; onTriggered: pane.newNote() }
-                        OMenuItem { text: app.t.daily_note + "   Ctrl+Maj+D"; iconName: "today"; onTriggered: pane.dailyRequested() }
+                        OMenuItem { text: app.t.new_note; hint: "Ctrl+N"; iconName: "compose"; onTriggered: pane.newNote() }
+                        OMenuItem { text: app.t.daily_note; hint: "Ctrl+Maj+D"; iconName: "today"; onTriggered: pane.dailyRequested() }
                         Rectangle { width: parent.width; height: 1; color: pane.c.hairline }
                         Text {
+                            textFormat: Text.PlainText
                             leftPadding: 10; topPadding: 6; bottomPadding: 4
                             text: app.t.from_template
                             font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
@@ -186,6 +189,7 @@ Rectangle {
                             }
                         }
                         Text {
+                            textFormat: Text.PlainText
                             width: parent.width
                             leftPadding: 10; rightPadding: 10; topPadding: 4; bottomPadding: 6
                             text: app.t.templates_lead
@@ -208,6 +212,7 @@ Rectangle {
             border.width: 1; border.color: pane.c.line
             Text {
                 id: trashLead
+                textFormat: Text.PlainText
                 anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                 anchors.margins: 12
                 text: notes.online ? app.t.trash_lead : app.t.trash_offline
@@ -225,6 +230,7 @@ Rectangle {
             visible: pane.chosen.length > 0
             spacing: 4
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.plural("selected_count", pane.chosen.length)
                 elide: Text.ElideRight
@@ -265,6 +271,7 @@ Rectangle {
                 height: section === "" ? 0 : 32
                 visible: section !== ""
                 Text {
+                    textFormat: Text.PlainText
                     x: 18; anchors.bottom: parent.bottom; anchors.bottomMargin: 6
                     text: parent.section
                     font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Bold
@@ -337,6 +344,7 @@ Rectangle {
                             spacing: 6
                             Icon { visible: !!row.r.pinned && notes.folder !== "trash"; name: "pushpin"; size: 13; color: row.strong ? pane.c.actionText : pane.c.saffron }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: row.r.title || ""
                                 elide: Text.ElideRight
@@ -362,12 +370,14 @@ Rectangle {
                             Layout.fillWidth: true
                             spacing: 8
                             Text {
+                                textFormat: Text.PlainText
                                 text: row.r.trashed ? "" : app.short(row.r.modified)
                                 visible: text !== ""
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
                                 color: row.soft
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: row.r.preview || ""
                                 elide: Text.ElideRight
@@ -377,6 +387,7 @@ Rectangle {
                                 opacity: row.strong ? 0.85 : 1
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 visible: row.r.checks !== ""
                                 text: row.r.checks || ""
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 12
@@ -388,6 +399,7 @@ Rectangle {
                             spacing: 5
                             Icon { name: "folder"; size: 13; color: row.soft }
                             Text {
+                                textFormat: Text.PlainText
                                 text: row.r.folderName || ""
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 12
                                 color: row.soft
@@ -400,6 +412,7 @@ Rectangle {
                             spacing: 5
                             Icon { name: row.r.sharedKind === "in" ? "user" : "people"; size: 13; color: row.soft }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: (row.r.sharedKind === "in" ? app.t.shared_from_short : app.t.shared_with_short).replace("%1", row.r.sharedWho || "")
                                 elide: Text.ElideRight
@@ -455,6 +468,7 @@ Rectangle {
                     size: 30; color: pane.c.faint
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap

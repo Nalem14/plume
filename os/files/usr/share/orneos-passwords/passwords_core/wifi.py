@@ -61,9 +61,11 @@ def secret(uuid):
         out = _nmcli("-s", "-g", field, "connection", "show", "uuid", uuid, timeout=40)
         if out is None:
             return None
-        values.append(out.rstrip("\n").replace("\\:", ":").replace("\\\\", "\\"))
+        values.append(":".join(_split(out.rstrip("\n"))))
     ssid, mgmt, psk, wep = values
     security = {"wpa-psk": "WPA", "sae": "WPA", "none": "WEP", "ieee8021x": "WEP"}.get(mgmt, "WPA" if psk else "")
+    if mgmt.startswith("wpa-eap"):
+        security = "WPA-EAP"                    # a login of the company or the school: no key to share
     return ssid, security, psk or wep
 
 
@@ -114,5 +116,5 @@ class Wifi(QObject):
                 return
             ssid, security, key = found
             self._key.emit(uuid, {"ssid": ssid, "security": security, "key": key,
-                                  "qr": qr.matrix(join_code(ssid, security, key))})
+                                  "qr": [] if security and not key else qr.matrix(join_code(ssid, security, key))})
         threading.Thread(target=run, daemon=True).start()

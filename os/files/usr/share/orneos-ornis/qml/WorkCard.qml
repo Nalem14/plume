@@ -52,6 +52,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 8
                         Text {
+                            textFormat: Text.PlainText
                             text: card.job.research ? app.t.research_card : app.t.work_card
                             font.family: "JetBrains Mono"; font.pixelSize: 10; font.weight: Font.Medium
                             font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
@@ -62,6 +63,7 @@ Rectangle {
                             color: Qt.alpha(card.tone, 0.12)
                             Text {
                                 id: statusText
+                                textFormat: Text.PlainText
                                 anchors.centerIn: parent
                                 text: card.job.label || ""
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -69,6 +71,7 @@ Rectangle {
                             }
                         }
                         Text {                       // a deep research: how many pages it read
+                            textFormat: Text.PlainText
                             visible: card.sourceCount > 0
                             text: card.sourceCount === 1 ? app.t.research_one_source : app.t.research_sources.replace("%1", card.sourceCount)
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12
@@ -76,6 +79,7 @@ Rectangle {
                         }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: card.job.title || ""
                         elide: Text.ElideRight
@@ -134,6 +138,7 @@ Rectangle {
                         }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: modelData.text
                         wrapMode: Text.Wrap
@@ -173,11 +178,13 @@ Rectangle {
                                 anchors.centerIn: parent
                                 spacing: 6
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: source.index + 1
                                     font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
                                     color: card.c.muted
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: source.modelData.host
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 12
                                     color: card.c.text

@@ -9,6 +9,7 @@ Rectangle {
     id: pane
     readonly property var c: theme.c
     property string selected
+    property bool editing: false             // an entry is being typed: what leaves the list does not take it away
     signal picked(string id)
     signal ornisPlan()
     signal opened(string category)           // a folder or a tag of the list
@@ -130,7 +131,7 @@ Rectangle {
             chosen = chosen.filter(id => rows.some(r => r.id === id))
         }
         const at = rows.findIndex(r => r.id === selected)
-        if (same && at < 0 && selectedAt >= 0 && selected !== "" && !isWifi && rows.length) {
+        if (same && at < 0 && selectedAt >= 0 && selected !== "" && !isWifi && !editing && rows.length) {
             // the selected entry left this list (deleted, restored, moved): its neighbour takes its place
             const at0 = Math.min(selectedAt, rows.length - 1)
             const near = rows.slice(at0).concat(rows.slice(0, at0).reverse()).find(r => !opens(r))
@@ -169,6 +170,7 @@ Rectangle {
                         color: pane.review.serious ? (pane.review.breached && pane.review.breached.length ? c.danger : c.saffronInk) : c.okInk
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: pane.review.serious ? app.plural("review_count", pane.review.serious) : app.t.review_clean
                         wrapMode: Text.WordWrap
@@ -177,6 +179,7 @@ Rectangle {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: pane.review.serious ? app.t.review_lead : app.t.review_clean_lead.replace("%1", pane.review.total || 0)
                     wrapMode: Text.WordWrap
@@ -192,6 +195,7 @@ Rectangle {
                     onClicked: pane.ornisPlan()
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: (pane.review.ignored || 0) > 0
                     Layout.fillWidth: true
                     text: app.plural("review_ignored", pane.review.ignored)
@@ -209,6 +213,7 @@ Rectangle {
             visible: pane.chosen.length > 0
             spacing: 0
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.plural("selected_count", pane.chosen.length)
                 elide: Text.ElideRight
@@ -234,6 +239,7 @@ Rectangle {
             Layout.topMargin: 8; Layout.bottomMargin: 4
             visible: !pane.isSecurity && !pane.isWifi && pane.entryCount > 0 && pane.chosen.length === 0
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.plural(vault.query !== "" ? "results_count" : "items_count", pane.entryCount)
                 font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -276,6 +282,7 @@ Rectangle {
                 height: section === "" ? 0 : (pane.isSecurity ? 40 : 28)
                 visible: section !== ""
                 Text {
+                    textFormat: Text.PlainText
                     x: 18; anchors.bottom: parent.bottom; anchors.bottomMargin: 6
                     text: pane.isSecurity ? (app.t["issue_" + parent.section + "_title"] || "")
                         : pane.category === "shared" && vault.query === "" ? (app.t["shared_" + parent.section] || "") : parent.section
@@ -346,6 +353,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 1
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: row.modelData.label || ""
                             elide: Text.ElideRight
@@ -407,8 +415,8 @@ Rectangle {
                     Rectangle {               // waiting to reach the cloud
                         visible: !!row.modelData.pending
                         implicitWidth: 7; implicitHeight: 7; radius: 3.5
-                        color: c.saffron
-                        ToolTip.text: app.t.pending_one
+                        color: row.modelData.refused ? c.danger : c.saffron
+                        ToolTip.text: row.modelData.refused ? app.t.refused_one : app.t.pending_one
                         ToolTip.visible: pendingHover.hovered
                         HoverHandler { id: pendingHover }
                     }
@@ -477,6 +485,7 @@ Rectangle {
                     size: 30; color: c.faint
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
@@ -518,7 +527,7 @@ Rectangle {
         OMenuItem { visible: rowMenu.many && !rowMenu.row.trashed; text: app.t.delete_entry + " (" + pane.chosen.length + ")"; iconName: "trash"; onTriggered: pane.removeChosen() }
         OMenuItem { visible: rowMenu.many && !!rowMenu.row.trashed; text: app.t.restore + " (" + pane.chosen.length + ")"; iconName: "restore"; onTriggered: { vault.restoreMany(pane.chosen); pane.chosen = [] } }
         OMenuItem { visible: rowMenu.many && !!rowMenu.row.trashed; text: app.t.delete_forever + " (" + pane.chosen.length + ")"; iconName: "trash"; onTriggered: pane.removeChosen() }
-        OMenuItem { visible: !rowMenu.many && !rowMenu.row.trashed; text: app.t.copy_username; iconName: "user"; onTriggered: app.copy(vault.detail(rowMenu.row.id).username, "username") }
+        OMenuItem { visible: !rowMenu.many && !rowMenu.row.trashed && !!rowMenu.row.username; text: app.t.copy_username; iconName: "user"; onTriggered: app.copy(vault.detail(rowMenu.row.id).username, "username") }
         OMenuItem { visible: !rowMenu.many && !rowMenu.row.trashed; text: app.t.copy_password; iconName: "key"; onTriggered: app.copy(vault.detail(rowMenu.row.id).password, "password") }
         OMenuItem { visible: !rowMenu.many && !rowMenu.row.trashed && !!rowMenu.row.code; text: app.t.copy_code; iconName: "clock"; onTriggered: app.copy(vault.code(rowMenu.row.id).code, "code") }
         OMenuItem { visible: !rowMenu.many && !rowMenu.row.trashed && rowMenu.row.host !== ""; text: app.t.open_site; iconName: "globe"; onTriggered: app.openUrl(vault.detail(rowMenu.row.id).link) }

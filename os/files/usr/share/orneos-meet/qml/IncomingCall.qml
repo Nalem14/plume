@@ -38,12 +38,14 @@ ODialog {
             font.pixelSize: 18; font.weight: Font.DemiBold; color: card.c.text
         }
         Text {
+            textFormat: Text.PlainText
             Layout.alignment: Qt.AlignHCenter
             text: card.call.video ? app.t.incoming_video : app.t.incoming_audio
             font.pixelSize: 13; color: card.c.muted
         }
         // during another call: answering leaves it
         Text {
+            textFormat: Text.PlainText
             visible: calls.active && calls.token !== card.call.token
             Layout.alignment: Qt.AlignHCenter
             Layout.maximumWidth: 300

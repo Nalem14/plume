@@ -11,6 +11,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QUrl, Property, Signal, Slot
 from PySide6.QtGui import QDesktopServices
+import shiboken6
 
 import ornis_code
 from .highlight import Highlighter, family
@@ -19,7 +20,7 @@ MAX_DIFF_LINES = 4000
 MAX_PREVIEW = 400 * 1024
 MAX_PREVIEW_LINES = 6000
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico"}
-HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 def _git(folder, *args, timeout=20) -> str | None:
@@ -31,20 +32,58 @@ def _git(folder, *args, timeout=20) -> str | None:
     return out.stdout.decode("utf-8", "replace") if out.returncode == 0 else None
 
 
+def _numstat(text: str | None) -> dict:
+    """`--numstat -z` as {path: (added, removed)}, a renamed file by its new name; names as they are, accents too."""
+    out, parts, i = {}, (text or "").split("\0"), 0
+    while i < len(parts):
+        bits = parts[i].lstrip("\n").split("\t")
+        i += 1
+        if len(bits) != 3:
+            continue
+        path = bits[2]
+        if not path:                             # renamed: the old name, then the new one
+            path = parts[i + 1] if i + 1 < len(parts) else ""
+            i += 2
+        out[path] = tuple(int(n) if n.isdigit() else 0 for n in bits[:2])
+    return out
+
+
+def _name_status(text: str | None) -> list:
+    """`--name-status -z` as [(letter, path)]."""
+    out, parts, i = [], [p.lstrip("\n") for p in (text or "").split("\0")], 0
+    while i + 1 < len(parts):
+        letter = parts[i][:1]
+        i += 1
+        if letter in ("R", "C"):
+            i += 1
+        if letter and i < len(parts):
+            out.append((letter, parts[i]))
+        i += 1
+    return out
+
+
 def parse_unified(text: str) -> list[dict]:
     """A unified diff as rows {t: '+'|'-'|' '|'@', s, o, n}: o and n are the line numbers before and after."""
     rows, old, new = [], 0, 0
-    for line in text.splitlines():
-        if line.startswith(("diff --git", "index ", "--- ", "+++ ", "new file mode", "deleted file mode", "similarity", "rename ",
-                            "old mode", "new mode", "Binary files")):
-            if line.startswith("Binary files"):
+    left_old = left_new = 0                      # lines the hunk still has: inside it, « --- x » is a removed « -- x »
+    for line in text.split("\n"):
+        line = line.removesuffix("\r")
+        if left_old <= 0 and left_new <= 0:
+            m = HUNK.match(line)
+            if m:
+                old, new = int(m.group(1)), int(m.group(3))
+                left_old, left_new = (int(m.group(g)) if m.group(g) is not None else 1 for g in (2, 4))
+                rows.append({"t": "@", "s": line, "o": 0, "n": 0})
+            elif line.startswith("Binary files"):
                 rows.append({"t": "@", "s": "binary", "o": 0, "n": 0})
             continue
-        m = HUNK.match(line)
-        if m:
-            old, new = int(m.group(1)), int(m.group(2))
-            rows.append({"t": "@", "s": line, "o": 0, "n": 0})
-        elif line.startswith("+"):
+        if line.startswith("\\"):                # « No newline at end of file »
+            continue
+        if not line.startswith("+"):
+            left_old -= 1
+        if not line.startswith("-"):
+            left_new -= 1
+        if line.startswith("+"):
             rows.append({"t": "+", "s": line[1:], "o": 0, "n": new})
             new += 1
         elif line.startswith("-"):
@@ -75,7 +114,7 @@ def plan_doc(folder) -> dict:
         return {}
     path = files[0]
     try:
-        text = path.read_text(errors="replace")[:200000]
+        text = path.read_text(encoding="utf-8", errors="replace")[:200000]
     except OSError:
         return {}
     title, steps = "", []
@@ -168,12 +207,10 @@ class Bench(QObject):
                     i += 1
                 letter = "A" if xy in ("??", "A ", "AM") else "D" if "D" in xy else "R" if "R" in xy else "M"
                 status[path] = {"path": path, "status": letter, "added": 0, "removed": 0, "untracked": xy == "??"}
-            numstat = _git(folder, "diff", "HEAD", "--numstat") or _git(folder, "diff", "--numstat") or ""
-            for line in numstat.splitlines():
-                bits = line.split("\t")
-                if len(bits) == 3 and bits[2] in status:
-                    status[bits[2]]["added"] = int(bits[0]) if bits[0].isdigit() else 0
-                    status[bits[2]]["removed"] = int(bits[1]) if bits[1].isdigit() else 0
+            for path, (added, removed) in _numstat(_git(folder, "diff", "HEAD", "--numstat", "-z")
+                                                   or _git(folder, "diff", "--numstat", "-z")).items():
+                if path in status:
+                    status[path].update(added=added, removed=removed)
             for s in status.values():
                 if s["untracked"]:
                     s["added"] = ornis_code.Checkpoints._lines(Path(folder) / s["path"])
@@ -346,13 +383,17 @@ class Bench(QObject):
         """Save a file the person edited in Fichiers: "" when done, else why not (« changed »: someone, often Ornis,
         wrote it since it was read; « error »). Line endings as the file had them; written beside, then moved."""
         path = self._inside(rel)
-        if not path or not path.is_file():
+        if not path or (path.exists() and not path.is_file()):
             return "error"
         try:
-            if mtime and str(path.stat().st_mtime_ns) != str(mtime):
-                return "changed"
-            with path.open("rb") as handle:
-                crlf = b"\r\n" in handle.read(8000)
+            crlf = False
+            if path.exists():
+                if mtime and str(path.stat().st_mtime_ns) != str(mtime):
+                    return "changed"
+                with path.open("rb") as handle:
+                    crlf = b"\r\n" in handle.read(8000)
+            else:                                    # deleted or moved meanwhile: what was typed is saved all the same
+                path.parent.mkdir(parents=True, exist_ok=True)
             body = text.replace("\r\n", "\n")
             if crlf:
                 body = body.replace("\n", "\r\n")
@@ -360,12 +401,17 @@ class Bench(QObject):
             with spare.open("wb") as handle:
                 handle.write(body.encode("utf-8"))
             try:
-                os.chmod(spare, path.stat().st_mode & 0o7777)
+                if path.exists():
+                    os.chmod(spare, path.stat().st_mode & 0o7777)
             except OSError:
                 pass
             os.replace(spare, path)
         except OSError as error:
             print("Ornis bench write:", type(error).__name__, error)
+            try:
+                path.with_name(f".{path.name}.ornis-save").unlink(missing_ok=True)
+            except OSError:
+                pass
             return "error"
         self.refresh()
         return ""
@@ -378,7 +424,7 @@ class Bench(QObject):
             document = quick_document.textDocument()
         except (AttributeError, RuntimeError):
             return
-        key = id(document)
+        key = shiboken6.getCppPointer(document)[0]     # Python's id is given again to another document
         current = self._highlighters.get(key)
         fam = family(name)
         if current is not None and current[1] == fam:
@@ -413,7 +459,8 @@ class Bench(QObject):
     def loadDiff(self, scope, ref, rel):
         """The diff of one file: scope « work » (not committed), « commit » (ref = sha), « turn » (ref = checkpoint)."""
         folder, key = self._folder, f"{scope}:{ref}:{rel}"
-        self._diff = {"key": key, "path": rel, "scope": scope, "loading": True, "lines": []}
+        if self._diff.get("key") != key:         # the same one read again: its lines stay until the new ones come
+            self._diff = {"key": key, "path": rel, "scope": scope, "loading": True, "lines": []}
         self.diffChanged.emit()
 
         def work():
@@ -424,15 +471,15 @@ class Bench(QObject):
                 elif scope == "turn":
                     store = ornis_code.Checkpoints(folder)
                     before = store._manifest(ref).get(rel)
-                    old = (store.store / "objects" / before[:2] / before).read_text(errors="replace") if before else ""
+                    old = (store.store / "objects" / before[:2] / before).read_text(encoding="utf-8", errors="replace") if before else ""
                     target = Path(folder) / rel
-                    new = target.read_text(errors="replace") if target.is_file() else ""
+                    new = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
                     lines = text_diff(old, new)
                 else:
                     st = self._status.get(rel) or {}
                     if st.get("untracked"):
                         target = Path(folder) / rel
-                        new = target.read_text(errors="replace") if target.is_file() else ""
+                        new = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
                         lines = text_diff("", new)
                     else:
                         lines = parse_unified(_git(folder, "diff", "HEAD", "--", rel) or _git(folder, "diff", "--", rel) or "")
@@ -468,15 +515,11 @@ class Bench(QObject):
 
         def work():
             files = {}
-            for line in (_git(folder, "show", "--format=", "--name-status", sha) or "").splitlines():
-                bits = line.split("\t")
-                if len(bits) >= 2:
-                    files[bits[-1]] = {"path": bits[-1], "status": bits[0][:1], "added": 0, "removed": 0}
-            for line in (_git(folder, "show", "--format=", "--numstat", sha) or "").splitlines():
-                bits = line.split("\t")
-                if len(bits) == 3 and bits[2] in files:
-                    files[bits[2]]["added"] = int(bits[0]) if bits[0].isdigit() else 0
-                    files[bits[2]]["removed"] = int(bits[1]) if bits[1].isdigit() else 0
+            for letter, path in _name_status(_git(folder, "show", "--format=", "--name-status", "-z", sha)):
+                files[path] = {"path": path, "status": letter, "added": 0, "removed": 0}
+            for path, (added, removed) in _numstat(_git(folder, "show", "--format=", "--numstat", "-z", sha)).items():
+                if path in files:
+                    files[path].update(added=added, removed=removed)
             self._shown.emit(sha, list(files.values())[:500])
         threading.Thread(target=work, daemon=True, name="ornis-bench-commit").start()
 

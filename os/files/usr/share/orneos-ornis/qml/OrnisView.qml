@@ -191,7 +191,7 @@ Item {
         const lead = e.lowPercent ? app.t.work_estimate_text.replace("%1", e.lowPercent).replace("%2", e.highPercent) : ""
         workDialog.ask(research ? app.t.research_estimate_title : app.t.work_estimate_title, lead,
                        [{ id: "cancel", text: app.t.cancel }, { id: "go", text: research ? app.t.research_start : app.t.work_start, kind: "primary" }],
-                       () => { conversation.clearComposer(); chat.sendWork(text) })
+                       () => { if (chat.sendWork(text)) conversation.clearComposer() })
     }
     function resumeWork() {
         chat.loadEstimate()
@@ -301,6 +301,10 @@ Item {
         }
     }
     Connections {
+        target: code
+        function onForgotten(name) { toast.show(app.t.code_removed, app.t.undo, () => code.undoForget(), 7) }
+    }
+    Connections {
         target: chat
         function onProblem(message) { toast.show(message) }
         function onExported(message) { toast.show(message) }
@@ -330,7 +334,7 @@ Item {
     Shortcut { sequence: "Ctrl+B"; enabled: win.shown; onActivated: win.toggleSidebar() }
     Shortcut { sequence: "Ctrl+Shift+S"; enabled: win.shown; onActivated: win.toggleMode() }
     Shortcut { sequences: ["Ctrl+,", StandardKey.Preferences]; enabled: win.shown; onActivated: settings.open() }
-    Shortcut { sequence: "Esc"; enabled: win.shown && win.view !== "code" && chat.busy; onActivated: chat.stop() }
+    Shortcut { sequence: "Esc"; enabled: win.shown && win.view === "chat" && chat.busy && !conversation.takesEscape; onActivated: chat.stop() }
     Shortcut { sequence: "F5"; enabled: win.shown; onActivated: chat.refresh(false) }
     // the same keys as the cloud and ChatGPT where they have one (list: shortcuts.js)
     Shortcut { sequence: "Ctrl+Shift+O"; enabled: win.shown; onActivated: win.newChat() }
@@ -340,6 +344,7 @@ Item {
     Shortcut { sequence: "Ctrl+Shift+L"; enabled: win.shown && win.view === "chat" && chat.voice.canSpeak; onActivated: win.readLast() }
     Shortcut { sequence: "Ctrl+Shift+Space"; enabled: win.shown && win.view === "chat" && chat.voice.available; onActivated: { conversation.focusInput(); chat.voice.toggle() } }
     Shortcut { sequence: "Ctrl+Shift+Backspace"; enabled: win.shown && win.view === "chat" && chat.current !== "" && !chat.busy; onActivated: win.remove(chat.current) }
+    function openShortcuts() { shortcutsDialog.open() }
     Shortcut { sequences: ["Ctrl+/", "F1"]; enabled: win.shown; onActivated: shortcutsDialog.open() }
 
     RowLayout {
@@ -599,6 +604,7 @@ Item {
         // its project (Work mode): moved into one, a new one, or out of any
         Rectangle { width: parent ? parent.width : 0; height: 1; color: win.c.hairline }
         Text {
+            textFormat: Text.PlainText
             leftPadding: 10; topPadding: 6; bottomPadding: 2
             text: app.t.menu_project
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -769,6 +775,7 @@ Item {
             width: parent ? parent.width : 0
             height: visible ? accFlow.implicitHeight + 30 : 0
             Text {
+                textFormat: Text.PlainText
                 x: 12; y: 6
                 text: app.t.atelier_accessory
                 font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -793,6 +800,7 @@ Item {
                             botMenu.bot = Object.assign({}, botMenu.bot, { accessory: modelData })
                         }
                         contentItem: Text {
+                            textFormat: Text.PlainText
                             text: app.t["atelier_acc_" + (accChip.modelData || "none")] || accChip.modelData
                             font.family: "Schibsted Grotesk"; font.pixelSize: 11
                             font.weight: accChip.on ? Font.DemiBold : Font.Normal
@@ -909,6 +917,7 @@ Item {
         width: Math.min(460, win.width - 48)
         Text {
             id: cronConsentLead
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             font.family: "Schibsted Grotesk"; font.pixelSize: 15

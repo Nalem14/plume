@@ -146,6 +146,8 @@ Item {
     Shortcut { sequence: "Ctrl+J"; enabled: win.shown && win.viewKeys; onActivated: win.askNotes("") }
     Shortcut { sequence: "Ctrl+P"; enabled: win.shown && win.selected !== ""; onActivated: { editor.flush(); notes.printNote(win.selected) } }
     Shortcut { sequence: "Ctrl+Shift+P"; enabled: win.shown && win.selected !== ""; onActivated: notes.togglePin(win.selected) }
+    function openShortcuts() { shortcutSheet.open() }
+    Shortcut { sequences: ["Ctrl+/", "F1"]; enabled: win.shown; onActivated: win.openShortcuts() }
     Shortcut { sequence: "F5"; enabled: win.shown; onActivated: notes.refresh() }
 
     RowLayout {
@@ -282,5 +284,18 @@ Item {
     MoveDialog { id: moveDialog }
     ShareDialog { id: shareDialog }
     SettingsDialog { id: settings }
+    // the keys are bound above and in NoteText.qml: change both together
+    ShortcutSheet {
+        id: shortcutSheet
+        title: app.t.shortcuts_title
+        groups: [
+            { title: app.t.kb_notes, keys: [["Ctrl+N", app.t.new_note], ["Ctrl+Maj+N", app.t.quick_note], ["Ctrl+Maj+D", app.t.daily_note],
+                ["Ctrl+Maj+P", app.t.kb_pin], ["Suppr", app.t.kb_delete], ["Ctrl+Maj+E", app.t.focus_on], ["Ctrl+P", app.t.print.replace("…", "")],
+                ["Ctrl+Maj+F", app.t.kb_find_all], ["Ctrl+,", app.t.settings], ["Ctrl+/ · F1", app.t.kb_help]] },
+            { title: app.t.kb_writing, keys: [["Ctrl+B · Ctrl+I · Ctrl+Maj+X", app.t.kb_format], ["Ctrl+Maj+T · Ctrl+Maj+H · Ctrl+Maj+B", app.t.kb_blocks],
+                ["Ctrl+Maj+L", app.t.checklist], ["Ctrl+Maj+7 · Ctrl+Maj+8", app.t.kb_lists], ["Tab · Maj+Tab", app.t.kb_indent], ["Alt+↑ · Alt+↓", app.t.kb_move_line],
+                ["Ctrl+K", app.t.kb_link], ["Ctrl+Maj+K", app.t.link_to], ["Ctrl+F", app.t.kb_find], ["Ctrl+H", app.t.replace]] }
+        ]
+    }
     QuickNote { id: quickNote }
 }

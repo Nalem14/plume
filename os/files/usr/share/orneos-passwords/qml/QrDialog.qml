@@ -17,6 +17,7 @@ ODialog {
     onClosed: rows = []
     QrCode { visible: dialog.rows.length > 0; Layout.alignment: Qt.AlignHCenter; rows: dialog.rows; size: 230 }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: dialog.rows.length ? app.t.qr_lead : app.t.qr_too_long
         wrapMode: Text.WordWrap

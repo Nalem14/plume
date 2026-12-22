@@ -71,7 +71,7 @@ class App(QObject):
         for path in (cloud.CFG, cloud.TOKEN):
             if path.exists() and str(path) not in self._watcher.files():
                 self._watcher.addPath(str(path))
-        account = cloud.account()
+        account = cloud.account_now(self._account)
         if account != self._account:
             self._account = account
             self._profile = {}
@@ -128,7 +128,9 @@ class App(QObject):
     def _write(self):
         try:
             CONFIG.parent.mkdir(parents=True, exist_ok=True)
-            CONFIG.write_text(json.dumps(self._config))
+            tmp = CONFIG.with_name(CONFIG.name + ".new")          # whole or not at all: folders without notes live here
+            tmp.write_text(json.dumps(self._config), encoding="utf-8")
+            os.replace(tmp, CONFIG)
         except OSError:
             pass
 
@@ -240,7 +242,7 @@ class App(QObject):
         today = date.today()
         days = (today - moment.date()).days
         if days <= 0:
-            return moment.strftime("%H:%M") if self._lang != "en" else moment.strftime("%-I:%M %p").lower()
+            return moment.strftime("%H:%M") if self._lang != "en" else system.clock12(moment).lower()
         if days == 1:
             return self._t["yesterday"]
         if days < 7:
@@ -255,7 +257,7 @@ class App(QObject):
         if not timestamp:
             return ""
         moment = datetime.fromtimestamp(int(timestamp))
-        clock = moment.strftime("%H:%M") if self._lang != "en" else moment.strftime("%-I:%M %p")
+        clock = moment.strftime("%H:%M") if self._lang != "en" else system.clock12(moment)
         return self._t["date_at"].replace("%1", self._day(moment)).replace("%2", clock)
 
     @Slot(int, result=str)

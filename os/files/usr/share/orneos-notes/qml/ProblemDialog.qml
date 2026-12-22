@@ -24,6 +24,7 @@ ODialog {
             Icon { anchors.centerIn: parent; name: "warning"; size: 18; color: theme.c.danger }
         }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: dialog.message
             wrapMode: Text.WordWrap

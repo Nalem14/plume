@@ -48,12 +48,14 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 0
                         Text {
+                            textFormat: Text.PlainText
                             text: row.index === 0 ? app.t.later_next : app.t.later_label
                             font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
                             color: dock.c.muted
                         }
                         Text {
                             id: line
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: row.modelData.replace(/\s+/g, " ")
                             elide: Text.ElideRight

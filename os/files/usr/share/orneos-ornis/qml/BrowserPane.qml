@@ -184,6 +184,7 @@ Item {
                                     }
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                     text: tabChip.title || pane.shortUrl(tabChip.url) || app.t.browser_new_tab
@@ -226,6 +227,7 @@ Item {
                     spacing: 6
                     Rectangle { width: 7; height: 7; radius: 4; color: pane.personDrives ? pane.c.okInk : pane.c.action }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.maximumWidth: Math.max(80, pane.width - 330)
                         elide: Text.ElideRight
                         text: pane.st.activity ? pane.st.activity
@@ -270,7 +272,7 @@ Item {
                 placeholderText: app.t.browser_url_ph
                 readonly property string url: pane.st.url && pane.st.url !== "about:blank" ? pane.st.url : ""
                 readonly property bool secure: /^https:/.test(url)
-                readonly property bool local: /^(https?:\/\/)?(localhost|127\.|192\.168\.|10\.|\[::1\])/.test(url) || /^file:/.test(url)
+                readonly property bool local: /^(https?:\/\/)?(localhost|127(\.\d+){3}|192\.168(\.\d+){2}|10(\.\d+){3}|\[::1\])(:\d+)?(\/|$)/.test(url) || /^file:/.test(url)
                 readonly property string shown: pane.shortUrl(url)
                 text: shown
                 // while it has the focus: the whole address, all selected; then the short one again (a binding again)
@@ -348,23 +350,23 @@ Item {
             }
             contentItem: ColumnLayout {
                 spacing: 10
-                Text { text: app.t.browser_size_free.replace("…", ""); font.family: "Schibsted Grotesk"; font.pixelSize: 13
+                Text { textFormat: Text.PlainText; text: app.t.browser_size_free.replace("…", ""); font.family: "Schibsted Grotesk"; font.pixelSize: 13
                        font.weight: Font.DemiBold; color: pane.c.text }
                 RowLayout {
                     spacing: 6
                     OTextField { id: freeW; Layout.preferredWidth: 90; implicitHeight: 34; font.pixelSize: 13
                                  validator: IntValidator { bottom: 200; top: 4000 }
                                  onAccepted: freeSize.apply() }
-                    Text { text: "×"; color: pane.c.muted; font.pixelSize: 14 }
+                    Text { textFormat: Text.PlainText; text: "×"; color: pane.c.muted; font.pixelSize: 14 }
                     OTextField { id: freeH; Layout.preferredWidth: 90; implicitHeight: 34; font.pixelSize: 13
                                  validator: IntValidator { bottom: 200; top: 4000 }
                                  onAccepted: freeSize.apply() }
-                    Text { text: "px"; color: pane.c.muted; font.pixelSize: 12 }
+                    Text { textFormat: Text.PlainText; text: "px"; color: pane.c.muted; font.pixelSize: 12 }
                 }
                 RowLayout {
                     spacing: 8
                     OSwitch { id: freeMobile }
-                    Text { Layout.fillWidth: true; text: app.t.browser_size_mobile; wrapMode: Text.Wrap
+                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.browser_size_mobile; wrapMode: Text.Wrap
                            font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: pane.c.body }
                 }
                 OButton { Layout.alignment: Qt.AlignRight; kind: "primary"; height_: 32; text: app.t.browser_size_apply
@@ -384,7 +386,7 @@ Item {
                 anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 6
                 spacing: 8
                 Icon { name: "play"; size: 14; color: pane.c.saffronInk }
-                Text { Layout.fillWidth: true; text: app.t.browser_media; wrapMode: Text.Wrap
+                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.browser_media; wrapMode: Text.Wrap
                        font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: pane.c.saffronInk }
                 OButton { kind: "quiet"; height_: 26; iconName: "openExternal"; iconSize: 13; text: app.t.browser_media_open
                           onClicked: app.openLink(pane.st.url) }
@@ -420,7 +422,7 @@ Item {
                 spacing: 10
                 visible: !browser
                 Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "globe"; size: 28; color: pane.c.muted }
-                Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                Text { textFormat: Text.PlainText; width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
                        text: app.t.browser_unavailable; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: pane.c.muted }
             }
         }

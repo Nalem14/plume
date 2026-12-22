@@ -6,15 +6,19 @@ import QtQuick.Layouts
 import "components"
 
 ODialog {
+    guard: true
     id: dialog
     readonly property var c: theme.c
     property string editing: ""          // the id of a scheduled message being changed
+    property var encode: text => text    // mentions as Talk reads them (Composer.encode)
+    signal scheduled(string text)        // the text as it was typed: the field it came from is emptied
+    property string given                // what the field held
     title: editing ? app.t.edit_scheduled : app.t.send_later
     tint: c.famCommunicate
 
     function start(text) {
         editing = ""
-        field.text = text || ""
+        field.text = given = text || ""
         when.reset(0)
         silent.checked = false
         open()
@@ -35,7 +39,7 @@ ODialog {
         placeholderText: app.t.write
         wrapMode: TextEdit.Wrap
     }
-    Text { text: app.t.send_at; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
+    Text { textFormat: Text.PlainText; text: app.t.send_at; font.pixelSize: 13; font.weight: Font.DemiBold; color: dialog.c.text }
     WhenPicker { id: when; Layout.fillWidth: true }
     Flow {
         Layout.fillWidth: true
@@ -54,6 +58,7 @@ ODialog {
     }
     OSwitch { id: silent; text: app.t.silent_send }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.send_later_help
         wrapMode: Text.WordWrap
@@ -66,8 +71,9 @@ ODialog {
             text: dialog.editing ? app.t.save : app.t.schedule_send
             enabled: field.text.trim() !== "" && when.value > Date.now() / 1000
             onClicked: {
-                if (dialog.editing) meet.editScheduled(dialog.editing, field.text.trim(), when.value)
-                else meet.scheduleMessage(field.text.trim(), when.value, silent.checked)
+                const text = dialog.encode(field.text.trim())
+                if (dialog.editing) meet.editScheduled(dialog.editing, text, when.value)
+                else { meet.scheduleMessage(text, when.value, silent.checked); dialog.scheduled(dialog.given) }
                 dialog.close()
             }
         }

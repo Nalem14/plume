@@ -6,6 +6,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "components"
+import "emoji.js" as Emoji
 
 Rectangle {
     id: people
@@ -28,8 +29,8 @@ Rectangle {
         offline: all.filter(p => !p.group && !online(p)).length
     })
     readonly property var shown: {
-        const q = search.text.trim().toLowerCase()
-        return all.filter(p => (!q || (p.name + " " + (p.address || "") + " " + p.actorId).toLowerCase().indexOf(q) >= 0)
+        const q = Emoji.fold(search.text.trim())
+        return all.filter(p => (!q || Emoji.fold(p.name + " " + (p.address || "") + " " + p.actorId).indexOf(q) >= 0)
                            && (presence === "" || (presence === "call" ? p.inCall > 0 : presence === "online" ? !p.group && online(p) : !p.group && !online(p))))
     }
     // sections by role, each one in the order of the cloud's list (ourselves, the call, then by name)
@@ -217,7 +218,7 @@ Rectangle {
                         spacing: 8
                         Text {
                             textFormat: Text.PlainText
-                            Layout.maximumWidth: implicitWidth
+                            Layout.maximumWidth: Math.ceil(implicitWidth) + 1     // rounded down, a short name was cut (« A… »)
                             Layout.fillWidth: true
                             text: (row.p.name || "") + (row.p.self ? " (" + app.t.you + ")" : "")
                             elide: Text.ElideRight; font.pixelSize: 14; font.weight: Font.DemiBold; color: people.c.text

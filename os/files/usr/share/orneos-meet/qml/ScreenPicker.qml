@@ -90,6 +90,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: picker.mode === "capsule" ? app.t.screen_pick_capsule_hint : app.t.screen_pick_hint
         wrapMode: Text.WordWrap
@@ -122,6 +123,7 @@ ODialog {
         spacing: 12
         BusyIndicator { Layout.alignment: Qt.AlignHCenter; running: picker.searching; visible: running }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
@@ -198,6 +200,7 @@ ODialog {
                             font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: !!card.modelData.detail
                             text: card.modelData.detail || ""
                             font.pixelSize: 12; font.features: { "tnum": 1 }; color: theme.c.muted

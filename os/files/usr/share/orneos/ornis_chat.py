@@ -80,6 +80,12 @@ class Error(Exception):
         super().__init__(message or f"HTTP {code}")
         self.code = code
         self.message = message
+        self.posted = False          # send(): the question reached the cloud, only its answer did not start
+
+
+def passing(code: int) -> bool:
+    """The cloud away or busy for a moment (offline, an update, too many calls): not a refusal, asked again later."""
+    return code in (0, 408, 423, 425, 429, 500, 502, 503, 504)
 
 
 def _data(body):
@@ -203,7 +209,7 @@ def latex_text(tex: str) -> str:
 
 def plain_math(text: str) -> str:
     """Every formula of a reply as text (inline stays inline, display ones on their own line), code untouched."""
-    parts = re.split(r"(```.*?(?:```|$)|`[^`\n]*`)", text or "", flags=re.S)
+    parts = re.split(r"(```.*?(?:```|$)|(?:^|(?<=\n))~~~.*?(?:\n~~~|$)|`[^`\n]*`)", text or "", flags=re.S)
     for k in range(0, len(parts), 2):
         parts[k] = _MATH.sub(lambda m: (latex_text(m.group(1)) if m.group(1) is not None
                                         else latex_text(m.group(2)) if m.group(2) is not None
@@ -450,8 +456,15 @@ class Chat:
         data = _data(body)
         task = data.get("taskId") if isinstance(data, dict) else None
         if not task and first:
-            task = self.check_session(session_id).get("task")
-        return str(task) if task else self.generate(session_id)
+            try:
+                task = self.check_session(session_id).get("task")
+            except Error:
+                task = None
+        try:
+            return str(task) if task else self.generate(session_id)
+        except Error as error:
+            error.posted = True
+            raise
 
     def generate(self, session_id: str, confirm: bool | None = None) -> str:
         """(Re)starts Ornis's reply; with confirm, carries on with (True) or without (False) the pending actions."""
@@ -490,8 +503,8 @@ class Chat:
             return {"state": "done", "text": msg["content"], "sources": msg["sources"], "message": msg,
                     "reasoning": msg.get("reasoning", ""),
                     "pending": actions(data.get("sessionAgencyPendingActions"))}
-        if status == 0:
-            return {"state": "running", "text": "", "sources": [], "offline": True}
+        if status != 500 and passing(status) and not (data.get("userFacingErrorMessage") or data.get("error")):
+            return {"state": "running", "offline": True}      # the answer goes on in the cloud: asked again
         return {"state": "failed", "error": str(data.get("userFacingErrorMessage") or data.get("error") or f"HTTP {status}")}
 
     def task_steps(self, task_id: str) -> list[dict]:
@@ -513,8 +526,8 @@ class Chat:
         return data if isinstance(data, dict) else {}
 
     def cancel(self, task_id: str) -> None:
-        """Stops a reply being written (the task of the cloud's AI)."""
-        self._ocs(f"/ocs/v2.php/taskprocessing/task/{_q(task_id)}/cancel?format=json", "POST", {})
+        """Stops a reply being written (the task of the cloud's AI): it would go on, and use the allowance up."""
+        self._ocs(f"/ocs/v2.php/taskprocessing/tasks/{_q(task_id)}/cancel?format=json", "POST", {})
 
     def computer(self, on_state=None, session_id="", asker=None) -> int:
         """Runs what Ornis asked of this computer while it writes (ornis_desktop), and answers; how many ran.
@@ -553,10 +566,12 @@ class Chat:
         return len(jobs or [])
 
     def wait(self, session_id: str, task_id: str, timeout: float = 180, on_progress=None, asker=None) -> dict:
-        """Polls check() until the reply is there (or failed, or the time is up), running on this computer what
-        Ornis asks of it meanwhile. While it does, the progress carries `computer`: what it is asking or running."""
+        """Polls check() until the reply is there (or failed), running on this computer what Ornis asks of it meanwhile.
+        While it does, the progress carries `computer`: what it is asking or running. `timeout` is how long nothing may
+        move: a long answer that goes on is not a failure (an hour at most, the cloud's own limit)."""
         deadline = time.time() + timeout
         delay = 0.5
+        limit = time.time() + 3600
         last = {"state": "running", "text": "", "sources": []}
 
         def on_state(info):
@@ -564,12 +579,17 @@ class Chat:
             deadline = max(deadline, time.time() + 120)      # the user's answer on the computer is not Ornis's time
             if on_progress:
                 on_progress(dict(last, computer=None if info.get("phase") == "done" else info))
-        while time.time() < deadline:
+        while time.time() < min(deadline, limit):
             if self.computer(on_state, session_id, asker):
                 delay = 0.6
             result = self.check(session_id, task_id)
             if result["state"] != "running":
                 return result
+            if result.get("offline"):        # what is written stays shown until the cloud is back
+                time.sleep(2)
+                continue
+            if result != last:
+                deadline = max(deadline, time.time() + timeout)
             last = result
             if on_progress:
                 on_progress(result)
@@ -780,8 +800,12 @@ class Chat:
         status, body = self._ocs(f"{PROJECTS}?format=json")
         return self._project_data(status, body)
 
-    def set_projects(self, projects: list, sessions: dict, sections: list | None = None, placed: dict | None = None) -> dict:
+    def set_projects(self, projects: list, sessions: dict, sections: list | None = None, placed: dict | None = None,
+                     base: dict | None = None) -> dict:
+        """base: the list as last read from the cloud, which then keeps what changed elsewhere since."""
         payload = {"projects": projects, "sessions": sessions}
+        if base:
+            payload["base"] = base
         if sections is not None:                 # without them, the cloud keeps the saved sections
             payload.update(sections=sections, placed=placed or {})
         status, body = self._ocs(f"{PROJECTS}?format=json", "PUT", payload)

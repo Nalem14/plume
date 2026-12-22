@@ -11,6 +11,8 @@ import json
 import mimetypes
 import os
 import re
+import shutil
+import sqlite3
 import threading
 import time
 import traceback
@@ -30,6 +32,7 @@ import links
 from dragguard import DragGuard
 from notes_core import markdown
 from notes_core.api import Api, ApiError
+from notes_core.merge import merge
 from notes_core.store import Store
 
 EVERY_MS = 5 * 60 * 1000
@@ -41,7 +44,13 @@ MAX_FILE = 25 * 1024 * 1024
 
 
 def fold(text):
-    return unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode().lower()
+    """Lower case, without accents, « œ » and « ß » as two letters; every other alphabet stays (it was dropped: a
+    search in Greek or Cyrillic found every note)."""
+    text = str(text or "")
+    if text.isascii():
+        return text.lower()
+    text = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in text if not unicodedata.combining(c)).casefold().replace("œ", "oe").replace("æ", "ae")
 
 
 class Library(QObject):
@@ -85,6 +94,8 @@ class Library(QObject):
         self._last_sync = 0.0
         self._told_locked = set()        # notes said to be open in the cloud's editor (told once while they stay so)
         self._locked_now = set()
+        self._told_error = ""            # the trouble last said: once, not at every sync while it lasts
+        self._told_refused = set()
         self._trash_loading = set()      # deleted notes whose text is on its way
         self._open = ""                  # the note shown (a shared one is read again more often)
         self._sync_finished.connect(self._after_sync)
@@ -123,6 +134,13 @@ class Library(QObject):
         if self._store is not None:
             self._store.forget()               # another account (or signed out): nothing of the previous stays
             self._store = None
+            shutil.rmtree(IMAGES, ignore_errors=True)
+            IMAGES.mkdir(parents=True, exist_ok=True)
+            self._asked.clear()
+            self._trash_content.clear()
+            self._held.clear()
+            self._release.stop()
+            self._told_error, self._told_refused = "", set()
         self._notes, self._trash = {}, []
         self._shares, self._share_changes, self._sharing = {}, {}, None
         if account is None:
@@ -211,6 +229,8 @@ class Library(QObject):
                 store.sync(api, report=self._refused, locked=self._locked)
             except ApiError as e:
                 error = "offline" if e.status == 0 else "auth" if e.status == 401 else "server"
+            except sqlite3.ProgrammingError:
+                error = "gone"             # signed out meanwhile: this copy was closed
             except Exception:
                 traceback.print_exc()
                 error = "server"
@@ -231,10 +251,18 @@ class Library(QObject):
             self._ran.emit(lambda: self._app.toast.emit(self._app.t["sync_locked"].replace("%1", title)))
 
     def _refused(self, title, error):
-        self._ran.emit(lambda: self._app.toast.emit(self._app.t["sync_refused"].replace("%1", title)))
+        if title not in self._told_refused:
+            self._told_refused.add(title)
+            key = "file_refused" if getattr(error, "file", "") else "sync_refused"
+            self._ran.emit(lambda: self._app.toast.emit(self._app.t[key].replace("%1", title)))
 
     def _after_sync(self, error):
         self._syncing = False
+        if error == "gone":                # the copy of the account before: this one has its own sync to do
+            self._queued = False
+            self.stateChanged.emit()
+            self.refresh()
+            return
         was_online = self._online
         self._online = error != "offline"
         if self._store is None:
@@ -243,13 +271,14 @@ class Library(QObject):
             self._set_state("offline_first" if error == "offline" else "error_first")
         else:
             self._set_state("ready" if self._store.loaded or not error else self._state)
-        if error == "auth":
-            self._app.toast.emit(self._app.t["error_auth"])
-        elif error == "server":
-            self._app.toast.emit(self._app.t["error_server"])
+        if error in ("auth", "server"):
+            if error != self._told_error:
+                self._app.toast.emit(self._app.t["error_" + error])
+            self._told_error = error
         elif error == "offline" and was_online and self._store.pending_count():
             self._app.toast.emit(self._app.t["offline_saved"])
         if not error:
+            self._told_error = ""
             self._told_locked &= self._locked_now       # unlocked since: a new lock will be told again
         self.stateChanged.emit()
         before = getattr(self, "_before", {})
@@ -267,13 +296,20 @@ class Library(QObject):
 
     def shutdown(self):
         if self._store is not None and self._store.pending_count() and self._online:
-            # a last try, briefly: what was typed just before closing goes up when it can
+            # a last try, briefly: what was typed just before closing goes up when it can. On the worker, after a sync
+            # that runs (two at once would create a new note twice)
+            store, api = self._store, self.api()
+            store.hold = ()
+
+            def last():
+                store._skip = set()
+                try:
+                    store.push(api)
+                finally:
+                    api.close()
             try:
-                api = self.api()
-                self._store.hold = ()
-                self._store.push(api)
-                api.close()
-            except Exception:
+                self._pool.submit(last).result(timeout=5)
+            except Exception:  # noqa: BLE001 - offline, slow: it is kept here and goes next time
                 pass
         self._pool.shutdown(wait=False, cancel_futures=True)
         self._fetch.shutdown(wait=False, cancel_futures=True)
@@ -491,14 +527,36 @@ class Library(QObject):
                 "words": len(re.findall(r"\w+", n["content"]))}
 
     @Slot(str, str)
-    def setContent(self, key, content):
-        if self._store and self._store.edit(key, content=content):
+    @Slot(str, str, str)
+    def setContent(self, key, content, before=None):
+        """What the editor holds; before: the text it started from. A sync may have brought other changes in meanwhile:
+        both are kept (merged), as between two devices, and the editor takes the result (noteUpdated)."""
+        if self._store is None:
+            return
+        taken = ""
+        with self._store.lock:
+            now = self._store.note(key)
+            if now is None:
+                return
+            if before is not None and now["content"] not in (before, content):
+                text, clean = merge(before, content, now["content"])
+                if not clean:
+                    copy = self._store.create(self._store._conflict_copy(now["content"]), now["category"])
+                    self._store._record_conflict(copy, key)
+                taken, content = content, text
+            changed = self._store.edit(key, content=content)
+        if changed or taken:
             n = self._store.note(key)
             if n:
                 self._notes[key] = n
-            self._rebuild()
+            if taken:
+                self._reload()
+            else:
+                self._rebuild()
             self.stateChanged.emit()
             self._soon.start()
+            if taken and taken != content:
+                self.noteUpdated.emit(key)
 
     @Slot(str, result=str)
     def create(self, folder=""):
@@ -629,12 +687,10 @@ class Library(QObject):
         keys = [k for k in keys if k in self._notes and not self._notes[k]["readonly"]]
         if not keys or self._store is None:
             return
-        never_sent = [k for k in keys if not self._notes[k]["rid"]]
-        kept = {k: dict(self._notes[k]) for k in never_sent}
-        self._store.delete(*keys)
         for k in keys:
-            self._held[k] = kept.get(k)
-        self._store.hold = tuple(self._held)       # a sync already running leaves them too, while « Annuler » shows
+            self._held[k] = dict(self._notes[k])
+        self._store.hold = tuple(self._held)       # first: a sync already running leaves them too, while « Annuler » shows
+        self._store.delete(*keys)
         self._release.start(UNDO_MS)
         self._reload()
         self.stateChanged.emit()
@@ -649,23 +705,27 @@ class Library(QObject):
             self._store.delete(key)
             self._reload()
             self.stateChanged.emit()
+            self._soon.start()
 
     @Slot()
     def undoDelete(self):
         if self._store is None:
             return
+        back = ""
         for key, kept in list(self._held.items()):
-            if kept is None:
+            if self._store.note(key) is not None:
                 self._store.undelete(key)
-            else:
-                new = self._store.create(kept["content"], kept["category"], kept["favorite"])
-                self._held.pop(key, None)
-                self.created.emit(new)
+            else:                                  # gone meanwhile (deleted elsewhere too): made again
+                key = self._store.create(kept["content"], kept["category"], kept["favorite"])
+            back = back or key
         self._held.clear()
         self._store.hold = ()
         self._release.stop()
         self._reload()
         self.stateChanged.emit()
+        self._soon.start()
+        if back:
+            self.created.emit(back)                # shown again, where it was
 
     def _release_held(self):
         self._held.clear()
@@ -697,12 +757,26 @@ class Library(QObject):
         if not name or self._store is None:
             return
         new = (path.rsplit("/", 1)[0] + "/" + name) if "/" in path else name
+        if new == path:
+            return
+        if new in self._categories():              # its notes would mix with those of the other one, for good
+            self.done.emit("folder", False, self._app.t["folder_exists"].replace("%1", name))
+            return
+        self._folder_moved(path, new)
+
+    def _folder_moved(self, path, new):
+        """The folder path (and what is inside) is now new: its notes, the empty ones, those open in the sidebar, the one shown."""
+        def moved(f):
+            return new + f[len(path):] if f == path or f.startswith(path + "/") else f
         self._store.rename_folder(path, new)
-        empties = [new + f[len(path):] if f == path or f.startswith(path + "/") else f
-                   for f in (self._app.pref("empty_folders") or [])]
-        self._app.setPref("empty_folders", empties)
-        if self._folder == "folder:" + path:
-            self._folder = "folder:" + new
+        for pref in ("empty_folders", "expanded"):
+            self._app.setPref(pref, list(dict.fromkeys(moved(f) for f in (self._app.pref(pref) or []))))
+        quick = self._app.pref("quick_folder") or ""
+        if quick:
+            self._app.setPref("quick_folder", moved(quick))
+        if self._folder.startswith("folder:") and moved(self._folder[7:]) != self._folder[7:]:
+            self._folder = "folder:" + moved(self._folder[7:])
+            self._app.setPref("folder", self._folder)
             self.folderChanged.emit()
         self._changed_here()
 
@@ -788,7 +862,7 @@ class Library(QObject):
             elif key.startswith("trash:"):
                 href = key[6:]
                 self._trash = [t for t in self._trash if t["href"] != href]
-                self._job("restore", lambda api, h=href: api.restore(h), lambda _r: self.refresh())
+                self._job("restore", lambda api, h=href: api.restore(h), lambda _r: self.refresh(), undo=self.loadTrash)
         self._changed_here()
         self.done.emit("restored", True, self._app.plural("restored_many", len(keys)))
 
@@ -817,9 +891,9 @@ class Library(QObject):
                 with self._store.lock:
                     for k in local:
                         self._store.db.execute("DELETE FROM notes WHERE key = ?", (k,))
-            self._job("purge", job, lambda _r: (self._reload(), self.loadTrash()))
+            self._job("purge", job, lambda _r: (self._reload(), self.loadTrash()), undo=self.loadTrash)
         for href in hrefs:
-            self._job("purge", lambda api, h=href: api.purge(h), lambda _r: None)
+            self._job("purge", lambda api, h=href: api.purge(h), lambda _r: None, undo=self.loadTrash)
         self._rebuild()
 
     @staticmethod
@@ -1007,6 +1081,7 @@ class Library(QObject):
     def from_files(self, paths):
         """« Ajouter à Notes » in Dolphin: one note, titled after the first file; text files give their text,
         the others are attached (images show in the note)."""
+        paths = [p for p in paths if os.path.isfile(p)]
         if self._store is None or not paths:
             return ""
         first = Path(paths[0])
@@ -1361,15 +1436,9 @@ class Library(QObject):
         if new in self._categories():
             self.done.emit("folder", False, self._app.t["folder_exists"].replace("%1", leaf))
             return False
-        self._store.rename_folder(path, new)
-        self._app.setPref("empty_folders", [new + f[len(path):] if f == path or f.startswith(path + "/") else f
-                                            for f in (self._app.pref("empty_folders") or [])])
         if parent:
             self._app.setPref("expanded", list(set((self._app.pref("expanded") or []) + [parent])))
-        if self._folder == "folder:" + path or self._folder.startswith("folder:" + path + "/"):
-            self._folder = "folder:" + new + self._folder[len("folder:" + path):]
-            self.folderChanged.emit()
-        self._changed_here()
+        self._folder_moved(path, new)
         return True
 
     # ---- the other version kept by a conflict -------------------------------------------------------------------

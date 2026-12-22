@@ -39,12 +39,14 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: 6
                     Text {
+                        textFormat: Text.PlainText
                         text: app.t.task_card
                         font.family: "JetBrains Mono"; font.pixelSize: 10; font.weight: Font.Medium
                         font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
                         color: card.c.famCommunicate
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: (card.task.repeat || "") + (card.task.last ? "  ·  " + card.task.last : "")
                         elide: Text.ElideRight
@@ -78,6 +80,7 @@ Rectangle {
         }
 
         Text {
+            textFormat: Text.PlainText
             visible: !card.folded
             text: app.t.task_prompt
             font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold

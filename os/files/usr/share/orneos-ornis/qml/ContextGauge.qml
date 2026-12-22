@@ -91,18 +91,21 @@ AbstractButton {
             RowLayout {
                 Layout.fillWidth: true
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: app.t.context_label + " · " + gauge.percent + " %"
                     font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
                     color: gauge.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: gauge.k(gauge.tokens) + " / " + gauge.k(gauge.info.limit || 0)
                     font.family: "JetBrains Mono"; font.pixelSize: 12
                     color: gauge.c.muted
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t.context_title
                 wrapMode: Text.Wrap
@@ -135,12 +138,14 @@ AbstractButton {
                     spacing: 8
                     Rectangle { implicitWidth: 9; implicitHeight: 9; radius: 2; color: gauge.tone(modelData.key) }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: modelData.label
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13
                         color: gauge.c.text
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: gauge.k(modelData.tokens)
                         font.family: "JetBrains Mono"; font.pixelSize: 12
                         color: gauge.c.text
@@ -202,6 +207,7 @@ AbstractButton {
             }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: gauge.c.hairline }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: app.t.context_auto.replace("%1", gauge.k(gauge.info.limit || 0))
                       + (gauge.info.compactedAt ? " · " + app.t.context_compacted_at.replace("%1", gauge.info.compactedAt) : "")
@@ -222,6 +228,7 @@ AbstractButton {
                     Item { Layout.fillWidth: true }
                     Icon { name: "collapse"; size: 14; color: gauge.c.tintText }
                     Text {
+                        textFormat: Text.PlainText
                         text: app.t.context_click
                         font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
                         color: gauge.c.tintText

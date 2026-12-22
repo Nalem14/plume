@@ -65,7 +65,9 @@ Rectangle {
     function save() {
         if (!password.text && !username.text && !label.text && !url.text)
             return
-        const id = vault.save(Object.assign({ id: entryId }, current))
+        // only what was touched: the rest may have changed elsewhere since the editor opened
+        const changed = Object.keys(current).filter(k => JSON.stringify(current[k]) !== JSON.stringify(start[k]))
+        const id = vault.save(Object.assign({ id: entryId, changed: changed }, current))
         discarded = true
         editor.finished(id)
     }
@@ -91,7 +93,7 @@ Rectangle {
     }
 
     Shortcut { sequence: "Ctrl+S"; enabled: editor.active; onActivated: editor.save() }
-    Shortcut { sequence: "Escape"; enabled: editor.active && !editor.dirty; onActivated: editor.cancel() }
+    Shortcut { sequence: "Escape"; enabled: editor.active; onActivated: editor.dirty ? editor.confirmLeave(() => editor.finished(editor.entryId)) : editor.cancel() }
 
     component FormRow: RowLayout {
         property string title
@@ -102,6 +104,7 @@ Rectangle {
         Layout.topMargin: 8; Layout.bottomMargin: 8
         spacing: 12
         Text {
+            textFormat: Text.PlainText
             Layout.preferredWidth: 128
             Layout.alignment: Qt.AlignTop
             Layout.topMargin: 10
@@ -137,14 +140,9 @@ Rectangle {
                     spacing: 16
                     SiteIcon {
                         size: 60
-                        source: vault.iconFor(siteOf(url.text))
+                        source: vault.iconOf(url.text)
                         initial: (label.text || url.text || "?").replace(/^https?:\/\/(www\.)?/, "").charAt(0).toUpperCase()
                         tile: "#002FA7"
-                        function siteOf(u) {
-                            const host = String(u || "").replace(/^[a-z]+:\/\//i, "").split(/[\/?#:]/)[0].replace(/^www\./, "").toLowerCase()
-                            const parts = host.split(".")
-                            return parts.length > 2 ? parts.slice(-2).join(".") : host
-                        }
                     }
                     OTextField {
                         id: label
@@ -158,7 +156,7 @@ Rectangle {
                 Card {
                     FormRow {
                         title: app.t.website
-                        OTextField { id: url; Layout.fillWidth: true; placeholderText: "exemple.fr"; inputMethodHints: Qt.ImhUrlCharactersOnly }
+                        OTextField { id: url; Layout.fillWidth: true; placeholderText: app.t.site_example; inputMethodHints: Qt.ImhUrlCharactersOnly }
                     }
                     Line {}
                     FormRow {
@@ -203,10 +201,11 @@ Rectangle {
                             }
                         }
                         StrengthMeter {
-                            score: vault.strength(password.text, label.text, username.text)
+                            score: vault.strength(password.text, label.text, username.text, url.text)
                             empty: password.text === ""
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: editor.reused.length > 0
                             Layout.fillWidth: true
                             text: app.t.reused_warning.replace("%1", editor.reused.join(", "))
@@ -223,6 +222,7 @@ Rectangle {
                             visible: editor.otp !== ""
                             spacing: 10
                             Text {
+                                textFormat: Text.PlainText
                                 text: (editor.otpNow.code || "").replace(/^(\d{3})(\d{3,})$/, "$1 $2")
                                 font.family: "JetBrains Mono"; font.pixelSize: 20; font.weight: Font.Medium
                                 color: editor.c.text
@@ -232,6 +232,7 @@ Rectangle {
                             OButton { kind: "quiet"; text: app.t.remove; onClicked: editor.otp = "" }
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: editor.otp !== ""
                             Layout.fillWidth: true
                             text: app.t.otp_check
@@ -357,6 +358,7 @@ Rectangle {
                     onClicked: { editor.discarded = true; vault.trash(editor.entryId); editor.finished("") }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     visible: !vault.online
                     text: app.t.offline_editing

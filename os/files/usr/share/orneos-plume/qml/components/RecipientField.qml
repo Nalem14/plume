@@ -2,7 +2,8 @@
 // highlighted suggestion first); ↑ ↓ move in the suggestions; Backspace on an empty field removes the
 // last one. Picking a suggestion with the mouse keeps the focus in the field. A list pasted (« a@x.fr, Jean
 // <b@y.fr>; c@z.fr ») becomes as many chips. A double click on a chip puts it back in the field to correct it;
-// a chip dragged onto another recipient field (À, Cc, Cci) moves there.
+// a chip dragged onto another recipient field (À, Cc, Cci) moves there. A chip says the name of someone known,
+// its address on hover; what is typed and is no address stays in the field, in red once left.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -11,9 +12,25 @@ FocusScope {
     id: field
     property var addresses: []
     property string placeholder
+    property string label                  // read by a screen reader (« À », « Cc »)
     readonly property var c: theme.c
     property var hits: []
     property int highlighted: 0
+    property bool bad: false              // left with something that is not an address
+    readonly property string typed: input.text.trim()
+    // the names of the people known, by address; two addresses of one person keep their addresses, to tell them apart
+    readonly property var names: {
+        const found = {}, count = {}
+        for (const a of addresses) {
+            const name = people.nameOf(a)
+            found[a] = name
+            count[name] = (count[name] || 0) + 1
+        }
+        for (const a in found)
+            if (count[found[a]] > 1) found[a] = ""
+        return found
+    }
+    function takeFocus() { input.forceActiveFocus() }
     readonly property var addressPattern: /[^\s<>,;"'()\[\]]+@[^\s<>,;"'()\[\]]+\.[^\s<>,;"'()\[\].]{2,}/g
     implicitHeight: Math.max(38, flow.implicitHeight + 8)
 
@@ -28,7 +45,11 @@ FocusScope {
         const found = typed.match(addressPattern)
         if (!found)
             return false
+        // an address mistyped in the list stays in the field, to be corrected: never left out in silence
+        const rest = typed.replace(addressPattern, " ").split(/[,;\n]+/).map(x => x.replace(/[<>"]/g, " ").trim()).filter(x => x.indexOf("@") >= 0)
         add(found.join(","))
+        input.text = rest.join(", ")
+        field.bad = rest.length > 0
         return true
     }
     // a chip back in the field, to correct it
@@ -41,7 +62,7 @@ FocusScope {
     }
 
     function add(text) {
-        const parts = String(text).split(/[,;\s]+/).map(x => x.trim().replace(/^<|>$/g, "")).filter(x => x.indexOf("@") > 0)
+        const parts = String(text).split(/[,;\s]+/).map(x => x.trim().replace(/^<|>$/g, "")).filter(x => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(x))
         if (!parts.length)
             return false
         let list = addresses.slice()
@@ -56,6 +77,13 @@ FocusScope {
     function commit() { if (input.text.trim()) add(input.text) }
     // what is typed but not yet an address (kept with the rest, without touching the field)
     function pending() { return input.text.trim() ? [input.text.trim()] : [] }
+    // the suggestions open or change under a mouse that does not move: only a real move of it chooses one
+    property point pointer: Qt.point(-1, -1)
+    function pointed(index, p) {
+        const moved = pointer.x >= 0 && (Math.abs(p.x - pointer.x) > 1 || Math.abs(p.y - pointer.y) > 1)
+        pointer = Qt.point(p.x, p.y)
+        if (moved) highlighted = index
+    }
     function pick(index) {
         if (index >= 0 && index < hits.length)
             add(hits[index].email)
@@ -66,8 +94,10 @@ FocusScope {
         const taken = addresses.map(a => a.toLowerCase())
         hits = typed ? Array.from(people.suggest(typed)).filter(h => taken.indexOf(String(h.email).toLowerCase()) === -1) : []
         highlighted = 0
-        if (hits.length && input.activeFocus)
+        if (hits.length && input.activeFocus) {
+            if (!suggestions.opened) pointer = Qt.point(-1, -1)
             suggestions.open()
+        }
         else
             suggestions.close()
     }
@@ -93,6 +123,7 @@ FocusScope {
         anchors.verticalCenter: parent.verticalCenter
         spacing: 6
         Repeater {
+            id: chips
             model: field.addresses
             Rectangle {
                 id: chip
@@ -109,7 +140,9 @@ FocusScope {
                 Drag.hotSpot.x: width / 2; Drag.hotSpot.y: height / 2
                 ToolTip.visible: chipHover.hovered && !drag.active
                 ToolTip.delay: 700
-                ToolTip.text: plume.t.recipient_chip_tip
+                ToolTip.text: (field.names[address] ? address + "\n" : "") + plume.t.recipient_chip_tip
+                Accessible.role: Accessible.StaticText
+                Accessible.name: (field.names[address] ? field.names[address] + ", " : "") + address
                 HoverHandler { id: chipHover; cursorShape: drag.active ? Qt.ClosedHandCursor : Qt.PointingHandCursor }
                 TapHandler { onDoubleTapped: field.edit(chip.index) }
                 DragHandler {
@@ -137,7 +170,7 @@ FocusScope {
                     id: chipRow
                     anchors.centerIn: parent
                     spacing: 4
-                    Text { anchors.verticalCenter: parent.verticalCenter; text: modelData; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: field.c.text }
+                    Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: field.names[chip.address] || chip.address; width: Math.min(implicitWidth, Math.max(80, flow.width - 48)); elide: Text.ElideMiddle; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: field.c.text }
                     OButton {
                         anchors.verticalCenter: parent.verticalCenter
                         kind: "quiet"; iconName: "close"; iconSize: 11; height_: 18; implicitWidth: 18
@@ -151,16 +184,28 @@ FocusScope {
         TextField {
             id: input
             focus: true
-            width: Math.max(160, flow.width - 8)
+            // what is left of the line of the last chip, the whole next line when that is too little for what is typed
+            readonly property real room: {
+                let x = 0
+                for (let i = 0; i < chips.count; i++) {
+                    const chip = chips.itemAt(i)
+                    if (!chip) continue
+                    if (x > 0 && x + chip.width > flow.width) x = 0
+                    x += chip.width + flow.spacing
+                }
+                return Math.floor(flow.width - x) - 1
+            }
+            width: room >= Math.max(130, contentWidth + 16) ? room : Math.max(130, flow.width - 1)
             height: 30
             leftPadding: 2
             placeholderText: field.addresses.length ? "" : field.placeholder
             placeholderTextColor: field.c.muted
-            color: field.c.text
+            color: field.bad ? field.c.danger : field.c.text
+            Accessible.name: field.label || field.placeholder
             font.family: "Schibsted Grotesk"; font.pixelSize: 15
             background: null
             selectByMouse: true
-            onTextChanged: if (!field.absorb()) field.refresh()
+            onTextChanged: { field.bad = false; if (!field.absorb()) field.refresh() }
             onAccepted: {
                 if (suggestions.opened && field.hits.length)
                     field.pick(field.highlighted)
@@ -175,6 +220,7 @@ FocusScope {
                     if (!input.activeFocus) {
                         suggestions.close()
                         field.commit()
+                        field.bad = input.text.trim() !== ""
                     }
                 })
             }
@@ -217,7 +263,7 @@ FocusScope {
                             hoverEnabled: true
                             focusPolicy: Qt.NoFocus
                             Accessible.name: modelData.name + " " + modelData.email
-                            onHoveredChanged: if (hovered) field.highlighted = index
+                            HoverHandler { onPointChanged: field.pointed(hit.index, point.scenePosition) }
                             onClicked: field.pick(index)
                             background: Rectangle { radius: 6; color: hit.current ? field.c.hover : "transparent" }
                             contentItem: RowLayout {
@@ -226,12 +272,13 @@ FocusScope {
                                     Layout.leftMargin: 8
                                     opacity: hit.other ? 0 : 1          // another address of the person above
                                     implicitWidth: 28; implicitHeight: hit.other ? 1 : 28; radius: 14; color: field.c.tint
-                                    Text { anchors.centerIn: parent; text: hit.modelData.initials; font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold; color: field.c.tintText }
+                                    Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: hit.modelData.initials; font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold; color: field.c.tintText }
                                 }
                                 Column {
                                     Layout.fillWidth: true
-                                    Text { visible: !hit.other; width: parent.width; text: hit.modelData.name || hit.modelData.email; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: field.c.text }
+                                    Text { textFormat: Text.PlainText; visible: !hit.other; width: parent.width; text: hit.modelData.name || hit.modelData.email; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: field.c.text }
                                     Text {
+                                        textFormat: Text.PlainText
                                         width: parent.width
                                         visible: !!hit.modelData.name || hit.other
                                         text: hit.modelData.email

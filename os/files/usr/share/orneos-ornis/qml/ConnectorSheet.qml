@@ -125,6 +125,7 @@ Popup {
                         Layout.fillWidth: true
                         spacing: 2
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: sheet.head.name
                             elide: Text.ElideRight
@@ -133,6 +134,7 @@ Popup {
                             Accessible.role: Accessible.Heading
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             visible: text !== ""
                             text: sheet.card && sheet.card.vendor && sheet.card.vendor !== sheet.card.name ? sheet.card.vendor : ""
@@ -143,6 +145,7 @@ Popup {
                     OButton { Layout.alignment: Qt.AlignTop; kind: "quiet"; iconName: "close"; tip: sheet.t.close; height_: 32; onClicked: sheet.close() }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     visible: text !== ""
                     text: sheet.head.tagline || ""
@@ -214,6 +217,7 @@ Popup {
                         }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         visible: !!(sheet.card && sheet.card.help)
                         Layout.fillWidth: true
                         text: sheet.card ? sheet.card.help || "" : ""
@@ -245,6 +249,7 @@ Popup {
                         onClicked: sheet.connect()
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: connectors.busy === "flow" ? sheet.t.cx_waiting_lead
                               : sheet.card && sheet.card.auth === "key" ? sheet.t.cx_key_safe : sheet.t.cx_browser_lead
@@ -303,6 +308,7 @@ Popup {
                                         }
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         text: sheet.t.cx_since.replace("%1", sheet.when(acc.modelData.created))
                                               + (acc.modelData.used ? "  ·  " + sheet.t.cx_last_used.replace("%1", sheet.when(acc.modelData.used)) : "")
@@ -313,6 +319,7 @@ Popup {
                                     }
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     visible: acc.busy
                                     text: "…"
                                     font.pixelSize: 16; color: sheet.c.muted
@@ -392,6 +399,7 @@ Popup {
                                     }
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     visible: recent.rows.length === 0
                                     Layout.fillWidth: true
                                     text: sheet.focused && sheet.focused !== acc.modelData.id && sheet.mine.length > 1
@@ -441,6 +449,7 @@ Popup {
                                 }
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 visible: sheet.confirmOff === String(acc.modelData.id)
                                 Layout.fillWidth: true
                                 text: sheet.t.cx_disconnect_lead
@@ -464,6 +473,7 @@ Popup {
                     spacing: 8
                     Icon { layer.enabled: true; layer.smooth: true; layer.textureSize: Qt.size(width * 2, height * 2); name: "shield"; size: 15; color: sheet.c.faint }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: sheet.t.cx_promise
                         wrapMode: Text.Wrap
@@ -479,6 +489,7 @@ Popup {
 
     // ---- pieces --------------------------------------------------------------------------------------------------------
     component SectionTitle: Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
         font.capitalization: Font.AllUppercase; font.letterSpacing: 0.4
@@ -500,6 +511,7 @@ Popup {
             spacing: 5
             Icon { layer.enabled: true; layer.smooth: true; layer.textureSize: Qt.size(width * 2, height * 2); anchors.verticalCenter: parent.verticalCenter; name: tag.iconName; size: 13; color: tag.accent ? sheet.c.tintText : sheet.c.muted }
             Text {
+                textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
                 text: tag.text
                 font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -524,6 +536,7 @@ Popup {
             spacing: 10
             Icon { layer.enabled: true; layer.smooth: true; layer.textureSize: Qt.size(width * 2, height * 2); Layout.alignment: Qt.AlignTop; name: note.iconName; size: 18; color: note.warn ? sheet.c.saffronInk : sheet.c.accent }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: note.text
                 wrapMode: Text.Wrap
@@ -581,6 +594,7 @@ Popup {
                             Layout.fillWidth: true
                             spacing: 1
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: prow.modelData.label
                                 wrapMode: Text.Wrap
@@ -588,6 +602,7 @@ Popup {
                                 color: sheet.c.text
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: prow.modelData.detail || ""
                                 wrapMode: Text.Wrap
@@ -616,6 +631,7 @@ Popup {
         Layout.fillWidth: true
         spacing: 4
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: (field.spec.label || field.spec.key) + (field.spec.required ? " *" : "")
             wrapMode: Text.Wrap
@@ -652,6 +668,7 @@ Popup {
             onActivated: index => field.edited(String(model[index].value))
         }
         Text {
+            textFormat: Text.PlainText
             visible: !!field.spec.help
             Layout.fillWidth: true
             text: String(field.spec.help || "").replace(/<[^>]+>/g, "").slice(0, 400)

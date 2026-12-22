@@ -19,7 +19,11 @@ Rectangle {
     readonly property bool queueing: chat.busy && input.text.trim() !== "" && !chat.workMode && !editingId
     readonly property bool canSend: (input.text.trim() !== "" || chat.attachments.length > 0) && !chat.busy || queueing
     readonly property bool enterSends: app.prefs.enter_sends !== false
+    // Échap is for the box first: its suggestions, the dictation, the question being changed
+    readonly property bool takesEscape: slashPopup.opened || mentionPopup.opened || chat.voice.recording || editingId !== ""
     property string editingId: ""        // my question being changed (Ornis answers again from there)
+    property string before: ""           // what was being typed when « Modifier » took the box: back once it is done
+    signal typed(string text)            // for the conversation's draft (never a question being changed)
     property int mentionStart: -1        // index of the active '@' in input.text, or -1
     property int mentionIndex: 0
     property int slashStart: -1          // index of the active '/' at the start of input.text, or -1
@@ -79,20 +83,23 @@ Rectangle {
     function focusInput() { input.forceActiveFocus() }
     function send() {
         if (!canSend) return
-        if (queueing) { chat.send(input.text); input.text = ""; return }
+        if (queueing) { if (chat.send(input.text)) input.text = ""; return }
         if (chat.workMode && !editingId) {
             if (input.text.trim() === "") return
             box.workRequested(input.text)    // the box is emptied once the job is started
             return
         }
-        if (editingId) chat.edit(editingId, input.text)
-        else chat.send(input.text)
-        editingId = ""
-        input.text = ""
+        if (editingId) {
+            const changed = input.text
+            const id = editingId
+            cancelEdit()
+            chat.edit(id, changed)
+        } else if (chat.send(input.text)) input.text = ""      // refused (a file that did not go up): it stays
     }
     function text() { return input.text }
     function setText(value) { input.text = value || ""; input.cursorPosition = input.length }
     function startEdit(message) {
+        if (!editingId) before = input.text
         editingId = message.id
         setText(message.content)
         input.forceActiveFocus()
@@ -100,7 +107,8 @@ Rectangle {
     function cancelEdit() {
         if (!editingId) return
         editingId = ""
-        input.text = ""
+        setText(before)
+        before = ""
     }
     function insert(text) {
         if (!text) return
@@ -309,7 +317,7 @@ Rectangle {
                 selectedTextColor: box.c.text
                 background: null
                 topPadding: 12; bottomPadding: 4; leftPadding: 6; rightPadding: 6
-                onTextChanged: box.updateMentions()
+                onTextChanged: { box.updateMentions(); if (!box.editingId) box.typed(text) }
                 onCursorPositionChanged: if (mentionPopup.opened || slashPopup.opened) box.updateMentions()
                 Keys.onReturnPressed: event => box.enter(event)
                 Keys.onEnterPressed: event => box.enter(event)
@@ -426,6 +434,7 @@ Rectangle {
                         Icon { anchors.verticalCenter: parent.verticalCenter; name: thinkBtn.locked ? "lock" : "bulb"; size: 14
                                color: thinkBtn.on ? box.c.tintText : box.c.muted }
                         Text {
+                            textFormat: Text.PlainText
                             visible: box.roomy || thinkBtn.on
                             anchors.verticalCenter: parent.verticalCenter
                             text: app.t.think_chip
@@ -465,6 +474,7 @@ Rectangle {
                         spacing: 5
                         Icon { name: "folder"; size: 13; color: projectBtn.set ? box.c.tintText : box.c.muted }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             visible: projectBtn.set || box.roomy
                             text: projectBtn.set ? chat.projectName : app.t.project_none
@@ -535,6 +545,7 @@ Rectangle {
                             opacity: mic.v.busy ? pulse.value : 1
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: mic.v.recording
                             text: Math.floor(mic.v.elapsed / 60) + ":" + String(mic.v.elapsed % 60).padStart(2, "0")
                             font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -646,6 +657,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 1
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: mRow.modelData.label || ""
                             elide: Text.ElideRight
@@ -653,6 +665,7 @@ Rectangle {
                             color: mRow.index === box.mentionIndex ? box.c.tintText : box.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             visible: (mRow.modelData.sub || "") !== ""
                             text: mRow.modelData.sub || ""
@@ -717,6 +730,7 @@ Rectangle {
                             Layout.fillWidth: true
                             spacing: 1
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: sRow.modelData.label || ""
                                 elide: Text.ElideRight
@@ -724,6 +738,7 @@ Rectangle {
                                 color: sRow.index === box.slashIndex ? box.c.tintText : box.c.text
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 visible: (sRow.modelData.sub || "") !== ""
                                 text: sRow.modelData.sub || ""
@@ -783,8 +798,9 @@ Rectangle {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 1
-                Text { text: mi.text; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: box.c.text }
+                Text { textFormat: Text.PlainText; text: mi.text; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: box.c.text }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: mi.locked ? app.t.work_plus : mi.sub
                     wrapMode: Text.Wrap

@@ -20,7 +20,25 @@ Rectangle {
     // many files (pictures sent again with each reply): the first ones, the rest behind « +N autres »
     readonly property var files: m.attachments || []
     property bool allFiles
-    readonly property bool narrow: width < 560          // toolbar buttons keep their icon only
+    readonly property bool narrow: width < 560          // slimmer margins
+    // the buttons that fit: from the least to the most used, each leaves the bar when it is too short (in « ⋯ » then),
+    // so that « ⋯ », the star and the cross are always there
+    readonly property var barHidden: {
+        const step = 36 + 6, drafts = m.role === "drafts", hidden = {}
+        let need = 24 + 4 * step                        // margins; the bin, « ⋯ », the star, the cross
+                 + (drafts ? draftWidth.advanceWidth + 60 : replyWidth.advanceWidth + 55 + ornisWidth.advanceWidth + 55 + 8 * step + 30)
+        const order = drafts ? [] : [["seps", 30], ["ornisText", ornisWidth.advanceWidth + 7], ["tag", step], ["unread", step], ["move", step], ["spam", step], ["snooze", step],
+                                     ["replyText", replyWidth.advanceWidth + 7], ["forward", step], ["all", step]]
+        for (const [name, w] of order) {
+            if (need <= width) break
+            hidden[name] = true
+            need -= w
+        }
+        return hidden
+    }
+    TextMetrics { id: replyWidth; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; text: plume.t.reply }
+    TextMetrics { id: ornisWidth; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.Medium; text: plume.t.ornis }
+    TextMetrics { id: draftWidth; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; text: plume.t.draft_continue }
     signal replyRequested(string mode, int messageId)
     signal draftRequested()
     signal replyWithText(string text)
@@ -35,6 +53,25 @@ Rectangle {
     // the letter sits on a card over the page; the actions above it, quiet but one (Répondre)
     color: c.bg
 
+    // the size of the messages (Ctrl + + − 0, Ctrl + wheel): kept from one message to the next
+    readonly property int zoom: Math.max(50, Math.min(300, plume.prefs.mail_zoom || 100))
+    readonly property var zooms: [50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300]
+    property real turned: 0
+    function zoomBy(by) {
+        const near = by > 0 ? zooms.find(z => z > zoom) : zooms.slice().reverse().find(z => z < zoom)
+        plume.setPref("mail_zoom", by === 0 ? 100 : near || zoom)
+        zoomTimer.restart()
+    }
+    property string hoveredLink
+    readonly property bool finding: findBar.visible
+    function shutFind() { findBar.shut() }
+    function openFind() {
+        if (!m.messageId || !bodyLoader.item) return
+        findBar.visible = true
+        findField.forceActiveFocus()
+        findField.selectAll()
+        findBar.look(false)
+    }
     function ornisRun(kind) { ornisPanel.run(kind) }
     // « Créer une tâche » / « Ajouter à l'agenda »: a dialog to check first, over the mail; the mail stays linked
     // (in the task's links, in the event's notes) and opens again from there
@@ -201,6 +238,7 @@ Rectangle {
             }
         }
         Text {
+            textFormat: Text.PlainText
             anchors.horizontalCenter: parent.horizontalCenter
             topPadding: 18
             text: plume.t.pick_message
@@ -208,6 +246,7 @@ Rectangle {
             color: reader.c.text
         }
         Text {
+            textFormat: Text.PlainText
             anchors.horizontalCenter: parent.horizontalCenter
             topPadding: 6
             text: plume.t.pick_message_hint
@@ -228,15 +267,15 @@ Rectangle {
             color: "transparent"
             RowLayout {
                 anchors.fill: parent; anchors.leftMargin: reader.narrow ? 12 : 16; anchors.rightMargin: 12
-                spacing: reader.narrow ? 4 : 6
-                OButton { visible: reader.m.role !== "drafts"; kind: "primary"; iconName: "reply"; text: reader.narrow ? "" : plume.t.reply; tip: plume.t.reply + "  (R)"; onClicked: reader.replyRequested("reply", 0) }
-                OButton { visible: reader.m.role !== "drafts"; kind: "quiet"; iconName: "replyAll"; tip: plume.t.reply_all + "  (Maj+R)"; implicitWidth: 36; onClicked: reader.replyRequested("all", 0) }
-                OButton { visible: reader.m.role !== "drafts"; kind: "quiet"; iconName: "forward"; tip: plume.t.forward + "  (F)"; implicitWidth: 36; onClicked: reader.replyRequested("forward", 0) }
+                spacing: 6
+                OButton { visible: reader.m.role !== "drafts"; kind: "primary"; iconName: "reply"; text: reader.barHidden.replyText ? "" : plume.t.reply; tip: plume.t.reply + "  (R)"; onClicked: reader.replyRequested("reply", 0) }
+                OButton { visible: reader.m.role !== "drafts" && !reader.barHidden.all; kind: "quiet"; iconName: "replyAll"; tip: plume.t.reply_all + "  (Maj+R)"; implicitWidth: 36; onClicked: reader.replyRequested("all", 0) }
+                OButton { visible: reader.m.role !== "drafts" && !reader.barHidden.forward; kind: "quiet"; iconName: "forward"; tip: plume.t.forward + "  (F)"; implicitWidth: 36; onClicked: reader.replyRequested("forward", 0) }
                 OButton { visible: reader.m.role === "drafts"; kind: "primary"; iconName: "draft"; text: plume.t.draft_continue; onClicked: reader.draftRequested() }
                 OButton {
                     id: ornisButton
                     visible: reader.m.role !== "drafts"
-                    kind: "accent"; iconName: "ornis"; text: reader.narrow ? "" : plume.t.ornis
+                    kind: "accent"; iconName: "ornis"; text: reader.barHidden.ornisText ? "" : plume.t.ornis
                     tip: plume.t.ornis_on_message
                     onClicked: ornisMenu.open()
                     OMenu {
@@ -252,7 +291,7 @@ Rectangle {
                         OMenuItem { visible: !suite.ornisPanel; text: plume.t.ornis_ask; iconName: "ornis"; onTriggered: ornisPanel.run("question") }
                     }
                 }
-                Rectangle { implicitWidth: 1; implicitHeight: 22; color: reader.c.line; Layout.leftMargin: reader.narrow ? 0 : 4; Layout.rightMargin: reader.narrow ? 0 : 4 }
+                Rectangle { visible: !reader.barHidden.seps; implicitWidth: 1; implicitHeight: 22; color: reader.c.line; Layout.leftMargin: 4; Layout.rightMargin: 4 }
                 OButton { visible: reader.m.role !== "archive"; kind: "quiet"; iconName: "archive"; tip: plume.t.archive + "  (E)"; implicitWidth: 36; onClicked: reader.actionRequested("archive") }
                 OButton {
                     kind: "quiet"; iconName: "trash"; implicitWidth: 36; danger: true
@@ -260,15 +299,16 @@ Rectangle {
                     onClicked: reader.actionRequested("trash")
                 }
                 OButton {
+                    visible: !reader.barHidden.spam
                     kind: "quiet"; iconName: "spam"; implicitWidth: 36; danger: reader.m.role !== "junk"
                     tip: reader.m.role === "junk" ? plume.t.not_spam : plume.t.spam_report
                     onClicked: reader.actionRequested(reader.m.role === "junk" ? "inbox" : "junk")
                 }
                 // as Orneos Mail in the browser, in the same order: move, tags, later, unread, then « ⋯ »
-                Rectangle { visible: !reader.narrow; implicitWidth: 1; implicitHeight: 22; color: reader.c.line; Layout.leftMargin: reader.narrow ? 0 : 4; Layout.rightMargin: reader.narrow ? 0 : 4 }
+                Rectangle { visible: !reader.barHidden.seps; implicitWidth: 1; implicitHeight: 22; color: reader.c.line; Layout.leftMargin: 4; Layout.rightMargin: 4 }
                 OButton {
                     id: moveButton
-                    visible: !reader.narrow          // narrow: in « ⋯ »
+                    visible: !reader.barHidden.move
                     kind: "quiet"; iconName: "move"; implicitWidth: 36
                     tip: plume.t.move_to + "  (M)"
                     onClicked: moveMenu.popup(moveButton, 0, moveButton.height + 6)
@@ -289,7 +329,7 @@ Rectangle {
                 }
                 OButton {
                     id: tagButton
-                    visible: !reader.narrow          // narrow: in « ⋯ »
+                    visible: !reader.barHidden.tag
                     kind: "quiet"; iconName: "tag"; implicitWidth: 36
                     tip: plume.t.tags + "  (1 – 5)"
                     onClicked: tagMenu.popup(tagButton, 0, tagButton.height + 6)
@@ -312,12 +352,13 @@ Rectangle {
                 }
                 OButton {
                     id: snoozeButton
-                    visible: ["trash", "junk", "drafts"].indexOf(reader.m.role) < 0
+                    visible: !reader.barHidden.snooze && ["trash", "junk", "drafts"].indexOf(reader.m.role) < 0
                     kind: "quiet"; iconName: "clock"; implicitWidth: 36
                     tip: plume.t.snooze
                     onClicked: reader.snoozeRequested(snoozeButton)
                 }
                 OButton {
+                    visible: !reader.barHidden.unread
                     kind: "quiet"; iconName: "mail"; implicitWidth: 36
                     tip: plume.t.mark_unread + "  (U)"
                     onClicked: { mail.setSeen(reader.m.messageId, false); reader.closeRequested() }
@@ -332,6 +373,7 @@ Rectangle {
                     MessageMenu {
                         id: moreMenu
                         full: false
+                        hidden: reader.barHidden
                         attachments: (reader.m.attachments || []).length
                         onActionRequested: role => reader.actionRequested(role)
                         onSnoozeRequested: leads => reader.snoozeRequested(moreButton)
@@ -339,6 +381,10 @@ Rectangle {
                         onExtraRequested: kind => {
                             if (kind === "print")
                                 reader.printMessage()
+                            else if (kind === "find")
+                                reader.openFind()
+                            else if (kind === "all" || kind === "forward")
+                                reader.replyRequested(kind, 0)
                             else if (kind === "forwardAttached")
                                 reader.replyRequested("forwardAttached", 0)
                             else if (kind === "source")
@@ -362,7 +408,7 @@ Rectangle {
                     ToolTip.delay: 450
                     ToolTip.visible: hovered
                     onClicked: mail.setFlagged(reader.m.messageId, !reader.m.flagged)
-                    background: Rectangle { radius: 6; color: star.hovered ? reader.c.hover : "transparent" }
+                    background: Rectangle { radius: 6; color: star.hovered ? reader.c.hover : "transparent"; border.width: star.visualFocus ? 2 : 0; border.color: reader.c.saffron }
                     contentItem: Item {
                         Icon { anchors.centerIn: parent; name: "star"; size: 20; color: reader.m.flagged ? reader.c.saffron : reader.c.muted }
                     }
@@ -443,7 +489,7 @@ Rectangle {
                             anchors.centerIn: parent
                             spacing: 6
                             Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 8; height: 8; radius: 4; color: reader.c["tag" + chip.modelData] }
-                            Text { anchors.verticalCenter: parent.verticalCenter; text: plume.t["tag_" + chip.modelData]; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium; color: reader.c.text }
+                            Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: plume.t["tag_" + chip.modelData]; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium; color: reader.c.text }
                             AbstractButton {
                                 id: untag
                                 anchors.verticalCenter: parent.verticalCenter
@@ -493,6 +539,13 @@ Rectangle {
                         text: reader.person(reader.m.from || {}, true, true)
                         font.pixelSize: 15
                     }
+                    Selectable {                   // narrow: the date under the name, which keeps its line
+                        visible: !!reader.m.date && reader.narrow
+                        Layout.fillWidth: true
+                        text: reader.m.date ? reader.dateLine(reader.m.date) : ""
+                        font.family: "JetBrains Mono"; font.pixelSize: 12
+                        color: reader.c.muted
+                    }
                     Selectable {
                         visible: (reader.m.to || []).length > 0
                         Layout.fillWidth: true
@@ -524,11 +577,11 @@ Rectangle {
                 }
                 UnsubscribeButton { Layout.alignment: Qt.AlignTop }
                 Selectable {
-                    visible: !!reader.m.date
+                    visible: !!reader.m.date && !reader.narrow
                     Layout.alignment: Qt.AlignTop
                     Layout.topMargin: 3
                     wrapMode: Text.NoWrap
-                    text: reader.m.date ? reader.loc.toString(new Date(reader.m.date), "ddd d MMM · HH:mm") : ""
+                    text: reader.m.date ? reader.dateLine(reader.m.date) : ""
                     font.family: "JetBrains Mono"; font.pixelSize: 12
                     color: reader.c.muted
                 }
@@ -549,6 +602,7 @@ Rectangle {
                     spacing: 8
                     Icon { name: "bell"; size: 18; color: followBanner.info.past ? reader.c.saffronInk : reader.c.accent }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: followBanner.info.past ? plume.t.follow_banner_due.replace("%1", followBanner.info.label)
                                                      : plume.t.follow_banner.replace("%1", followBanner.info.label)
@@ -575,6 +629,7 @@ Rectangle {
                     spacing: 10
                     Icon { name: "warning"; size: 18; color: reader.c.saffronInk; Layout.alignment: Qt.AlignTop; Layout.topMargin: 1 }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: reader.m.warning ? plume.t["sender_warning_" + reader.m.warning] || "" : ""
                         wrapMode: Text.Wrap
@@ -604,6 +659,7 @@ Rectangle {
                     spacing: 10
                     Icon { name: "lock"; size: 16; color: reader.c.ok }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: plume.t.remote_blocked.replace("%1", reader.m.remote || 0)
                         wrapMode: Text.Wrap
@@ -645,6 +701,7 @@ Rectangle {
                                 spacing: 7
                                 Icon { anchors.verticalCenter: parent.verticalCenter; name: pill.modelData.icon; size: 14; color: reader.c.accent }
                                 Text {
+                                    textFormat: Text.PlainText
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: pill.modelData.text
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -692,6 +749,7 @@ Rectangle {
                                 color: file.modelData.type.indexOf("pdf") >= 0 ? reader.c.danger : file.modelData.type.indexOf("image") === 0 ? reader.c.saffron
                                      : (file.modelData.type.indexOf("sheet") >= 0 || file.modelData.type.indexOf("excel") >= 0) ? reader.c.ok : reader.c.action
                                 Text {
+                                    textFormat: Text.PlainText
                                     anchors.centerIn: parent
                                     text: (file.modelData.name.split(".").pop() || "").slice(0, 4).toUpperCase()
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 10; font.weight: Font.Bold
@@ -700,8 +758,8 @@ Rectangle {
                             }
                             Column {
                                 anchors.verticalCenter: parent.verticalCenter
-                                Text { text: file.modelData.name; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: reader.c.text; width: Math.min(implicitWidth, 260); elide: Text.ElideMiddle }
-                                Text { text: reader.size(file.modelData.size); font.family: "JetBrains Mono"; font.pixelSize: 12; color: reader.c.muted }
+                                Text { textFormat: Text.PlainText; text: file.modelData.name; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: reader.c.text; width: Math.min(implicitWidth, 260); elide: Text.ElideMiddle }
+                                Text { textFormat: Text.PlainText; text: reader.size(file.modelData.size); font.family: "JetBrains Mono"; font.pixelSize: 12; color: reader.c.muted }
                             }
                         }
                     }
@@ -711,6 +769,12 @@ Rectangle {
                     kind: "quiet"; height_: 52
                     text: plume.t.files_more.replace("%1", reader.files.length - 4)
                     onClicked: reader.allFiles = true
+                }
+                OButton {
+                    visible: !reader.thread && reader.files.length > 1
+                    kind: "quiet"; height_: 52; iconName: "download"
+                    text: plume.t.attachments_save_all
+                    onClicked: folderDialog.open()
                 }
             }
         }
@@ -753,6 +817,9 @@ Rectangle {
                     settings.focusOnNavigationEnabled: false
                     profile: WebEngineProfile { offTheRecord: true; httpCacheType: WebEngineProfile.MemoryHttpCache }
                     property string pageFile            // a large page, loaded from its private file
+                    zoomFactor: reader.zoom / 100
+                    onLinkHovered: url => reader.hoveredLink = reader.pageAction(url) ? "" : String(url)
+                    onFindTextFinished: result => { findBar.matches = result.numberOfMatches; findBar.at = result.activeMatch }
                     HoverHandler { id: webHover }       // where a click on someone happened, for their menu
                     onContentsSizeChanged: if (contentsSize.height > height + 2) bodyBox.tall = true
                     onPdfPrintingFinished: (path, ok) => { if (ok) mail.openFile(path) }
@@ -767,7 +834,7 @@ Rectangle {
                             if (url.toLowerCase().indexOf("mailto:") === 0)
                                 textMenu.openAt(web, webHover.point.position.x, webHover.point.position.y + 8, url, false)
                             else if (url.split("#")[0] !== pageFile)
-                                Qt.openUrlExternally(request.url)
+                                reader.openLink(url)
                             request.reject()
                         } else if (url.indexOf("data:") !== 0 && url !== "about:blank" && (pageFile === "" || url !== pageFile)) {
                             request.reject()
@@ -777,7 +844,7 @@ Rectangle {
                         const action = reader.pageAction(request.requestedUrl)
                         if (action) reader.runPageAction(action)
                         else if (String(request.requestedUrl).toLowerCase().indexOf("mailto:") === 0) plume.compose(String(request.requestedUrl))
-                        else Qt.openUrlExternally(request.requestedUrl)
+                        else reader.openLink(String(request.requestedUrl))
                     }
                     onContextMenuRequested: request => {
                         request.accepted = true
@@ -802,6 +869,8 @@ Rectangle {
                     const page = mail.current.html || ""
                     if (bodyLoader.item && page !== shownHtml) {
                         shownHtml = page
+                        reader.hoveredLink = ""
+                        findBar.visible = false
                         bodyBox.tall = false
                         // past 2 MB, a data: URL shows nothing (a long thread with quotes and pictures)
                         const web = bodyLoader.item
@@ -813,13 +882,31 @@ Rectangle {
                     }
                 }
             }
-            BusyIndicator { anchors.centerIn: parent; running: !!reader.m.loading; visible: running }
+            // the shape of a text while it comes, not at once: most messages are already here
+            Skeleton {
+                x: 24; y: 22
+                width: Math.min(parent.width - 48, 560)
+                tone: reader.m.isHtml && theme.dark ? "#E1E5EE" : reader.c.line
+                lead: false; rows: 5; rowHeight: 48
+                visible: waiting.late && !!reader.m.loading
+                Accessible.role: Accessible.StaticText
+                Accessible.name: plume.t.loading
+            }
+            Timer {
+                id: waiting
+                property bool late: false
+                interval: 250
+                running: !!reader.m.loading
+                onRunningChanged: if (running) late = false
+                onTriggered: late = true
+            }
             // offline, or gone from the server: said, instead of waiting forever
             Column {
                 anchors.centerIn: parent
                 visible: !!reader.m.failed
                 spacing: 12
                 Text {
+                    textFormat: Text.PlainText
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: plume.t.load_failed
                     font.family: "Schibsted Grotesk"; font.pixelSize: 15
@@ -834,12 +921,107 @@ Rectangle {
         }
         }
 
+        // where a link of the page leads, before the click (as the browser says it)
+        Rectangle {
+            id: linkPreview
+            anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 8
+            width: Math.min(linkText.implicitWidth + 20, parent.width - 16); height: 26
+            radius: 6
+            color: theme.dark ? "#E8ECF3" : "#0F2440"
+            opacity: reader.hoveredLink !== "" ? 0.96 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: 90 } }
+            Text {
+                id: linkText
+                anchors.verticalCenter: parent.verticalCenter; x: 10
+                width: parent.width - 20
+                textFormat: Text.PlainText
+                text: reader.hoveredLink.replace(/^mailto:/i, "") || linkText.text
+                elide: Text.ElideMiddle
+                font.family: "Schibsted Grotesk"; font.pixelSize: 12
+                color: theme.dark ? "#0A1424" : "#FFFFFF"
+            }
+        }
+        // Ctrl+Maj+F: find in the message
+        Rectangle {
+            id: findBar
+            property int matches: 0
+            property int at: 0
+            anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 12
+            width: Math.min(340, parent.width - 24); height: 46
+            visible: false
+            radius: 10
+            color: reader.c.overlay
+            border.width: 1; border.color: reader.c.overlayLine
+            function look(back) {
+                const web = bodyLoader.item
+                if (!web) return
+                if (findField.text === "") { matches = 0; web.findText(""); return }
+                back ? web.findText(findField.text, WebEngineView.FindBackward) : web.findText(findField.text)
+            }
+            function shut() {
+                visible = false
+                if (bodyLoader.item) bodyLoader.item.findText("")
+                reader.forceActiveFocus()
+            }
+            RowLayout {
+                anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
+                spacing: 2
+                OTextField {
+                    id: findField
+                    objectName: "findField"
+                    Layout.fillWidth: true
+                    implicitHeight: 34
+                    clearable: false
+                    font.pixelSize: 14
+                    placeholderText: plume.t.find_in_message
+                    onTextChanged: findBar.look(false)
+                    Keys.onReturnPressed: event => findBar.look(!!(event.modifiers & Qt.ShiftModifier))
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    visible: findField.text !== ""
+                    Layout.leftMargin: 6; Layout.rightMargin: 2
+                    text: findBar.matches ? plume.t.find_count.replace("%1", findBar.at).replace("%2", findBar.matches) : plume.t.find_none
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 12
+                    color: reader.c.muted
+                }
+                OButton { kind: "quiet"; implicitWidth: 30; height_: 30; iconName: "chevronUp"; iconSize: 14; tip: plume.t.previous; enabled: findBar.matches > 0; onClicked: findBar.look(true) }
+                OButton { kind: "quiet"; implicitWidth: 30; height_: 30; iconName: "chevronDown"; iconSize: 14; tip: plume.t.next; enabled: findBar.matches > 0; onClicked: findBar.look(false) }
+                OButton { kind: "quiet"; implicitWidth: 30; height_: 30; iconName: "close"; iconSize: 12; tip: plume.t.close; onClicked: findBar.shut() }
+            }
+        }
+        // the size, said a moment when it changes
+        Rectangle {
+            id: zoomSaid
+            anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: 16
+            width: zoomText.implicitWidth + 28; height: 34; radius: 17
+            color: theme.dark ? "#E8ECF3" : "#0F2440"
+            opacity: zoomTimer.running ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+            Text {
+                id: zoomText
+                textFormat: Text.PlainText
+                anchors.centerIn: parent
+                text: reader.zoom + " %"
+                font.family: "JetBrains Mono"; font.pixelSize: 13
+                color: theme.dark ? "#0A1424" : "#FFFFFF"
+            }
+            Timer { id: zoomTimer; interval: 1100 }
+        }
+
         // The wheel: the heading goes up before the body scrolls, and comes back once the body is back at
         // its top. Over the body otherwise, Chromium scrolls the page.
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.NoButton
             onWheel: wheel => {
+                if (wheel.modifiers & Qt.ControlModifier) {       // Ctrl + wheel: larger, smaller
+                    reader.turned += wheel.angleDelta.y
+                    if (Math.abs(reader.turned) >= 120) { reader.zoomBy(reader.turned > 0 ? 1 : -1); reader.turned = 0 }
+                    return
+                }
                 const web = bodyLoader.item
                 const at = mapToItem(bodyBox, wheel.x, wheel.y)
                 const overBody = !!web && at.x >= 0 && at.y >= 0 && at.x <= bodyBox.width && at.y <= bodyBox.height
@@ -859,6 +1041,16 @@ Rectangle {
     // « Ajouter aux contacts »: Contacts' own editor, the name and address of the message filled in (made on the
     // first use only: Courrier rarely needs it)
     Loader { id: newContact; active: false; sourceComponent: ContactEditor { onSaved: id => { if (id) plume.toast(plume.t.contact_added) } } }
+    // the year once it is not this one: « mar. 3 mars · 10:12 » of 2024 read as last spring
+    function dateLine(date) {
+        const d = new Date(date)
+        return loc.toString(d, d.getFullYear() === new Date().getFullYear() ? "ddd d MMM · HH:mm" : "ddd d MMM yyyy · HH:mm")
+    }
+    // a Meet call, a message, a note or a task of Orneos opens here; the rest in the browser
+    function openLink(url) {
+        if (/^(https?|orneos):/i.test(url)) plume.openUrl(url)
+        else Qt.openUrlExternally(url)
+    }
     function addContact(name, email) {
         newContact.active = true
         newContact.item.openNew({ name: name, email: email })
@@ -881,7 +1073,7 @@ Rectangle {
             image = String(picture || "")
             selection = selected === undefined ? true : selected
             const mailto = url.toLowerCase().indexOf("mailto:") === 0
-            address = mailto ? decodeURIComponent(url.slice(7).split("?")[0]) : ""
+            address = mailto ? (Array.from(mail.mailtoFields(url).to)[0] || "") : ""
             link = mailto ? "" : url
             copying = copy
             known = address !== "" ? people.idForEmail(address) : 0

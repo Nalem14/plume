@@ -31,7 +31,7 @@ ODialog {
                     color: Colors.display(row.modelData.color, theme.dark)
                     Icon { anchors.centerIn: parent; name: "list"; size: 14; color: "#FFFFFF" }
                 }
-                Text { Layout.fillWidth: true; text: row.modelData.name; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dialog.c.text }
+                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: row.modelData.name; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dialog.c.text }
             }
         }
     }

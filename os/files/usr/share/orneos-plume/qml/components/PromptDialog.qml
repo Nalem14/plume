@@ -31,6 +31,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         visible: dialog.message !== ""
         Layout.fillWidth: true
         text: dialog.message

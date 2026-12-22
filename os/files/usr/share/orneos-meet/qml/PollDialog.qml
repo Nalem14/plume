@@ -5,16 +5,19 @@ import QtQuick.Layouts
 import "components"
 
 ODialog {
+    guard: true
     id: dialog
     title: app.t.new_poll
     tint: theme.c.famCommunicate
     property var options: ["", ""]
 
-    function start() {
-        question.text = ""
-        options = ["", ""]
-        multiple.checked = false
-        anonymous.checked = false
+    // values: a poll the cloud refused, as it was typed
+    function start(values) {
+        const v = values || {}
+        question.text = v.question || ""
+        options = v.options ? Array.from(v.options) : ["", ""]
+        multiple.checked = !!v.multiple
+        anonymous.checked = !!v.anonymous
         open()
         question.forceActiveFocus()
     }
@@ -52,12 +55,12 @@ ODialog {
     RowLayout {
         Layout.leftMargin: 22; Layout.rightMargin: 22
         OSwitch { id: multiple }
-        Text { text: app.t.poll_multiple; color: theme.c.text; font.pixelSize: 14; Layout.fillWidth: true }
+        Text { textFormat: Text.PlainText; text: app.t.poll_multiple; color: theme.c.text; font.pixelSize: 14; Layout.fillWidth: true }
     }
     RowLayout {
         Layout.leftMargin: 22; Layout.rightMargin: 22
         OSwitch { id: anonymous }
-        Text { text: app.t.poll_anonymous; color: theme.c.text; font.pixelSize: 14; Layout.fillWidth: true }
+        Text { textFormat: Text.PlainText; text: app.t.poll_anonymous; color: theme.c.text; font.pixelSize: 14; Layout.fillWidth: true }
     }
     footer: [
         OButton { text: app.t.cancel; onClicked: dialog.close() },

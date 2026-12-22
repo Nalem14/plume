@@ -7,6 +7,8 @@ import QtQuick.Layouts
 import "components"
 
 ODialog {
+    guard: true
+    ChoiceDialog { id: confirm }
     id: dialog
     readonly property var c: theme.c
     readonly property var commands: chat.profile.commands || []
@@ -21,7 +23,9 @@ ODialog {
         nameField.text = c.name || ""
         textField.text = c.text || ""
         nameField.forceActiveFocus()
+        remember()
     }
+    function state() { return editing === -2 ? "" : typed() }      // the list has nothing to lose
     function save() {
         const name = nameField.text.trim().toLowerCase().replace(/^\/+/, "").replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 30)
         const text = textField.text.trim()
@@ -36,6 +40,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         visible: dialog.editing === -2
         text: app.t.commands_lead
@@ -67,11 +72,13 @@ ODialog {
                         Layout.fillWidth: true
                         spacing: 1
                         Text {
+                            textFormat: Text.PlainText
                             text: "/" + row.modelData.name
                             font.family: "JetBrains Mono"; font.pixelSize: 13; font.weight: Font.Medium
                             color: dialog.c.text
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: String(row.modelData.text || "").replace(/\s+/g, " ")
                             elide: Text.ElideRight
@@ -80,11 +87,17 @@ ODialog {
                         }
                     }
                     OButton { kind: "quiet"; iconName: "edit"; height_: 30; tip: app.t.edit; onClicked: dialog.startEdit(row.index) }
-                    OButton { kind: "quiet"; iconName: "trash"; height_: 30; tip: app.t.delete; onClicked: dialog.remove(row.index) }
+                    OButton { kind: "quiet"; iconName: "trash"; height_: 30; tip: app.t.delete; onClicked: {
+                        const at = row.index
+                        confirm.ask(app.t.commands_delete_title.replace("%1", row.modelData.name), app.t.commands_delete_text,
+                                    [{ id: "cancel", text: app.t.cancel }, { id: "go", text: app.t.delete, kind: "danger" }],
+                                    () => dialog.remove(at))
+                    } }
                 }
             }
         }
         Text {
+            textFormat: Text.PlainText
             visible: dialog.commands.length === 0
             Layout.fillWidth: true
             Layout.topMargin: 4
@@ -99,9 +112,9 @@ ODialog {
         visible: dialog.editing !== -2
         Layout.fillWidth: true
         spacing: 6
-        Text { text: app.t.commands_name; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; text: app.t.commands_name; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: dialog.c.text }
         OTextField { id: nameField; Layout.fillWidth: true; placeholderText: app.t.commands_name_ph; onAccepted: textField.forceActiveFocus() }
-        Text { Layout.topMargin: 6; text: app.t.commands_text; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: dialog.c.text }
+        Text { textFormat: Text.PlainText; Layout.topMargin: 6; text: app.t.commands_text; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: dialog.c.text }
         OTextArea { id: textField; Layout.fillWidth: true; Layout.preferredHeight: 140; placeholderText: app.t.commands_text_ph }
     }
 

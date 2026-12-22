@@ -25,6 +25,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t.tasks_lead
         wrapMode: Text.WordWrap
@@ -52,6 +53,7 @@ ODialog {
                     Icon { anchors.centerIn: parent; visible: !!dialog.picked[item.index]; name: "check"; size: 12; color: dialog.c.actionText }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: item.modelData
                     elide: Text.ElideRight

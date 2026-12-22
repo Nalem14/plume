@@ -67,8 +67,8 @@ def system_screen_access(request=False):
 class Voice(QObject):
     changed = Signal()
     tick = Signal()
-    recorded = Signal(str)          # the file of a finished recording, to send
-    recordedVideo = Signal(str)     # async video capsule file, to attach
+    recorded = Signal(str, str)      # the file of a finished recording, to send, and the conversation it is for
+    recordedVideo = Signal(str, str) # async video capsule file, to attach, and its conversation
     videoPrepared = Signal(str, str, str, "QVariantMap")   # key, file:// of the video ("" = failed), of its poster, {w, h, ms}
     failed = Signal(str)
     _fetched = Signal(str, str)     # key, local path ("" = failed)
@@ -87,9 +87,15 @@ class Voice(QObject):
         self._paused = False             # the recording, held
         self._paused_at = 0.0
         self._paused_total = 0.0
-        self._review = ""                # a recording stopped to be heard first (its path)
+        self._reviews = {}               # conversation -> (path, seconds): stopped to be heard before it goes, there only
         self._review_after = False
         self._review_seconds = 0
+        self._where = ""                 # the conversation of the recording in progress
+        self._seen_room = ""
+        self._wave_failed = {}           # key -> when its file did not come (asked again a minute later)
+        library.roomChanged.connect(self._room_changed)
+        library.app.accountChanged.connect(self._account_changed)
+        self._of = library.app.account()
         self._waves = {}                 # key -> {"peaks": [0..1] * BARS, "ms": length}
         self._wave_wanted = []           # [(key, path)] still to decode, one at a time
         self._wave_busy = ""
@@ -125,6 +131,40 @@ class Voice(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(200)
         self._timer.timeout.connect(self._on_tick)
+
+    def _room_changed(self):
+        """Another conversation is open: what was being recorded is kept for the one it was said in (heard and sent from
+        there), it never goes to the new one."""
+        room = self.library.current
+        if room == self._seen_room:
+            return
+        self._seen_room = room
+        if self._recording and room != self._where:
+            self.stop_for_review()
+        if self._recording_video and room != self._where:
+            self.stop_video(True)
+        if self._playing == "review":
+            self.stop_playing()
+        self.changed.emit()
+
+    def _account_changed(self):
+        if self.library.app.account() == self._of:
+            return                             # its profile only
+        self._of = self.library.app.account()
+        self.finish(False)
+        self.stop_video(False)
+        self.stop_playing()
+        for path, _seconds in self._reviews.values():
+            Path(path).unlink(missing_ok=True)
+        self._reviews, self._texts, self._text_error = {}, {}, {}
+        self._text_busy = set()
+        self._text_rev += 1
+        self.textsChanged.emit()
+        self.changed.emit()
+
+    @property
+    def _review(self):
+        return self._reviews.get(self.library.current, ("", 0))[0]
 
     def _on_tick(self):
         self.tick.emit()
@@ -195,7 +235,7 @@ class Voice(QObject):
 
     @Property(int, notify=changed)
     def reviewSeconds(self):
-        return self._review_seconds
+        return self._reviews.get(self.library.current, ("", 0))[1]
 
     @Property(float, notify=changed)
     def speed(self):
@@ -251,7 +291,7 @@ class Voice(QObject):
 
     @Slot()
     def record(self):
-        if not self._available or self._recording:
+        if not self._available or self._recording or self._recording_video or self._recorder is not None or not self.library.current:
             return
         from PySide6.QtMultimedia import QAudioInput, QMediaCaptureSession, QMediaDevices, QMediaRecorder
         if QMediaDevices.defaultAudioInput().isNull():
@@ -288,9 +328,10 @@ class Voice(QObject):
         self.discard_review()
         self._paused = False
         self._paused_total = 0.0
-        self._recorder.record()
+        self._where = self.library.current
         self._recording = True
         self._started = time.time()
+        self._recorder.record()
         self._timer.start()
         self.changed.emit()
 
@@ -331,11 +372,11 @@ class Voice(QObject):
     @Slot()
     def send_review(self):
         if self._review:
-            path, self._review = self._review, ""
+            path, _seconds = self._reviews.pop(self.library.current)
             if self._playing == "review":
                 self.stop_playing()
             self.changed.emit()
-            self.recorded.emit(path)
+            self.recorded.emit(path, self.library.current)
 
     @Slot()
     def discard_review(self):
@@ -347,13 +388,13 @@ class Voice(QObject):
             Path(self._review).unlink(missing_ok=True)
         except OSError:
             pass
-        self._review = ""
+        self._reviews.pop(self.library.current, None)
         self.changed.emit()
 
     def _state(self, state):
         from PySide6.QtMultimedia import QMediaRecorder
-        if state != QMediaRecorder.RecorderState.StoppedState:
-            return
+        if state != QMediaRecorder.RecorderState.StoppedState or self._recorder is None:
+            return                       # (a second « stopped » after an error: already put away)
         self._recording = False
         self._paused = False
         self._timer.stop()
@@ -366,10 +407,10 @@ class Voice(QObject):
         self._session = self._input = None
         self.changed.emit()
         if self._send_after:
-            self.recorded.emit(path)
+            self.recorded.emit(path, self._where)
         elif self._review_after:
             self._review_after = False
-            self._review = path
+            self._reviews[self._where] = (path, self._review_seconds)
             self.changed.emit()
         else:
             try:
@@ -378,10 +419,11 @@ class Voice(QObject):
                 pass
 
     def _fail(self):
-        if self._recording:
-            self._recording = False
-            self._timer.stop()
-            self.changed.emit()
+        if self._recorder is None:
+            return
+        self._send_after = self._review_after = False
+        from PySide6.QtMultimedia import QMediaRecorder
+        self._state(QMediaRecorder.RecorderState.StoppedState)       # put away: the next recording starts clean
         self.failed.emit(self.library.app.t["voice_failed"])
 
     # ---- listening ---------------------------------------------------------------------------------------
@@ -411,21 +453,18 @@ class Voice(QObject):
 
         def work():
             url = f"/remote.php/dav/files/{urllib.parse.quote(talk.user)}/{urllib.parse.quote(file['path'].lstrip('/'))}"
-            status, data = cloud.dav(talk.server, talk.user, talk.password, url, "GET")
-            if status != 200 or not data:
-                return ""
-            DIR.mkdir(parents=True, exist_ok=True)
-            part = local.with_name(local.name + ".part")
-            part.write_bytes(data)
-            part.replace(local)
-            return str(local)
+            return str(local) if talk.download(talk.server + url, local) == 200 and local.stat().st_size else ""
         threading.Thread(target=lambda: self._local.emit(purpose, key, work()), daemon=True).start()
 
     def _on_local(self, purpose, key, path):
         if purpose == "play":
             self._play_file(key, path)
         elif purpose == "wave":
-            self._decode_next(key, path)
+            if path:
+                self._decode_next(key, path)
+            else:                              # offline: its bars stay flat, asked again later
+                self._waves.pop(key, None)
+                self._wave_failed[key] = time.time()
         elif purpose == "text":
             self._send_text(key, path)
 
@@ -567,7 +606,7 @@ class Voice(QObject):
         if key in self._waves:
             return self._waves[key]
         file = self._plain(file)
-        if not self._available or not file:
+        if not self._available or not file or time.time() - self._wave_failed.get(key, 0) < 60:
             return {}
         _, local = self._cached(file)
         saved = local.with_name(local.name + ".wave.json")
@@ -734,7 +773,7 @@ class Voice(QObject):
         send, path = pending
         self._cleanup_video()
         if send and path and path.is_file() and path.stat().st_size > 0:
-            self.recordedVideo.emit(str(path))
+            self.recordedVideo.emit(str(path), self._where)
         elif path:
             path.unlink(missing_ok=True)
 
@@ -781,6 +820,7 @@ class Voice(QObject):
         self._recorder.recorderStateChanged.connect(self._on_recorder_state)
         self._recorder.errorOccurred.connect(self._on_video_error)
         self._session.setRecorder(self._recorder)
+        self._where = self.library.current
         self._recording_video = True
         self._recording_mode = mode
         self._started = time.time()
@@ -861,9 +901,13 @@ class Voice(QObject):
     # The cloud makes no preview of a video (no ffmpeg there): the first real frame is taken here, by a silent
     # QMediaPlayer into a QVideoSink, saved beside the file (vid-<id>.jpg + .json {w, h, ms}). A card asks as soon as
     # it is shown (prepareVideo): the poster comes in a moment, and a click plays at once.
+    VIDEO_ALONE = 60 * 1024 * 1024      # a video heavier than that is only fetched once asked for (a click)
+
     @Slot(str, str, str, str, str)
-    def prepareVideo(self, key, file_id, remote_path, name, local):
-        """videoPrepared(key, url, poster, info) once the video is here, with its poster; url "" = failed."""
+    @Slot(str, str, str, str, str, float, bool)
+    def prepareVideo(self, key, file_id, remote_path, name, local, size=0, asked=True):
+        """videoPrepared(key, url, poster, info) once the video is here, with its poster; url "" = failed. asked: by a
+        click; not (the card is only shown), a heavy one waits for it."""
         if not key:
             return
         if local:
@@ -875,6 +919,8 @@ class Voice(QObject):
         if path.is_file() and path.stat().st_size > 0:
             self._video_here(key, path)
             return
+        if not asked and size > self.VIDEO_ALONE:
+            return
         talk = self.library.talk()
         if talk is None or not file_id or not remote_path:
             self.videoPrepared.emit(key, "", "", {})
@@ -885,14 +931,7 @@ class Voice(QObject):
 
         def work():
             url = f"/remote.php/dav/files/{urllib.parse.quote(talk.user)}/{urllib.parse.quote(remote_path.lstrip('/'))}"
-            status, data = cloud.dav(talk.server, talk.user, talk.password, url, "GET")
-            if status != 200 or not data:
-                return ""
-            DIR.mkdir(parents=True, exist_ok=True)
-            part = path.with_suffix(path.suffix + ".part")
-            part.write_bytes(data)
-            part.replace(path)
-            return str(path)
+            return str(path) if talk.download(talk.server + url, path) == 200 and path.stat().st_size else ""
         threading.Thread(target=lambda: self._videoFetched.emit(key, work()), daemon=True).start()
 
     def _on_video_fetched(self, key, path):

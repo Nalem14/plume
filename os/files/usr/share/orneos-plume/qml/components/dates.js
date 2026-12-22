@@ -12,6 +12,13 @@ function iso(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + p
 function isoLocal(d) { return iso(d) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes()) }
 function hm(d) { return pad(d.getHours()) + ":" + pad(d.getMinutes()) }
 function minutes(d) { return d.getHours() * 60 + d.getMinutes() }
+// Minutes of the clock since the start of a day, up to its end: the day the clocks change has 23 or 25 hours, and
+// 10:00 stays at 10:00 on the grid
+function onDay(d, dayStart) {
+    const day = startOfDay(dayStart), next = addDays(day, 1)
+    return d < day ? 0 : d >= next ? 24 * 60 : minutes(d)
+}
+function clock(minutes) { return pad(Math.floor(minutes / 60)) + ":" + pad(minutes % 60) }
 function withTime(day, text) {
     const parts = String(text).split(":")
     return new Date(day.getFullYear(), day.getMonth(), day.getDate(), parseInt(parts[0]) || 0, parseInt(parts[1]) || 0)

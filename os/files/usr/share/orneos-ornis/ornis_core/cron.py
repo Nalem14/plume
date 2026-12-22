@@ -6,7 +6,9 @@ scripts may run two in parallel. See ornis_cron for storage and crontab math.
 from __future__ import annotations
 
 import json
+import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -22,6 +24,7 @@ import ornis_cron
 import ornis_shell
 import system
 from ornis_core.chat import _when
+from ornis_core.words import said
 
 CRON_NOTE = (
     "[Scheduled Code task: nobody is watching. Do not ask questions (decline any ask_user_question). "
@@ -67,7 +70,7 @@ class Cron(QObject):
         code._bot_cron = self
         self._tasks: list[dict] = []
         self._mtime = 0.0
-        self._script_n = 0
+        self._scripts: set[str] = set()               # the scripts running now (their run ids)
         self._consent = None                # {id, action, task, previous?}
         self._undo = None                   # {task snapshot or id, kind: create|update|delete}
         self._expanded: set[str] = set()
@@ -243,7 +246,7 @@ class Cron(QObject):
             self._reload()
             self.toast.emit(self._t("cron_paused", "Tâche en pause"))
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
 
     @Slot(str)
     def resume(self, task_id):
@@ -253,7 +256,7 @@ class Cron(QObject):
             self._reload()
             self.toast.emit(self._t("cron_resumed", "Tâche reprise"))
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
 
     @Slot(str)
     def runNow(self, task_id):
@@ -340,13 +343,13 @@ class Cron(QObject):
             self._reload()
             if mode in ("edits", "auto"):
                 self._undo = {"kind": "update" if existing else "create", "previous": existing, "id": row["id"]}
-                QTimer.singleShot(8000, self._clear_undo)
+                self._undo_soon_over()
                 self.toast.emit(self._t("cron_saved_undo", "Tâche enregistrée — Annuler"))
             else:
                 self.toast.emit(self._t("cron_saved", "Tâche enregistrée"))
             return ""
         except ValueError as err:
-            return str(err)
+            return said(err, self._t)
 
     @Slot()
     def undoLast(self):
@@ -364,7 +367,7 @@ class Cron(QObject):
             self._reload()
             self.toast.emit(self._t("cron_undone", "Modification annulée"))
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
 
     @Slot(str)
     def answerConsent(self, option):
@@ -406,7 +409,7 @@ class Cron(QObject):
                 self._reload()
                 self.toast.emit(self._t("cron_saved", "Tâche enregistrée"))
         except ValueError as err:
-            self.toast.emit(str(err))
+            self.toast.emit(said(err, self._t))
         QTimer.singleShot(120, lambda: self._notice_ai_changes(None))
 
     @Slot(str, result="QVariantMap")
@@ -441,7 +444,7 @@ class Cron(QObject):
         try:
             return ornis_cron.validate_schedule(schedule)
         except ValueError as err:
-            return f"!{err}"
+            return "!" + said(err, self._t)
 
     def shutdown(self):
         self._tick.stop()
@@ -458,8 +461,14 @@ class Cron(QObject):
     def _mode(self):
         return str(self._app.pref("code_mode") or "ask")
 
-    def _clear_undo(self):
-        self._undo = None
+    def _undo_soon_over(self):
+        """« Annuler » lasts as long as its toast: the end of an older one does not take the one shown now."""
+        mine = self._undo
+
+        def over():
+            if self._undo is mine:
+                self._undo = None
+        QTimer.singleShot(8000, over)
 
     @staticmethod
     def _unwatched() -> bool:
@@ -470,7 +479,7 @@ class Cron(QObject):
     def _do_delete(self, task, undo=False):
         if undo:
             self._undo = {"kind": "delete", "previous": task, "id": task.get("id")}
-            QTimer.singleShot(8000, self._clear_undo)
+            self._undo_soon_over()
         ornis_cron.remove(task.get("id"))
         self._reload()
         self.toast.emit(self._t("cron_deleted_undo", "Tâche supprimée — Annuler") if undo
@@ -486,7 +495,7 @@ class Cron(QObject):
             gone = [prev[tid] for tid in prev if not any(t.get("id") == tid for t in self._tasks)]
             if len(gone) == 1:
                 self._undo = {"kind": "delete", "previous": gone[0], "id": gone[0].get("id")}
-                QTimer.singleShot(8000, self._clear_undo)
+                self._undo_soon_over()
                 self.toast.emit(self._t("cron_ai_deleted", "Tâche cron supprimée — Annuler"))
 
     def _reload(self):
@@ -535,7 +544,7 @@ class Cron(QObject):
                     self._reload()
                     self.toast.emit(self._t("cron_ai_created", "Tâche cron créée — Annuler"))
                     self._undo = {"kind": "create", "id": tid, "previous": None}
-                    QTimer.singleShot(8000, self._clear_undo)
+                    self._undo_soon_over()
                 except ValueError:
                     pass
             elif pending == "update" and (startup or tid in prev):
@@ -558,7 +567,7 @@ class Cron(QObject):
                     self._reload()
                     self.toast.emit(self._t("cron_saved_undo", "Tâche enregistrée — Annuler"))
                     self._undo = {"kind": "update", "id": tid, "previous": old}
-                    QTimer.singleShot(8000, self._clear_undo)
+                    self._undo_soon_over()
                 except ValueError:
                     pass
             elif pending and not startup and tid in prev and mode != "ask":
@@ -846,7 +855,7 @@ class Cron(QObject):
                             + f"\n\n[What this routine's check found just now:\n{checked[:8000]}\n]")
             self._run_chat(task)
             return True
-        if self._script_n >= 2:
+        if len(self._scripts) >= 2:
             return False
         self._begin_run(tid, manual)
         self._run_script(task)
@@ -1172,11 +1181,9 @@ class Cron(QObject):
         def work():
             passed, out = False, ""
             try:
-                flags = subprocess.CREATE_NO_WINDOW if system.WINDOWS else 0
-                proc = subprocess.run(command, shell=True, cwd=folder or None, capture_output=True, text=True,
-                                      timeout=PRECHECK_TIMEOUT, creationflags=flags)
-                out = (proc.stdout or "").strip()[-MAX_SCRIPT_OUT:]
-                passed = proc.returncode == 0 and bool(out)
+                code, out, _err = run_shell(command, folder or None, PRECHECK_TIMEOUT)
+                out = out.strip()[-MAX_SCRIPT_OUT:]
+                passed = code == 0 and bool(out)
             except (subprocess.TimeoutExpired, OSError, ValueError) as err:
                 out = str(err)[:200]
             self._checked.emit(tid, passed, out, manual)
@@ -1441,8 +1448,8 @@ class Cron(QObject):
             self._reload()
             self.finished.emit(task["id"], "error", self._t("cron_needs_you", "Cette commande demande un accord"))
             return
-        self._script_n += 1
         run_id = str(uuid.uuid4())
+        self._scripts.add(run_id)
         started = time.time()
         ornis_cron.add_run(task["id"], {"id": run_id, "started": started, "status": "running", "summary": ""})
         self._reload()
@@ -1451,19 +1458,16 @@ class Cron(QObject):
         def work():
             status, summary = "error", ""
             try:
-                flags = subprocess.CREATE_NO_WINDOW if system.WINDOWS else 0
-                proc = subprocess.run(
-                    command, shell=True, cwd=str(folder), capture_output=True, text=True,
-                    timeout=SCRIPT_TIMEOUT, creationflags=flags)
-                out = ((proc.stdout or "") + (proc.stderr or ""))[-MAX_SCRIPT_OUT:]
+                code, out, err = run_shell(command, str(folder), SCRIPT_TIMEOUT)
+                out = (out + err)[-MAX_SCRIPT_OUT:]
                 tmp = folder / ".ornis" / "tmp"
                 try:
                     tmp.mkdir(parents=True, exist_ok=True)
                     (tmp / f"cron-{task['id']}-{int(started)}.log").write_text(out, encoding="utf-8")
                 except OSError:
                     pass
-                status = "ok" if proc.returncode == 0 else "error"
-                summary = (out.strip().splitlines() or [f"exit {proc.returncode}"])[-1][:200]
+                status = "ok" if code == 0 else "error"
+                summary = (out.strip().splitlines() or [f"exit {code}"])[-1][:200]
             except subprocess.TimeoutExpired:
                 status, summary = "error", self._t("cron_timeout", "Délai dépassé (10 min)")
             except Exception as err:  # noqa: BLE001
@@ -1475,10 +1479,40 @@ class Cron(QObject):
                 })
             except ValueError:
                 pass                            # task deleted meanwhile: the slot is still given back
-            self._script_n = max(0, self._script_n - 1)
+            self._scripts.discard(run_id)
             self._done.emit(task["id"], status, summary, str(folder), "")
 
         threading.Thread(target=work, daemon=True, name=f"ornis-cron-sh-{task['id']}").start()
+
+
+def run_shell(command: str, folder: str | None, timeout: float) -> tuple[int, str, str]:
+    """A command of a task, all it started stopped at the time limit: only its shell was, and what it had left running
+    (`sleep 9999 &`, a server) held its output open, so the task never ended and kept its place (22/12). Its output is
+    read as UTF-8, whatever is not is replaced: one accent in another encoding made a good run a failure."""
+    how = ({"creationflags": subprocess.CREATE_NO_WINDOW} if system.WINDOWS else {"start_new_session": True})
+    proc = subprocess.Popen(command, shell=True, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, encoding="utf-8", errors="replace", **how)
+
+    def stop():
+        if system.WINDOWS:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        proc.kill()
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        stop()
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass                                 # something left on its own holds the pipe: not waited for
+        raise
+    return proc.returncode, out or "", err or ""
 
 
 def _bot_session(bot: str) -> str:

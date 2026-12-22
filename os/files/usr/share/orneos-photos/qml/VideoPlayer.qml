@@ -8,6 +8,7 @@ import "components"
 
 Item {
     id: player
+    signal failed()                      // this computer cannot read it
     function play(uri) { media.source = uri; media.play() }
     function toggle() { media.playbackState === MediaPlayer.PlayingState ? media.pause() : media.play() }
 
@@ -15,6 +16,7 @@ Item {
         id: media
         videoOutput: output
         audioOutput: AudioOutput {}
+        onErrorOccurred: Qt.callLater(player.failed)
     }
     VideoOutput { id: output; anchors.fill: parent }
     TapHandler { onTapped: player.toggle() }
@@ -50,6 +52,7 @@ Item {
                 onMoved: media.setPosition(value)
             }
             Text {
+                textFormat: Text.PlainText
                 text: app.duration(media.position / 1000) + " / " + app.duration(media.duration / 1000)
                 font.family: "JetBrains Mono"; font.pixelSize: 12; color: "white"
             }

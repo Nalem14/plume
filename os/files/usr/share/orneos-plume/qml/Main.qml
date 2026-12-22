@@ -9,6 +9,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
 import "components"
+import "components/keys.js" as KeyNames
 import "mail"
 import "calendar"
 import "contacts"
@@ -17,6 +18,8 @@ import "suite"
 
 ApplicationWindow {
     id: win
+    // the tooltips are one shared text: plain, like every other (a name or a subject with HTML would load its pictures)
+    Item { Component.onCompleted: ToolTip.toolTip.contentItem.textFormat = Text.PlainText }
     readonly property var c: theme.c
     // the order of the rail and of Ctrl+1…; the views below follow the same order
     readonly property var modules: plume.modules
@@ -86,6 +89,7 @@ ApplicationWindow {
     Connections { target: calendarView; function onItemsChanged() { Qt.callLater(win.updateOrnis) } }
     Connections { target: notesHost.view; ignoreUnknownSignals: true; function onSelectedChanged() { Qt.callLater(win.updateOrnis) } function onAboutChanged() { Qt.callLater(win.updateOrnis) } }
     property string messageWaiting: ""
+    property string composeWaiting: ""        // a mailto: link clicked while Plume was closed
 
     width: plume.windowSize.width
     height: plume.windowSize.height
@@ -100,8 +104,15 @@ ApplicationWindow {
     font.family: "Schibsted Grotesk"
     font.pixelSize: 14
 
+    property bool wasMaximized: plume.windowMaximized
+    onVisibilityChanged: {
+        if (visibility === Window.Maximized) wasMaximized = true
+        else if (visibility === Window.Windowed) wasMaximized = false
+    }
+
     onClosing: close => {
-        plume.saveWindow(width, height, visibility === Window.Maximized)
+        if (visibility !== Window.FullScreen)  // its size is the screen's: the one before stays the window's
+            plume.saveWindow(width, height, visibility === Window.Maximized)
         if (plume.keepRunning) {               // the tray keeps Plume (reminders, new mail)
             close.accepted = false
             win.hide()
@@ -111,6 +122,11 @@ ApplicationWindow {
     Connections {
         target: mail
         function onChanged() {
+            if (win.composeWaiting && mail.state !== "loading") {
+                const uri = win.composeWaiting
+                win.composeWaiting = ""
+                win.composeUri(uri)
+            }
             if (mail.state === "ready" && win.messageWaiting) {
                 const id = win.messageWaiting
                 win.messageWaiting = ""
@@ -144,12 +160,7 @@ ApplicationWindow {
     Connections {
         target: plume
         function onToast(message) { toast.show(message) }
-        function onComposeRequested(uri) {
-            if (mail.state === "ready")
-                mailView.composeUri(uri)
-            else
-                plume.composeInCloud(uri)
-        }
+        function onComposeRequested(uri) { win.composeUri(uri) }
         function onFilesToSend(paths) {
             if (mail.state === "ready")
                 mailView.composeFiles(paths)
@@ -164,32 +175,54 @@ ApplicationWindow {
         }
         function onSettingsRequested(section) { settings.openAt(section) }
         function onActionRequested(id) {
-            if (id === "new_message" && mail.state === "ready")
-                mailView.compose("new")
-            else if (id === "new_message")
-                plume.composeInCloud("mailto:")
+            if (id === "new_message")
+                win.composeUri("mailto:")
             else if (id === "new_event")
                 calendarView.newEvent(null, false)
             else if (id === "new_contact")
                 contactsView.newContact()
         }
         function onRaiseRequested() {
-            if (!win.visible)
-                win.show()
-            if (win.visibility === Window.Minimized)
-                win.showNormal()
+            // back from the tray or the dock as it was: maximised stays maximised
+            if (!win.visible || win.visibility === Window.Minimized) {
+                if (win.wasMaximized) win.showMaximized()
+                else win.showNormal()
+            }
             win.raise()
             win.requestActivate()
         }
     }
 
+    // a new message: here once the mailbox is connected (a second after the start), in the cloud when there is none
+    function composeUri(uri) {
+        if (mail.state === "ready")
+            mailView.composeUri(uri)
+        else if (mail.state === "loading")
+            win.composeWaiting = uri
+        else
+            plume.composeInCloud(uri)
+    }
     function openPalette() { commandPalette.open() }
+    // the keys of the module in front (Notes, Tâches, Meet… keep theirs with their view)
+    function openShortcuts() {
+        const host = { meet: meetHost, notes: notesHost, tasks: tasksHost, passwords: passwordsHost, ornis: ornisHost, photos: photosHost }[plume.module]
+        if (!host)
+            shortcutSheet.open()
+        else if (host.view && host.view.openShortcuts)
+            host.view.openShortcuts()
+    }
 
     function runAction(id) {
         if (id.indexOf("go_") === 0)
             plume.open(id.slice(3), "")
         else if (id === "apps")
             apps.open()
+        else if (id === "shortcuts")
+            win.openShortcuts()
+        else if (id.indexOf("set:") === 0)
+            settings.openAt(id.slice(4))
+        else if (id.indexOf("new:") === 0)              // Ctrl+K: « Nouvelle note », « Nouvelle tâche »… in their module
+            suite.newIn(id.slice(4))
         else if (id.indexOf("orn:") === 0)              // Ctrl+K: Ornis (a conversation, a mode, Code, Activité)
             suite.ornisAction(id.slice(4))
         else if (id.indexOf("ornis_") === 0)
@@ -203,6 +236,9 @@ ApplicationWindow {
     }
 
     Shortcut { sequence: "Ctrl+K"; onActivated: win.openPalette() }
+    // Courrier, Agenda, Contacts; the other modules have the same keys for theirs
+    Shortcut { sequences: ["Ctrl+/", "F1"]; enabled: win.ownModule; onActivated: win.openShortcuts() }
+    Shortcut { sequence: "?"; enabled: plume.module === "mail"; onActivated: win.openShortcuts() }
     Shortcut { sequence: "Ctrl+J"; enabled: suite.ornisPanel && plume.module !== "ornis"; onActivated: win.toggleOrnis() }
     Shortcut { sequence: "Ctrl+,"; enabled: plume.connected && win.ownModule; onActivated: settings.openAt("") }
     Shortcut { sequence: "Ctrl+1"; onActivated: plume.setModule(win.modules[0]) }
@@ -264,7 +300,52 @@ ApplicationWindow {
                 clip: true
                 color: win.c.chrome
                 Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.c.hairline }
+                // the way to everything (Ctrl+K), in the middle of the strip; beside an update, on its left
+                AbstractButton {
+                    id: searchPill
+                    objectName: "searchPill"
+                    readonly property real room: stripRight.x - 28
+                    visible: updateBar.ornis && room > 150
+                    width: Math.min(420, room)
+                    x: Math.max(14, Math.min((parent.width - width) / 2, stripRight.x - width - 14))
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 28
+                    hoverEnabled: true
+                    focusPolicy: Qt.TabFocus
+                    Accessible.name: plume.t.palette_open
+                    onClicked: win.openPalette()
+                    background: Rectangle {
+                        radius: 8
+                        color: searchPill.hovered ? win.c.card : Qt.alpha(win.c.card, 0.55)
+                        border.width: searchPill.visualFocus ? 2 : 1
+                        border.color: searchPill.visualFocus ? win.c.saffron : searchPill.hovered ? win.c.accentLine : win.c.line
+                        Behavior on color { ColorAnimation { duration: 120 } }
+                    }
+                    contentItem: Item {
+                        Row {
+                            anchors.centerIn: parent
+                            spacing: 8
+                            Icon { anchors.verticalCenter: parent.verticalCenter; name: "search"; size: 15; color: win.c.muted }
+                            Text {
+                                textFormat: Text.PlainText
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: plume.t.palette_open
+                                font.family: "Schibsted Grotesk"; font.pixelSize: 13
+                                color: searchPill.hovered ? win.c.text : win.c.muted
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: searchPill.width > 230
+                                text: KeyNames.keys("Ctrl+K")
+                                font.family: "JetBrains Mono"; font.pixelSize: 11
+                                color: win.c.muted
+                            }
+                        }
+                    }
+                }
                 RowLayout {
+                    id: stripRight
                     anchors.right: parent.right; anchors.rightMargin: 14
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 12
@@ -336,7 +417,7 @@ ApplicationWindow {
                         Accessible.checked: win.ornisShown
                         ToolTip.visible: hovered
                         ToolTip.delay: 600
-                        ToolTip.text: plume.t.ornis_beside + "  (Ctrl+J)"
+                        ToolTip.text: KeyNames.tip(plume.t.ornis_beside + "  (Ctrl+J)")
                         onClicked: win.toggleOrnis()
                         background: Rectangle {
                             radius: height / 2
@@ -371,12 +452,12 @@ ApplicationWindow {
                     CalendarView { id: calendarView }
                     ContactsView { id: contactsView }
                     // their own welcome when signed out: they read the same account
-                    ModuleHost { kind: "meet" }
+                    ModuleHost { id: meetHost; kind: "meet" }
                     ModuleHost { id: notesHost; kind: "notes" }
-                    ModuleHost { kind: "tasks" }
-                    ModuleHost { kind: "passwords" }
-                    ModuleHost { kind: "ornis" }
-                    ModuleHost { kind: "photos" }
+                    ModuleHost { id: tasksHost; kind: "tasks" }
+                    ModuleHost { id: passwordsHost; kind: "passwords" }
+                    ModuleHost { id: ornisHost; kind: "ornis" }
+                    ModuleHost { id: photosHost; kind: "photos" }
                 }
                 // Ornis beside (Ctrl+J): the Ornis module's own conversation (suite.mountPanel), made when first opened
                 Item {
@@ -384,12 +465,17 @@ ApplicationWindow {
                     property var view: null
                     visible: win.ornisShown
                     Layout.fillHeight: true
-                    Layout.preferredWidth: Math.round(Math.max(340, Math.min(460, win.width * 0.3)))
+                    // no room for both on half a screen: laid over the right of the module instead of squeezing it
+                    readonly property bool over: win.width < 1100
+                    readonly property real room: Math.round(Math.max(340, Math.min(460, win.width * 0.3)))
+                    Layout.preferredWidth: over ? 0 : room
+                    z: 5
+                    Item { id: ornisPane; x: parent.width - width; width: ornisSide.room; height: parent.height }
                     function ensure() {
                         if (view || !visible) return
-                        view = suite.mountPanel(ornisSide)
+                        view = suite.mountPanel(ornisPane)
                         if (!view) return
-                        view.anchors.fill = ornisSide
+                        view.anchors.fill = ornisPane
                         view.closeRequested.connect(() => win.toggleOrnis(false))
                         view.expandRequested.connect(() => suite.expandPanel())
                         win.updateOrnis()
@@ -424,6 +510,8 @@ ApplicationWindow {
 
     Connections {
         target: mail
+        function onDraftDiscarded() { toast.show(plume.t.draft_discarded, plume.t.undo, () => mail.restoreDraft(), 6) }
+        function onOutboxDiscarded() { toast.show(plume.t.outbox_deleted, plume.t.undo, () => mail.restoreDraft(), 6) }
         function onSendQueued() { toast.show(plume.t.sending, plume.t.undo, () => mail.cancelSend(), 6) }
         // archived, deleted, moved: a few seconds to change one's mind
         function onMoveQueued(kind, count) {
@@ -433,9 +521,11 @@ ApplicationWindow {
 
     CommandPalette {
         id: commandPalette
+        settingTabs: settings.tabs
         onAction: id => win.runAction(id)
     }
     MorningBriefDialog { id: morningBrief }
+    PlumeShortcuts { id: shortcutSheet; objectName: "shortcutSheet" }
     TaskDialog { id: taskDialog }
     Connections { target: plume; function onTaskProposed(e) { taskDialog.propose(e) } }
 

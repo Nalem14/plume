@@ -34,6 +34,7 @@ Rectangle {
         Icon { name: badge.iconName; size: 13; color: badge.action ? badge.c.tintText : badge.c.muted }
         Text {
             id: lbl
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: badge.label
             elide: Text.ElideMiddle

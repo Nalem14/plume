@@ -19,11 +19,23 @@ Rectangle {
     color: c.bg
 
     function focusInput() { ask.forceActiveFocus() }
+    // what is typed stays with its project
+    property string askFor: ""
+    property var asked: ({})
+    readonly property string pid: p.id || ""
+    onPidChanged: {
+        if (askFor !== "") asked[askFor] = ask.text
+        askFor = pid
+        ask.text = asked[pid] || ""
+    }
     function start() {
         const text = ask.text.trim()
         projects.newChat(p.id)
         win.view = "chat"
-        if (text) { chat.send(text); ask.text = "" }
+        if (text) {
+            ask.text = ""
+            if (!chat.send(text)) conversation.setComposerText(text)      // it could not leave: still there to send
+        }
         else conversation.focusInput()
     }
 
@@ -65,12 +77,13 @@ Rectangle {
                 Rectangle {
                     implicitWidth: 48; implicitHeight: 48; radius: 13
                     color: page.tones[page.p.tone || 0]
-                    Text { anchors.centerIn: parent; text: page.p.initial || "?"; font.family: "Schibsted Grotesk"; font.pixelSize: 22; font.weight: Font.Bold; color: "white" }
+                    Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: page.p.initial || "?"; font.family: "Schibsted Grotesk"; font.pixelSize: 22; font.weight: Font.Bold; color: "white" }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: page.p.name || ""
                         elide: Text.ElideRight
@@ -78,6 +91,7 @@ Rectangle {
                         color: page.c.text
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         visible: text !== ""
                         text: page.p.folderSub || ""
@@ -106,7 +120,8 @@ Rectangle {
                         font.family: "Schibsted Grotesk"; font.pixelSize: 15
                         background: null
                         Keys.onReturnPressed: event => {
-                            if (event.modifiers & Qt.ShiftModifier) event.accepted = false
+                            if (event.modifiers & Qt.ShiftModifier
+                                || app.prefs.enter_sends === false && !(event.modifiers & Qt.ControlModifier)) event.accepted = false
                             else page.start()
                         }
                     }
@@ -135,10 +150,11 @@ Rectangle {
                         RowLayout {
                             Layout.fillWidth: true
                             Icon { name: "note"; size: 15; color: page.c.famCommunicate }
-                            Text { Layout.fillWidth: true; text: app.t.project_instructions; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: page.c.text }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.project_instructions; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: page.c.text }
                             OButton { kind: "quiet"; text: page.p.instructions ? app.t.edit : app.t.add; height_: 26; onClicked: page.settingsRequested(page.p) }
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: page.p.instructions || app.t.project_instructions_empty
                             wrapMode: Text.Wrap
@@ -148,6 +164,7 @@ Rectangle {
                             color: page.p.instructions ? page.c.text : page.c.muted
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: page.p.memory !== false ? app.t.project_memory_on : app.t.project_memory_off
                             wrapMode: Text.Wrap
@@ -171,7 +188,7 @@ Rectangle {
                         RowLayout {
                             Layout.fillWidth: true
                             Icon { name: "folder"; size: 15; color: page.c.famCommunicate }
-                            Text { Layout.fillWidth: true; text: app.t.project_files; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: page.c.text }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.project_files; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: page.c.text }
                             OButton {
                                 visible: !!page.p.folder && page.p.folder.kind !== "" && projects.filesState !== "elsewhere"
                                 kind: "quiet"; iconName: "plus"; height_: 26; tip: app.t.project_add_files
@@ -191,17 +208,19 @@ Rectangle {
                                 contentItem: RowLayout {
                                     spacing: 8
                                     Icon { Layout.leftMargin: 4; name: modelData.folder ? "folder" : /\.pdf$/i.test(modelData.name) ? "pdf" : "note"; size: 14; color: page.c.muted }
-                                    Text { Layout.fillWidth: true; text: modelData.name; elide: Text.ElideMiddle; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: page.c.text }
+                                    Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: modelData.name; elide: Text.ElideMiddle; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: page.c.text }
                                 }
                             }
                         }
                         Text {
+                            textFormat: Text.PlainText
                             visible: projects.files.length > 8
                             text: app.t.project_files_more.replace("%1", projects.files.length - 8)
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12
                             color: page.c.muted
                         }
                         Text {
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             visible: projects.files.length === 0
                             wrapMode: Text.Wrap
@@ -230,12 +249,14 @@ Rectangle {
             }
 
             Text {
+                textFormat: Text.PlainText
                 Layout.topMargin: 6
                 text: app.t.project_chats_title
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
                 color: page.c.muted
             }
             Text {
+                textFormat: Text.PlainText
                 visible: page.chats.length === 0
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
@@ -266,6 +287,7 @@ Rectangle {
                         contentItem: RowLayout {
                             spacing: 10
                             Text {
+                                textFormat: Text.PlainText
                                 Layout.leftMargin: 10
                                 Layout.fillWidth: true
                                 text: chatRow.modelData.label
@@ -276,6 +298,7 @@ Rectangle {
                             }
                             Rectangle { visible: (chatRow.modelData.unread || 0) > 0; implicitWidth: 8; implicitHeight: 8; radius: 4; color: page.c.action }
                             Text {
+                                textFormat: Text.PlainText
                                 text: chatRow.modelData.when || ""
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 12
                                 color: page.c.muted

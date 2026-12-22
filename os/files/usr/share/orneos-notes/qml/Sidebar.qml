@@ -61,6 +61,7 @@ Rectangle {
             }
             Icon { name: row.iconName; size: 18; color: row.active ? side.c.famDocs : side.c.muted }
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: row.text
                 elide: Text.ElideRight
@@ -69,6 +70,7 @@ Rectangle {
                 color: side.c.text
             }
             Text {
+                textFormat: Text.PlainText
                 Layout.rightMargin: 10
                 text: row.count || ""
                 font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -122,6 +124,7 @@ Rectangle {
             Layout.bottomMargin: 8
             spacing: 10
             Text {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 Layout.leftMargin: 4
                 text: app.t.app_name
@@ -143,6 +146,8 @@ Rectangle {
             iconName: "search"
             placeholderText: app.t.search
             onTextChanged: notes.setQuery(text)
+            Component.onCompleted: text = notes.query        // opened over the list (narrow window) during a search
+            Connections { target: notes; function onChanged() { if (notes.query !== search.text) search.text = notes.query } }
             Keys.onDownPressed: side.toList()
             Keys.onReturnPressed: side.toList()
         }
@@ -184,6 +189,7 @@ Rectangle {
                     Layout.topMargin: 14
                     Layout.bottomMargin: 4
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         Layout.leftMargin: 10
                         text: app.t.folders
@@ -218,6 +224,7 @@ Rectangle {
                     Layout.bottomMargin: 6
                     visible: notes.tags.length > 0
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         Layout.leftMargin: 10
                         text: app.t.tags
@@ -249,6 +256,7 @@ Rectangle {
                             }
                             contentItem: Text {
                                 id: chipText
+                                textFormat: Text.PlainText
                                 text: "#" + chip.modelData.tag
                                 horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                                 font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -340,6 +348,7 @@ Rectangle {
         function accept() { if (tagName.text.trim()) notes.renameTag(tag, tagName.text); close() }
         OTextField { id: tagName; Layout.fillWidth: true; iconName: "hash"; onAccepted: tagDialog.accept() }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: app.t.tag_rename_lead
             wrapMode: Text.WordWrap

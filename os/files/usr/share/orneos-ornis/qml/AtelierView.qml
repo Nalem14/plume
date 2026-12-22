@@ -39,11 +39,13 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 1
                 Text {
+                    textFormat: Text.PlainText
                     text: app.t.atelier_title
                     font.family: "Schibsted Grotesk"; font.pixelSize: 16; font.weight: Font.DemiBold
                     color: atelier.c.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: app.t.atelier_sub
                     elide: Text.ElideRight

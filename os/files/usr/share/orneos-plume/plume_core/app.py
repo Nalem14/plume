@@ -11,6 +11,7 @@ import sqlite3
 import threading
 import time
 import urllib.parse
+from datetime import datetime, timedelta
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QGuiApplication
@@ -48,7 +49,7 @@ MODULES = ("mail", "calendar", "contacts")
 PREFS = {"mail_advance": True, "mail_confirm": True, "ornis_asked": False, "ornis_panel": False,
          # Courrier: seconds before an opened message counts as read (0: at once), a warning when the text speaks
          # of an attachment and there is none
-         "mail_read_delay": 0, "mail_attach_check": True, "mail_smart_from": True, "mail_spell": True,
+         "mail_read_delay": 0, "mail_attach_check": True, "mail_smart_from": True, "mail_spell": True, "mail_zoom": 100, "composer_size": [780, 660],
          # Agenda: the view it opens on, the hour its grid shows first, a new event's length (minutes), reminder
          # and calendar (-1: the last one used, 0: the cloud's « Personnel »), the tasks of Tâches shown on their day
          "cal_view": "week", "cal_day_start": 7, "cal_duration": 60, "cal_reminder": "10", "cal_default": -1,
@@ -120,7 +121,7 @@ class Plume(QObject):
         for path in (cloud.CFG, cloud.TOKEN, cloud.STATE / "mail.badge"):
             if path.exists() and str(path) not in self._watcher.files():
                 self._watcher.addPath(str(path))
-        account = cloud.account()
+        account = cloud.account_now(self._account)
         if account != self._account:
             self._account = account
             self._profile = {}
@@ -290,8 +291,11 @@ class Plume(QObject):
 
     @Property(QSize, constant=True)
     def windowSize(self):
+        """As it was left, never larger than the screen of today (an external one unplugged since)."""
         size = self._store.get(self._window_key(), [1100, 760] if self._edition else [1280, 800])
-        return QSize(max(900, int(size[0])), max(580, int(size[1])))
+        screen = QGuiApplication.primaryScreen() if isinstance(QGuiApplication.instance(), QGuiApplication) else None
+        room = screen.availableSize() if screen is not None else QSize(16384, 16384)
+        return QSize(max(900, min(int(size[0]), room.width())), max(580, min(int(size[1]), room.height())))
 
     # set by plume.py before the window: started with the session (tray only), and the window only hides
     background = False
@@ -332,7 +336,7 @@ class Plume(QObject):
         """Arguments of `plume`, from the command line or a second launch: a module, mailto:, an .ics,
         --invitations, --date=YYYY-MM-DD (from the clock), --message-id=<id> (a task of Tâches),
         --attach FILE… (« Send with Orneos Mail »), orneos://… (a link to a mail, a note or a task),
-        --event=<id>|<start>, --plan=<address>, --propose=<json>, --new-message|event|contact.
+        --event=<id>|<start>[|<occurrence>], --contact=<id>, --plan=<address>, --propose=<json>, --new-message|event|contact.
         Files are attached only through --attach: a mailto: link from a web page never attaches anything.
         What belongs to a module of another app (Courrier, Agenda, Contacts on Orneos OS) is handed to it."""
         files = []
@@ -375,6 +379,9 @@ class Plume(QObject):
             elif arg.startswith("--event="):
                 if here("calendar", arg):
                     self.calendarRequested.emit("event", value)
+            elif arg.startswith("--contact="):
+                if here("contacts", arg) and value.isdigit():
+                    self.contactRequested.emit(int(value))
             elif arg.startswith("--plan="):
                 if here("calendar", arg):
                     self.planRequested.emit(value)
@@ -561,7 +568,7 @@ class Plume(QObject):
     def searchAll(self, query):
         """Ctrl+K: unified search across mails, events, contacts, notes, tasks, Meet, and password titles."""
         server = self._account[0] if self._account else ""
-        items = links.search_all(query, server, limit=4)
+        items = links.search_all(query, server, limit=4, nearest=self._nearest)
         icons = {"mail": "mail", "event": "calendar", "contact": "contacts", "note": "note",
                  "task": "checklist", "meet": "video", "password": "key"}
         labels = {k: self._t.get(f"palette_kind_{k}", k) for k in icons}
@@ -569,6 +576,17 @@ class Plume(QObject):
             it["icon"] = icons.get(it["kind"], "search")
             it["kindLabel"] = labels.get(it["kind"], "")
         return items
+
+    @staticmethod
+    def _nearest(ics):
+        """{start, rid, allDay} of the next occurrence of an event, else its last one."""
+        from plume_core import ical  # noqa: PLC0415
+        now = datetime.now(ical.local_zone())
+        for since, until, last in ((now, now + timedelta(days=400), 0), (now - timedelta(days=800), now, -1)):
+            found = sorted(ical.occurrences(ics, since, until), key=lambda o: o["startTs"])
+            if found:
+                return found[last]
+        return None
 
     @Slot(str, str, str)
     def openItem(self, kind, ref, url=""):
@@ -582,7 +600,7 @@ class Plume(QObject):
                 self.setModule("contacts")
                 self.contactRequested.emit(int(ref))
             else:
-                system.launch("contacts")
+                system.launch("contacts", f"--contact={ref}")
         elif kind == "password" and ref:
             system.launch("passwords", f"--show={ref}")
         elif url:
@@ -678,54 +696,58 @@ class Plume(QObject):
     @Slot(result="QVariantMap")
     def morningBriefData(self):
         """Gather today's events, top unread inbox mails, and priority open tasks in <20 ms from local caches."""
-        from datetime import datetime
-        import sqlite3
-        now = datetime.now()
-        day_start = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
-        day_end = day_start + 86400
+        from plume_core import ical  # noqa: PLC0415 - icalendar is slow to load, and only read here
+        tz = ical.local_zone()
+        now = datetime.now(tz)
+        today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        tomorrow = (today + timedelta(days=1)).replace(tzinfo=tz)       # 23 or 25 hours on the days the clock changes
+        day_end = int(tomorrow.timestamp())
         events, mails, tasks_out = [], [], []
-        db_path = system.CACHE / "plume.db"
-        if db_path.exists():
-            try:
-                db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1)
-                db.row_factory = sqlite3.Row
-                try:
-                    for r in db.execute("SELECT id, title, start_ts FROM events WHERE start_ts >= ? AND start_ts < ? "
-                                        "ORDER BY start_ts ASC LIMIT 8", (day_start, day_end)):
-                        dt = datetime.fromtimestamp(r["start_ts"]).strftime("%H:%M")
-                        iso = datetime.fromtimestamp(r["start_ts"]).strftime("%Y-%m-%dT%H:%M")
-                        events.append({"id": r["id"], "ref": f"{r['id']}|{iso}", "title": r["title"] or self._t["untitled"], "time": dt})
-                    for r in db.execute("SELECT m.message_id, m.subject, m.from_name, m.from_email FROM messages m "
-                                        "JOIN mail_folders f ON f.id = m.folder_id "
-                                        "WHERE f.role = 'inbox' AND m.seen = 0 ORDER BY m.date_ts DESC LIMIT 5"):
-                        mails.append({"ref": r["message_id"], "title": r["subject"] or self._t["subject_empty"],
-                                      "from": r["from_name"] or r["from_email"] or ""})
-                finally:
-                    db.close()
-            except sqlite3.Error:
-                pass
+        try:
+            for r in self._store.query(
+                    "SELECT e.id, e.ics FROM events e JOIN collections c ON c.id = e.collection_id WHERE c.enabled = 1 "
+                    "AND e.start_ts < ? AND (e.end_ts IS NULL OR e.end_ts >= ?)", (day_end, int(today.timestamp()))):
+                for o in ical.occurrences(r["ics"], today, tomorrow, set(self._store.get("my_addresses", []) or [])):
+                    if o["myStatus"] == "DECLINED" or not o["allDay"] and o["endTs"] <= now.timestamp():
+                        continue                     # refused, or over already
+                    before = o["startTs"] < today.timestamp()
+                    events.append({"id": r["id"], "ref": f"{r['id']}|{o['start'][:16]}|{o['rid']}",
+                                   "title": o["title"] or self._t["untitled"], "allDay": o["allDay"],
+                                   "time": self._t["all_day_short"] if o["allDay"] or before else o["start"][11:16],
+                                   "ts": 0 if o["allDay"] else o["startTs"]})
+            events = sorted(events, key=lambda e: (e["ts"], e["title"]))[:8]
+            for r in self._store.query("SELECT m.message_id, m.subject, m.from_name, m.from_email FROM messages m "
+                                       "JOIN mail_folders f ON f.id = m.folder_id "
+                                       "WHERE f.role = 'inbox' AND m.seen = 0 ORDER BY m.date_ts DESC LIMIT 5"):
+                mails.append({"ref": r["message_id"], "title": r["subject"] or self._t["subject_empty"],
+                              "from": r["from_name"] or r["from_email"] or ""})
+        except sqlite3.Error:
+            pass
         t_path = system.DATA / "tasks.db"
         if t_path.exists():
             try:
                 tdb = sqlite3.connect(f"file:{t_path}?mode=ro", uri=True, timeout=1)
                 tdb.row_factory = sqlite3.Row
                 try:
-                    for r in tdb.execute("SELECT uid, data FROM tasks WHERE deleted = 0 ORDER BY rowid DESC LIMIT 60"):
-                        try:
-                            d = json.loads(r["data"] or "{}")
-                        except ValueError:
-                            continue
-                        if d.get("done") or d.get("cancelled") or not d.get("title"):
-                            continue
-                        due = d.get("due_ts") or 0
-                        if due and due > day_end and not d.get("priority"):
-                            continue
-                        tasks_out.append({"uid": r["uid"], "title": str(d["title"]), "priority": int(d.get("priority") or 0)})
-                        if len(tasks_out) >= 5:
-                            break
+                    rows = tdb.execute("SELECT uid, data FROM tasks WHERE deleted = 0 ORDER BY rowid DESC").fetchall()
                 finally:
                     tdb.close()
-            except sqlite3.Error:
+                for r in rows:
+                    try:
+                        d = json.loads(r["data"] or "{}")
+                    except ValueError:
+                        continue
+                    due, priority = int(d.get("due_ts") or 0), int(d.get("priority") or 0)
+                    if d.get("done") or d.get("cancelled") or not d.get("title") or due >= day_end and not priority:
+                        continue
+                    # iCalendar: 1 is the highest, 9 the lowest, 0 none
+                    tasks_out.append({"uid": r["uid"], "title": str(d["title"]), "due": bool(due and due < day_end),
+                                      "marks": ical.priority_marks(priority),
+                                      "order": (not (due and due < day_end), priority or 10, due or day_end)})
+                tasks_out = sorted(tasks_out, key=lambda t: t["order"])[:5]
+                for t in tasks_out:
+                    t.pop("order")
+            except (sqlite3.Error, TypeError, ValueError):
                 pass
         intro = {
             "fr": f"Fais-moi un brief clair et motivant de ma journée ({now.strftime('%d/%m/%Y')}) :",

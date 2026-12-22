@@ -64,9 +64,14 @@ def fonts_dir() -> Path:
 
 
 def add_fonts() -> None:
-    from PySide6.QtGui import QFontDatabase  # noqa: PLC0415 - after the QGuiApplication
+    from PySide6.QtGui import QFontDatabase, QGuiApplication  # noqa: PLC0415 - after the QGuiApplication
     for font in fonts_dir().glob("*.ttf"):
         QFontDatabase.addApplicationFont(str(font))
+    # a text that names no font takes Orneos's, not the system's (Segoe UI, San Francisco, Noto…), at its own size
+    if QGuiApplication.instance() and "Schibsted Grotesk" in QFontDatabase.families():
+        default = QGuiApplication.font()
+        default.setFamily("Schibsted Grotesk")
+        QGuiApplication.setFont(default)
 
 
 def icon(name: str):
@@ -347,6 +352,11 @@ def secret_delete(entry: str) -> None:
             ring.delete_password(SERVICE, entry)
         except Exception:  # noqa: BLE001 - nothing to delete
             pass
+
+
+def clock12(moment) -> str:
+    """« 2:05 PM », by hand: strftime's « %-I » fails on Windows (an English Plume stopped there), « %p » is empty in some languages."""
+    return f"{moment.hour % 12 or 12}:{moment.minute:02d} {'AM' if moment.hour < 12 else 'PM'}"
 
 
 def private_write(path: Path, text: str) -> None:

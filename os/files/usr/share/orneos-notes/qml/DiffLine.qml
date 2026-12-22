@@ -14,6 +14,7 @@ Rectangle {
     color: here ? Qt.alpha(c.danger, 0.12) : other ? Qt.alpha(c.ok, 0.16) : "transparent"
     Text {
         id: sign
+        textFormat: Text.PlainText
         x: 6; y: 2
         width: 14
         text: row.here ? "−" : row.other ? "+" : ""

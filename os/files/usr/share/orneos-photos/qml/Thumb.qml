@@ -19,5 +19,6 @@ Image {
         target: thumbs
         enabled: thumb.address !== "" && thumb.status === Image.Null
         function onReady(address, url) { if (address === thumb.address && url) thumb.source = url }
+        function onRetry() { thumb.load() }
     }
 }

@@ -9,6 +9,8 @@ soon as the network returns.
 import json
 import mimetypes
 import os
+import re
+import shutil
 import threading
 import time
 import traceback
@@ -18,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QNetworkInformation
 
@@ -38,6 +40,10 @@ TARGETS = (110, 180, 280)          # row heights of the three zoom levels
 URI_SAFE = "-_.!~*'()"
 MEMBERS = ("albums", "recognize", "places", "tags", "map")   # views whose photos the cloud lists when opened
 MEDIA = ("image/", "video/")
+# what a computer's list of types often does not know
+EXTRA = {"heic", "heif", "avif", "webp", "jxl", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "mkv", "webm", "m4v", "mov", "3gp", "mts"}
+VIDEO_CACHE = 3 * 1024 ** 3         # bytes of videos kept on the computer, the ones played last
+LINKS = 20                          # links made at once; past that, an album is what one shares
 SMALL = 3                           # a person seen fewer times, unnamed, waits behind « show the others »
 
 
@@ -65,7 +71,57 @@ def file_size(n, lang):
 
 
 def fold(text):
-    return unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode().lower().strip()
+    """Lower case, without accents, « œ » and « ß » as two letters; every other alphabet stays (dropped, two people
+    named in Greek were the same one, and a search in Cyrillic found nothing)."""
+    text = unicodedata.normalize("NFKD", str(text or ""))
+    text = "".join(c for c in text if not unicodedata.combining(c)).casefold()
+    return text.replace("œ", "oe").replace("æ", "ae").strip()
+
+
+def number(value):
+    """A figure of the camera's: 2.8, "2.8", "1/60"; 0 for what is not one (« undef », « inf »)."""
+    try:
+        text = str(value or 0).split()[0].replace(",", ".")
+        top, slash, bottom = text.partition("/")
+        out = float(top) / float(bottom) if slash else float(top)
+        return out if abs(out) < 1e15 else 0.0          # a time in seconds is one too
+    except (ValueError, IndexError, ZeroDivisionError):
+        return 0.0
+
+
+def local_path(address):
+    """The path of a file given as such, or as a file:// address (accents and spaces are coded in it, a Windows one
+    has a slash before its letter)."""
+    text = str(address)
+    return Path(QUrl(text).toLocalFile() if text.startswith("file:") else text)
+
+
+def media_in(paths):
+    """(the photos and videos among these files, and those of the folders among them, how many are something else)."""
+    out, others = [], 0
+    for raw in paths:
+        path = local_path(raw)
+        found = [path]
+        if path.is_dir():
+            found = sorted(p for p in path.rglob("*") if p.is_file() and not any(
+                part.startswith(".") for part in p.relative_to(path).parts))
+        for p in found:
+            kind = mimetypes.guess_type(p.name)[0] or ""
+            if p.is_file() and (kind.startswith(MEDIA) or p.suffix.lower().lstrip(".") in EXTRA) and kind != "image/svg+xml":
+                out.append(p)
+            else:
+                others += 1
+    return out, others
+
+
+def trim_videos(kept, limit=VIDEO_CACHE):
+    """The videos played longest ago go until the rest fits (not the one just fetched)."""
+    files = sorted(((f.stat().st_mtime, f.stat().st_size, f) for f in VIDEOS.glob("*") if f.is_file()), reverse=True)
+    total = 0
+    for _, size, f in files:
+        total += size
+        if total > limit and f != kept:
+            f.unlink(missing_ok=True)
 
 
 def pictures_dir():
@@ -88,13 +144,16 @@ class Library(QObject):
     videoReady = Signal(int, str)
     collaboratorsReady = Signal(str, "QVariantList")
     shareReady = Signal(str)         # an album made to share photos is in the cloud: its people can be chosen
-    peopleFound = Signal("QVariantList")
+    peopleFound = Signal(str, "QVariantList")   # what was typed, who it finds
     editSaved = Signal(int, int)     # the photo, the one now shown (itself, or its copy)
+    editFailed = Signal(int, "QVariantMap")     # refused or offline: the settings, to try again without redoing them
+    videoProgress = Signal(int, int)            # a video on its way: how far, in %, -1 once it came or failed
+    cacheRead = Signal(str)                     # what the pictures and videos kept take on the disk
     foldersReady = Signal("QVariantMap")
     mapReady = Signal(str, int, "QVariantList")   # the part of the map, the grid level, its clusters
     mapStartReady = Signal(float, float)
     tasksChanged = Signal()
-    _sync_finished = Signal(str)
+    _sync_finished = Signal(object, str)
     _ran = Signal(object)
 
     def __init__(self, app, thumbs):
@@ -103,6 +162,10 @@ class Library(QObject):
         self._thumbs = thumbs
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="photos-sync")
         self._side = ThreadPoolExecutor(max_workers=2, thread_name_prefix="photos-jobs")
+        self._looks = ThreadPoolExecutor(max_workers=1, thread_name_prefix="photos-details")  # the photo looked at
+        self._looked_at = 0
+        self._shares = ThreadPoolExecutor(max_workers=1, thread_name_prefix="photos-shares")  # who sees an album, in order
+        self._films = ThreadPoolExecutor(max_workers=1, thread_name_prefix="photos-videos")  # hundreds of MB: apart
         self._local = ThreadPoolExecutor(max_workers=1, thread_name_prefix="photos-local")   # big writes, in order
         self._store = None
         self._state = "signed_out"
@@ -126,6 +189,9 @@ class Library(QObject):
         self._counts = {}
         self._pending = {"photos": set(), "albums": set(), "uploads": 0}
         self._held = {}                  # fileid → operation number, deletions that can still be undone
+        self._last_batch = []            # the photos of the last one, which « Annuler » brings back
+        self._film = 0                   # the video being fetched: another one asked stops it
+        self._share_turn = 0
         self._tasks = {}                 # (kind, album) → {"text", "done", "total", "after"}: many photos on their way
         self._loading = set()            # clusters whose photos are on their way
         self._map = {}                   # (bounds, zoom) → the clusters of the map seen in this session
@@ -164,10 +230,22 @@ class Library(QObject):
         if self._store is not None and self._store.user == user:
             return
         if self._store is not None:
-            self._store.forget()
-            self._store = None
+            store, self._store = self._store, None      # first: what is still running no longer writes in it
+            store.forget()
             self._thumbs.forget()
+            self._film = 0
+            shutil.rmtree(VIDEOS, ignore_errors=True)
+            # nothing of the previous account on screen, nor in the settings
+            self._view, self._trash, self._share_after = "library", [], ""
+            self._search = {"query": "", "chips": [], "ids": [], "busy": False, "ornis": False}
+            self._map.clear()
+            self._app.setPref("memory_titles", {})
+            self._app.setPref("map_view", {})
         self._held.clear()
+        self._last_batch = []
+        self._loading.clear()
+        self._last_error = ""
+        self._queued = False
         self._tasks.clear()
         self.tasksChanged.emit()
         if account is None:
@@ -185,7 +263,7 @@ class Library(QObject):
         if info:
             profile = {"name": str(info.get("displayname") or info.get("display-name") or account[1]),
                        "email": str(info.get("email") or "")}
-            self._ran.emit(lambda: self._app.set_profile(profile))
+            self._ran.emit(lambda: self._app.set_profile(profile) if self._app.account() == account else None)
 
     def _set_state(self, state):
         if state != self._state:
@@ -245,34 +323,38 @@ class Library(QObject):
         def run():
             error = ""
             try:
-                store.sync(api, report=self._refused, members=watched,
-                           progress=lambda kind, data: self._ran.emit(lambda: self._advance(kind, data)))
+                store.sync(api, report=lambda *what: self._refused(store, *what), members=watched,
+                           progress=lambda *what: self._ran.emit(lambda: self._advance(*what) if self._store is store else None))
             except ApiError as e:
                 error = "offline" if e.status == 0 else "auth" if e.status == 401 else "server"
             except Exception:
-                traceback.print_exc()
+                if self._store is store:           # else signed out meanwhile: its copy is closed
+                    traceback.print_exc()
                 error = "server"
             finally:
                 api.close()
-            self._sync_finished.emit(error)
+            self._sync_finished.emit(store, error)
         self._pool.submit(run)
 
     def stale(self, seconds):
         return time.monotonic() - self._last_sync > seconds
 
-    def _refused(self, kind, data, status):
+    def _refused(self, store, kind, data, status):
         key = {"upload": "refused_upload", "delete": "refused_delete"}.get(kind, "refused_change")
         name = str(data.get("name") or data.get("new") or "")
-        self._ran.emit(lambda: self.done.emit(kind, False, self._app.t[key].replace("%1", name)))
+        self._ran.emit(lambda: self.done.emit(kind, False, self._app.t[key].replace("%1", name))
+                       if self._store is store else None)
 
-    def _after_sync(self, error):
+    def _after_sync(self, store, error):
         self._syncing = False
+        if store is not self._store:               # of the account before: this one's own is still to do
+            self._queued = False
+            self.refresh()
+            return
         repeated = error == self._last_error          # a failure says so once, not at every sync after it
         self._last_error = error
         was_online = self._online
         self._online = error != "offline"
-        if self._store is None:
-            return
         if error and not self._store.loaded:
             self._set_state("offline_first" if error == "offline" else "error_first")
         else:
@@ -287,6 +369,8 @@ class Library(QObject):
             self._app.toast.emit(self._app.t["offline_saved"])
         self.stateChanged.emit()
         self._reload()
+        if not error:
+            self._thumbs.again()                   # those the cloud could not give a moment ago
         if self._view == "trash" and not error:
             self.loadTrash()
         if self._queued:
@@ -323,17 +407,26 @@ class Library(QObject):
             self._tasks[(kind, album)] = {"text": text, "done": 0, "total": total, "after": after}
         self.tasksChanged.emit()
 
-    def _advance(self, kind, data):
+    def _advance(self, kind, data, sent=True):
+        if kind == "upload":                       # counted down in the sidebar as they go
+            self._pending["uploads"] = max(0, self._pending["uploads"] - 1)
+            self.stateChanged.emit()
+            return
         if kind == "album_create" and data.get("album") == self._share_after:
             self._share_after = ""
-            self.shareReady.emit(data["album"])
+            if sent:
+                self.shareReady.emit(data["album"])
         task = self._tasks.get((kind, data.get("album")))
         if not task:
             return
-        task["done"] += 1
+        if sent:
+            task["done"] += 1
+        else:
+            task["total"] -= 1                     # refused, and said so: not among those « added »
         if task["done"] >= task["total"]:
             del self._tasks[(kind, data.get("album"))]
-            self.done.emit("album", True, task["after"](task["total"]))
+            if task["done"]:
+                self.done.emit("album", True, task["after"](task["done"]))
         self.tasksChanged.emit()
 
     def _changed_here(self):
@@ -347,7 +440,10 @@ class Library(QObject):
         """The window closes. What waits for the cloud (an import, albums) goes up in the background, the window
         hidden, then Photos quits: True while it does. The socket stays open the while, so a launch brings the
         window back (stay) instead of reaching a window that is gone."""
-        if self._store is None or not self._store.pending_count() or not self._online or self._held:
+        if self._store is None:
+            return False
+        self._let_go()                   # nobody can undo a deletion any more: it leaves with the rest
+        if not self._store.pending_count() or not self._online:
             return False
         api = self.api()
         if api is None:
@@ -383,7 +479,9 @@ class Library(QObject):
     def shutdown(self):
         if self._pushed:
             return
-        if self._store is not None and self._store.pending_count() and self._online and not self._held:
+        self._film = 0                   # a video on its way stops there
+        if self._store is not None and self._store.pending_count() and self._online:
+            self._let_go()
             api = self.api()
             if api is not None:
                 try:
@@ -701,8 +799,10 @@ class Library(QObject):
         zoom; what was seen comes back at once, offline too."""
         key = (bounds, int(zoom))
         if key in self._map:
-            self.mapReady.emit(bounds, key[1], self._map[key])
-            return
+            when, rows = self._map[key]
+            self.mapReady.emit(bounds, key[1], rows)
+            if time.monotonic() - when < 60:
+                return                             # else read again behind: a photo came, another went
 
         def fn(api):
             return api.map_clusters(bounds, key[1])
@@ -715,8 +815,10 @@ class Library(QObject):
                             "cover": int(preview.get("fileid") or 0), "etag": str(preview.get("etag") or "")})
             if len(self._map) > 300:
                 self._map.clear()
-            self._map[key] = out
-            self.mapReady.emit(bounds, key[1], out)
+            before = self._map.get(key)
+            self._map[key] = (time.monotonic(), out)
+            if before is None or before[1] != out:
+                self.mapReady.emit(bounds, key[1], out)
         self._job("map", fn, then, quiet=True)
 
     @Slot()
@@ -742,58 +844,83 @@ class Library(QObject):
 
     @Slot(int)
     def loadInfo(self, fileid):
-        """The details of the viewer: date and time, camera, lens, exposure, place, people, albums."""
+        """The details of the viewer: date and time, camera, lens, exposure, place, people, albums. Those seen last
+        time at once (and offline), then the cloud's. Arrows held down pass over hundreds of photos: only the one
+        stopped at is asked for, and what is clicked meanwhile does not wait behind them."""
         store = self._store
+        if store is None:
+            return
+        known = store.info(fileid)
+        if known:
+            self._tell_info(fileid, known)
+        self._looked_at = fileid
 
         def fn(api):
+            if self._looked_at != fileid:
+                return None
             info = api.info(fileid)
-            if info.get("filename") and store is not None:
+            if info.get("filename"):
                 store.set_path(fileid, info["filename"])
+            store.set_info(fileid, info)
             return info
+        self._job("info", fn, lambda info: self._tell_info(fileid, info) if info else None, quiet=True, pool=self._looks)
 
-        user = store.user if store is not None else ""
-
-        def then(info):
-            exif = info.get("exif") or {}
-            people = [{"id": str(c.get("id")), "name": c.get("title") or c.get("name") or ""}
-                      for c in (info.get("clusters") or {}).get("recognize", []) if isinstance(c, dict)]
-            albums = [{"id": str(c.get("cluster_id") or ""), "name": c.get("name") or ""}
-                      for c in (info.get("clusters") or {}).get("albums", []) if isinstance(c, dict)]
-            taken = int(info.get("datetaken") or 0)
-            when = ""
-            if taken:
-                moment = datetime.fromtimestamp(taken, timezone.utc)      # the local time it was taken
-                clock = moment.strftime("%H:%M") if self._app.lang != "en" else moment.strftime("%-I:%M %p")
-                when = self._app.t["date_at"].replace("%1", self._long_day(moment.date())).replace("%2", clock)
-            camera = " ".join(x for x in (str(exif.get("Make") or ""), str(exif.get("Model") or "")) if x).strip()
-            if camera.lower().startswith((str(exif.get("Make") or "").lower() + " ") * 2):
-                camera = str(exif.get("Model") or "")
-            exposure = []
-            if exif.get("FNumber"):
-                exposure.append(f"ƒ/{float(exif['FNumber']):g}")
-            if exif.get("ExposureTime"):
-                e = float(exif["ExposureTime"])
-                exposure.append(f"1/{round(1 / e)} s" if 0 < e < 1 else f"{e:g} s")
-            if exif.get("ISO"):
-                exposure.append(f"ISO {exif['ISO']}")
-            if exif.get("FocalLength"):
-                exposure.append(f"{float(exif['FocalLength']):g} mm")
-            w, h = int(info.get("w") or 0), int(info.get("h") or 0)
-            dims = f"{w} × {h}" + (f" · {w * h / 1e6:.1f} Mpx" if w and h else "") if w and h else ""
-            size = file_size(int(info.get("size") or 0), self._app.lang) if info.get("size") else ""
-            lat, lon = exif.get("GPSLatitude"), exif.get("GPSLongitude")
-            self.infoReady.emit(fileid, {
-                "when": when, "name": str(info.get("basename") or ""), "path": str(info.get("filename") or ""),
-                "dims": " · ".join(x for x in (dims, size) if x), "camera": camera,
-                "lens": str(exif.get("LensModel") or ""), "exposure": "  ".join(exposure),
-                "place": short_place(str(info.get("address") or "")), "lat": float(lat) if lat not in (None, "") else 0.0,
-                "lon": float(lon) if lon not in (None, "") else 0.0, "hasGps": lat not in (None, "") and lon not in (None, ""),
-                "people": people, "albums": albums,
-                "description": str(exif.get("Description") or exif.get("ImageDescription") or exif.get("Caption-Abstract") or ""),
-                "taken": datetime.fromtimestamp(taken, timezone.utc).strftime("%Y-%m-%dT%H:%M") if taken else "",
-                # only a photo of another account (an album shared with me) says whose it is
-                "owner": str(info.get("ownername") or "") if str(info.get("owneruid") or "") not in ("", user) else ""})
-        self._job("info", fn, then, quiet=True)
+    def _tell_info(self, fileid, info):
+        """The details as the viewer shows them, the changes on their way included."""
+        store, waiting = self._store, self._pending
+        if store is None:
+            return
+        user = store.user
+        texts, dates = waiting.get("texts") or {}, waiting.get("dates") or {}
+        exif = info.get("exif") if isinstance(info.get("exif"), dict) else {}
+        if fileid in texts:
+            exif = dict(exif, Description=texts[fileid])
+        people = [{"id": str(c.get("id")), "name": c.get("title") or c.get("name") or ""}
+                  for c in (info.get("clusters") or {}).get("recognize", []) if isinstance(c, dict)]
+        albums = [{"id": str(c.get("cluster_id") or ""), "name": c.get("name") or ""}
+                  for c in (info.get("clusters") or {}).get("albums", []) if isinstance(c, dict)]
+        taken = int(number(info.get("datetaken")))
+        if fileid in dates:
+            day, clock = dates[fileid]
+            own = datetime.fromtimestamp(taken, timezone.utc).strftime("%H:%M:%S") if taken else "12:00:00"
+            taken = int(datetime.fromisoformat(f"{day}T{clock or own}+00:00").timestamp())
+        when = ""
+        if taken:
+            moment = datetime.fromtimestamp(taken, timezone.utc)      # the local time it was taken
+            clock = moment.strftime("%H:%M") if self._app.lang != "en" else system.clock12(moment)
+            when = self._app.t["date_at"].replace("%1", self._long_day(moment.date())).replace("%2", clock)
+        make, model = str(exif.get("Make") or "").strip(), str(exif.get("Model") or "").strip()
+        # « NIKON CORPORATION » « NIKON D750 »: the maker once
+        named = make and model and model.lower().split()[0] == make.lower().split()[0]
+        camera = model if named else f"{make} {model}".strip()
+        exposure = []
+        if number(exif.get("FNumber")) > 0:
+            exposure.append(f"ƒ/{number(exif['FNumber']):.3g}")
+        e = number(exif.get("ExposureTime"))
+        if e > 0:
+            exposure.append(f"1/{round(1 / e)} s" if e < 0.5 else f"{e:.3g} s")
+        if exif.get("ISO"):
+            exposure.append(f"ISO {exif['ISO']}")
+        if number(exif.get("FocalLength")) > 0:
+            exposure.append(f"{number(exif['FocalLength']):.3g} mm")
+        if self._app.lang in ("fr", "de"):
+            exposure = [x.replace(".", ",") for x in exposure]
+        w, h = int(number(info.get("w"))), int(number(info.get("h")))
+        size = file_size(int(info.get("size") or 0), self._app.lang) if info.get("size") else ""
+        megapixels = f"{w * h / 1e6:.1f} Mpx"
+        dims = f"{w} × {h} · {megapixels.replace('.', ',') if self._app.lang in ('fr', 'de') else megapixels}" if w and h else ""
+        lat, lon = exif.get("GPSLatitude"), exif.get("GPSLongitude")
+        here = lat not in (None, "") and lon not in (None, "") and (number(lat) != 0 or number(lon) != 0)
+        self.infoReady.emit(fileid, {
+            "when": when, "name": str(info.get("basename") or ""), "path": str(info.get("filename") or ""),
+            "dims": " · ".join(x for x in (dims, size) if x), "camera": camera,
+            "lens": str(exif.get("LensModel") or ""), "exposure": "  ".join(exposure),
+            "place": short_place(str(info.get("address") or "")), "lat": number(lat), "lon": number(lon), "hasGps": here, "loaded": True,
+            "people": people, "albums": albums,
+            "description": str(exif.get("Description") or exif.get("ImageDescription") or exif.get("Caption-Abstract") or ""),
+            "taken": datetime.fromtimestamp(taken, timezone.utc).strftime("%Y-%m-%dT%H:%M") if taken else "",
+            # only a photo of another account (an album shared with me) says whose it is
+            "owner": str(info.get("ownername") or "") if str(info.get("owneruid") or "") not in ("", user) else ""})
 
     def _long_day(self, d):
         months = self._app.t["months_long"].split(",")
@@ -832,9 +959,15 @@ class Library(QObject):
 
     # ---- changes -----------------------------------------------------------------------------------------
     def _mine(self, fileids):
+        """Those of these photos that are the person's: the others (an album shared with them) can only be looked at,
+        and it is said when there is nothing else."""
         if self._store is None:
             return []
-        return [p for p in self._store.photo_rows(fileids) if not p["outside"]]
+        rows = self._store.photo_rows(fileids)
+        mine = [p for p in rows if not p["outside"]]
+        if rows and not mine:
+            self.done.emit("mine", True, self._app.t["not_yours"])
+        return mine
 
     @Slot("QVariantList")
     def toggleFavorite(self, fileids):
@@ -851,8 +984,11 @@ class Library(QObject):
         photos = self._mine(fileids)
         if not photos:
             return
+        ids = [p["fileid"] for p in photos]
+        self._store.hold = (*self._held, *ids)      # first: a sync about to start would send them at once
         numbers = self._store.queue_many("delete", [{"fileid": p["fileid"], "name": p["name"]} for p in photos])
-        self._held.update(zip((p["fileid"] for p in photos), numbers))
+        self._held.update(zip(ids, numbers))
+        self._last_batch = ids
         self._release.start(UNDO_MS)
         self._reload()
         self.stateChanged.emit()
@@ -861,19 +997,28 @@ class Library(QObject):
 
     @Slot()
     def undoDelete(self):
+        """The last deletion, the one the message is about; one made just before it goes on."""
         if self._store is None:
             return
-        for n in self._held.values():
+        back = {f: self._held.pop(f) for f in self._last_batch if f in self._held}
+        self._store.hold = tuple(self._held)       # a sync already running would hide them again
+        for n in back.values():
             self._store.unqueue(n)
-        self._held.clear()
-        self._release.stop()
+        self._last_batch = []
+        if not self._held:
+            self._release.stop()
         self._reload()
         self.stateChanged.emit()
 
-    def _release_held(self):
+    def _let_go(self):
+        self._release.stop()
         self._held.clear()
+        self._last_batch = []
         if self._store is not None:
             self._store.hold = ()
+
+    def _release_held(self):
+        self._let_go()
         self.refresh()
 
     def _album_id(self, name):
@@ -990,10 +1135,20 @@ class Library(QObject):
     def renamePerson(self, pid, new):
         c = self._store.cluster("recognize", pid) if self._store else None
         new = " ".join(str(new).replace("/", "-").split())
-        if not c or not new:
+        if not c or not new or new == c["name"]:
+            return
+        if new.isdigit():                          # the cloud takes a number for an unnamed person
+            self.done.emit("person", False, self._app.t["person_number"])
             return
         self._store.queue("face_rename", id=pid, name=c["name"], dav=c["name"] or pid, new=new)
         self._changed_here()
+
+    @Slot(str, str, result=str)
+    def personNamed(self, name, but):
+        """Another person who already has that name (the cloud keeps one of each): the two are gathered instead."""
+        name = " ".join(str(name).replace("/", "-").split())
+        return next((p["id"] for p in self._lists.get("people", []) if p["name"] and p["id"] != but
+                     and fold(p["name"]) == fold(name)), "")
 
     @Slot(str, str)
     def mergePerson(self, pid, into):
@@ -1065,7 +1220,10 @@ class Library(QObject):
             return
         dayid = (d - date(1970, 1, 1)).days
         clock = str(clock).strip()
-        when = (clock + ":00")[:8] if clock else ""
+        try:
+            when = datetime.strptime(clock, "%H:%M").strftime("%H:%M:00") if clock else ""
+        except ValueError:
+            return
         photos = self._mine(fileids)
         if not photos:
             return
@@ -1095,8 +1253,7 @@ class Library(QObject):
         photos = [p for p in self._mine(fileids) if bool(p.get("archived")) != bool(on)]
         if not photos:
             return
-        if self._store is not None:
-            self._store.set_meta_quiet("members:archive:all", 1)
+        self._store.set_meta_quiet("members:archive:all", 1)
         self._store.queue_many("archive", [{"fileid": p["fileid"], "on": bool(on), "name": p["name"]} for p in photos])
         self._changed_here()
         key = "archived" if on else "unarchived"
@@ -1143,38 +1300,54 @@ class Library(QObject):
         if self._store is None:
             return
         folder = (self._store.folders or ["/Photos"])[0].rstrip("/") or "/Photos"
-        count = 0
-        for raw in paths:
-            path = Path(str(raw).removeprefix("file://"))
-            mime = mimetypes.guess_type(path.name)[0] or ""
-            if not path.is_file() or not mime.startswith(MEDIA):
-                continue
-            try:
-                staged = self._store.stage(path)
-                mtime = int(path.stat().st_mtime)
-            except OSError:
-                continue
-            when = datetime.fromtimestamp(mtime)
-            self._store.queue("upload", staged=staged.name, folder=f"{folder}/{when:%Y}/{when:%m}", name=path.name,
-                              mtime=mtime)
-            count += 1
-        if not count:
-            self.done.emit("import", False, self._app.t["import_none"])
-            return
-        self._changed_here()
-        self.done.emit("import", True, self._app.plural("import_queued", count))
+        paths = [str(p) for p in paths]
+
+        def work(store):                           # a folder read, gigabytes copied: not on the window's thread
+            files, others = media_in(paths)
+            count = unread = 0
+            for path in files:
+                try:
+                    mtime = int(path.stat().st_mtime)
+                    staged = store.stage(path)
+                except OSError:                    # unreadable, or no room left
+                    unread += 1
+                    continue
+                when = datetime.fromtimestamp(mtime)
+                store.queue("upload", staged=staged.name, folder=f"{folder}/{when:%Y}/{when:%m}", name=path.name,
+                            mtime=mtime)
+                count += 1
+                if count % 20 == 0:
+                    self._ran.emit(lambda: self._changed_here() if self._store is store else None)
+            return count, unread, others
+
+        def then(result):
+            count, unread, others = result or (0, len(paths), 0)
+            if count:
+                self._changed_here()
+            if unread:
+                self.done.emit("import", False, self._app.plural("import_unread", unread))
+            elif not count:
+                self.done.emit("import", False, self._app.t["import_none"])
+            if count:
+                text = self._app.plural("import_queued", count)
+                self.done.emit("import", True, text + (" " + self._app.plural("import_skipped", others) if others else ""))
+        self._in_background(work, then)
 
     # ---- things that need the cloud now --------------------------------------------------------------------
-    def _job(self, what, fn, then=None, quiet=False, undo=None):
+    def _job(self, what, fn, then=None, quiet=False, undo=None, pool=None):
+        """fn(api) on a thread, then(its result) on the window's; undo() when it fails, said unless quiet. Nothing of it
+        once the account has changed."""
         api = self.api()
-        if api is None:
+        store = self._store
+        if api is None or store is None:
             return
+        here = lambda call: self._ran.emit(lambda: call() if self._store is store else None)  # noqa: E731
 
         def failed(message):
             if undo:
-                self._ran.emit(undo)
+                here(undo)
             if not quiet:
-                self.done.emit(what, False, message)
+                here(lambda: self.done.emit(what, False, message))
 
         def run():
             try:
@@ -1182,26 +1355,33 @@ class Library(QObject):
             except ApiError as error:
                 failed(self._app.t["error_offline_action"] if error.status == 0 else self._app.t["error_server"])
                 return
+            except OSError as error:               # this computer's disk: full, or not to be written
+                failed(self._app.t["error_disk"].replace("%1", error.strerror or str(error)))
+                return
             except Exception:
-                traceback.print_exc()
+                if self._store is store:
+                    traceback.print_exc()
                 failed(self._app.t["error_server"])
                 return
             finally:
                 api.close()
             if then:
-                self._ran.emit(lambda: then(result))
-        self._side.submit(run)
+                here(lambda: then(result))
+        (pool or self._side).submit(run)
 
     @Slot("QVariantList")
     def shareLink(self, fileids):
         photos = self._mine(fileids)
         if not photos:
             return
+        if len(photos) > LINKS:
+            self.done.emit("share", False, self._app.t["share_too_many"].replace("%1", str(LINKS)))
+            return
         self.done.emit("share", True, self._app.t["share_making"])
         store = self._store
 
         def fn(api):
-            return [api.share_link(store.path_of(api, p["fileid"])) for p in photos[:20]]
+            return [api.share_link(store.path_of(api, p["fileid"])) for p in photos]
 
         def then(urls):
             QGuiApplication.clipboard().setText("\n".join(urls))
@@ -1220,19 +1400,28 @@ class Library(QObject):
 
         def fn(api):
             target.mkdir(parents=True, exist_ok=True)
-            saved = []
+            saved = 0
             for p in photos:
-                dest = target / p["name"]
-                n = 1
+                name = Path(re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", p["name"]) or "photo")      # as Windows wants it too
+                dest, n = target / name, 1
                 while dest.exists():
                     n += 1
-                    dest = target / f"{Path(p['name']).stem} ({n}){Path(p['name']).suffix}"
-                api.download(p["fileid"], dest)
-                saved.append(str(dest))
+                    dest = target / f"{name.stem} ({n}){name.suffix}"
+                try:
+                    api.download(p["fileid"], dest)
+                    saved += 1
+                except ApiError as error:
+                    if error.status == 0 and not saved:
+                        raise
+                    if error.status == 0:
+                        break                      # no network any more: those already there are kept, and said
             return saved
 
         def then(saved):
-            self.done.emit("download", True, self._app.plural("downloaded", len(saved)).replace("%2", str(target)))
+            if saved:
+                self.done.emit("download", True, self._app.plural("downloaded", saved).replace("%2", str(target)))
+            if saved < len(photos):
+                self.done.emit("download", False, self._app.plural("download_missing", len(photos) - saved))
         self._job("download", fn, then)
 
     @Slot()
@@ -1247,16 +1436,49 @@ class Library(QObject):
             return
         path = VIDEOS / f"{p['fileid']}-{p['etag']}{Path(p['name']).suffix or '.mp4'}"
         if path.exists():
+            os.utime(path)
             self.videoReady.emit(fileid, path.as_uri())
             return
+        if self._film == fileid:                   # clicked twice
+            return
+        self._film = fileid
+        self.videoProgress.emit(fileid, 0)
+        told = [0]
+
+        def progress(done, total):
+            percent = int(done * 100 / total) if total else 0
+            if percent > told[0]:
+                told[0] = percent
+                self._ran.emit(lambda: self.videoProgress.emit(fileid, percent) if self._film == fileid else None)
+            return self._film == fileid            # another video asked, or the account gone: this one stops
 
         def fn(api):
+            if self._film != fileid:
+                return ""
             VIDEOS.mkdir(parents=True, exist_ok=True)
             for old in VIDEOS.glob(f"{p['fileid']}-*"):
                 old.unlink(missing_ok=True)
-            api.download(p["fileid"], path)
+            try:
+                api.download(p["fileid"], path, progress)
+            except ApiError as error:
+                if error.status == -1:
+                    return ""
+                raise
+            trim_videos(path)
             return path.as_uri()
-        self._job("video", fn, lambda uri: self.videoReady.emit(fileid, uri))
+
+        def ended(uri=""):
+            if self._film == fileid:
+                self._film = 0
+            self.videoProgress.emit(fileid, -1)
+            if uri:
+                self.videoReady.emit(fileid, uri)
+        self._job("video", fn, ended, undo=ended, pool=self._films)
+
+    @Slot()
+    def stopVideo(self):
+        """The viewer went on to another photo: a video still on its way is not wanted any more."""
+        self._film = 0
 
     @Slot(str)
     def openExternal(self, uri):
@@ -1269,7 +1491,7 @@ class Library(QObject):
         if not a or owner != self._store.user:
             return
         self._job("collaborators", lambda api: api.album_collaborators(name),
-                  lambda people: self.collaboratorsReady.emit(album, self._with_link(people)))
+                  lambda people: self.collaboratorsReady.emit(album, self._with_link(people)), pool=self._shares)
 
     def _with_link(self, people):
         account = self._app.account()
@@ -1289,6 +1511,8 @@ class Library(QObject):
             return
         people = [dict(p.toVariant() if hasattr(p, "toVariant") else p) for p in people]
         self.collaboratorsReady.emit(album, self._with_link(people))
+        self._share_turn += 1
+        turn = self._share_turn                    # one more change since: that one's answer counts, not this one's
 
         def fn(api):
             api.album_set_collaborators(name, people)
@@ -1296,7 +1520,8 @@ class Library(QObject):
 
         def then(fresh):
             fresh = self._with_link(fresh)
-            self.collaboratorsReady.emit(album, fresh)
+            if turn == self._share_turn:
+                self.collaboratorsReady.emit(album, fresh)
             link = next((p for p in fresh if p.get("url")), None)
             if link and not any(p.get("type") == 3 and p.get("url") for p in people):
                 QGuiApplication.clipboard().setText(link["url"])
@@ -1304,15 +1529,15 @@ class Library(QObject):
 
         def undo():
             self.loadCollaborators(album)
-        self._job("share", fn, then, undo=undo)
+        self._job("share", fn, then, undo=undo, pool=self._shares)
 
     @Slot(str)
     def searchPeople(self, term):
         term = str(term).strip()
         if len(term) < 1:
-            self.peopleFound.emit([])
+            self.peopleFound.emit(term, [])
             return
-        self._job("people", lambda api: api.people_search(term), lambda rows: self.peopleFound.emit(rows), quiet=True)
+        self._job("people", lambda api: api.people_search(term), lambda rows: self.peopleFound.emit(term, rows), quiet=True)
 
     @Slot(int, "QVariantMap", bool)
     def saveEdit(self, fileid, change, copy):
@@ -1324,20 +1549,32 @@ class Library(QObject):
         if editing.is_identity(change):
             return
         name, ext = editing.target(p["name"], copy, self._app.t["edited_suffix"])
-        state = editing.state(change)
+        steps = editing.edits(change)
         store = self._store
+        turning = fileid in (self._pending.get("turns") or {})       # its rotation first: the edit is drawn on it
         self.done.emit("edit", True, self._app.t["edit_saving"])
 
         def fn(api):
-            out = api.edit(fileid, name, ext, state)
-            store.pull(api, recheck=[p["dayid"]])
+            if turning:
+                store.push(api, report=lambda *what: self._refused(store, *what))
+            out = api.edit(fileid, name, ext, steps, copy)
+            self._read_again(store, api, p["dayid"])
             return int(out.get("fileid") or fileid)
 
         def then(new):
             self._reload()
             self.editSaved.emit(fileid, new)
             self.done.emit("edit", True, self._app.t["edit_saved"] if new == fileid else self._app.t["edit_saved_copy"])
-        self._job("edit", fn, then)
+        self._job("edit", fn, then, undo=lambda: self.editFailed.emit(fileid, change),
+                  pool=self._pool if turning else None)
+
+    def _read_again(self, store, api, dayid):
+        """The day of a photo the cloud has just written. Failing that, the next sync does it: what was asked is
+        done, it is not said to have failed."""
+        try:
+            store.pull(api, recheck=[dayid])
+        except ApiError:
+            self._ran.emit(self._soon.start)
 
     @Slot(int)
     def revertEdit(self, fileid):
@@ -1353,7 +1590,7 @@ class Library(QObject):
             if not versions:
                 return False
             api.restore_version(versions[0])
-            store.pull(api, recheck=[day])
+            self._read_again(store, api, day)
             return True
 
         def then(ok):
@@ -1375,36 +1612,48 @@ class Library(QObject):
                 self._layout()
         self._job("trash", lambda api: api.trash(), then, quiet=True)
 
-    @Slot("QVariantList")
-    def restore(self, paths):
+    def _from_trash(self, paths, what, call, then):
+        """Gone from the list at once; those the cloud did not take come back to it, and it says so."""
         paths = [str(p) for p in paths]
-        kept = list(self._trash)
-        self._trash = [t for t in self._trash if t["path"] not in paths]
+        if not paths or self._store is None:
+            return
+        before = list(self._trash)
+        self._trash = [t for t in before if t["path"] not in paths]
         self._layout()
         self.changed.emit()
 
         def fn(api):
+            missed = 0
             for path in paths:
-                api.restore(path)
+                try:
+                    call(api, path)
+                except ApiError as error:
+                    if error.status == 0:
+                        raise
+                    missed += 1
+            return missed
+
+        def after(missed):
+            self.loadTrash()
+            if missed:
+                self.done.emit(what, False, self._app.plural("trash_missed", missed))
+            if missed < len(paths):
+                then(len(paths) - missed)
 
         def undo():
-            self._trash = kept
+            self._trash = before
             self._layout()
-        self._job("restore", fn, lambda _: (self.done.emit("restore", True, self._app.plural("restored", len(paths))),
-                                            self.refresh()), undo=undo)
+            self.changed.emit()
+        self._job(what, fn, after, undo=undo)
+
+    @Slot("QVariantList")
+    def restore(self, paths):
+        self._from_trash(paths, "restore", lambda api, path: api.restore(path),
+                         lambda n: (self.done.emit("restore", True, self._app.plural("restored", n)), self.refresh()))
 
     @Slot("QVariantList")
     def purge(self, paths):
-        paths = [str(p) for p in paths]
-        kept = list(self._trash)
-        self._trash = [t for t in self._trash if t["path"] not in paths]
-        self._layout()
-        self.changed.emit()
-
-        def undo():
-            self._trash = kept
-            self._layout()
-        self._job("purge", lambda api: [api.purge(p) for p in paths], undo=undo)
+        self._from_trash(paths, "purge", lambda api, path: api.purge(path), lambda n: None)
 
     # ---- search ------------------------------------------------------------------------------------------
     @Property("QVariantMap", notify=viewChanged)
@@ -1429,7 +1678,7 @@ class Library(QObject):
         """The filters Ornis made of a sentence (or the words themselves): narrowed on the cloud by person,
         place, theme and favourites, then by dates here."""
         plan = {k: (v.toVariant() if hasattr(v, "toVariant") else v) for k, v in dict(plan).items()}
-        filters, chips = {}, []
+        filters, chips, others = {}, [], []
         user = self._store.user if self._store else ""
         for kind, key, list_name in (("people", "recognize", "people"), ("places", "places", "places"),
                                      ("tags", "tags", "tags")):
@@ -1437,6 +1686,9 @@ class Library(QObject):
                 item = next((i for i in self._lists.get(list_name, []) if fold(i.get("name")) == fold(wanted)), None)
                 if item and key not in filters:
                     filters[key] = f"{user}/{item['id']}" if key == "recognize" else item["id"] if key == "places" else item["name"]
+                    chips.append({"kind": kind, "text": item["name"] or self._app.t["person_unnamed"]})
+                elif item and key == "recognize" and f"{user}/{item['id']}" not in (filters[key], *others):
+                    others.append(f"{user}/{item['id']}")      # « Inès et Sam »: the photos of both
                     chips.append({"kind": kind, "text": item["name"] or self._app.t["person_unnamed"]})
         for wanted in plan.get("albums") or []:
             item = next((i for i in self._lists.get("albums", []) + self._lists.get("shared", [])
@@ -1453,8 +1705,10 @@ class Library(QObject):
         first, last = self._day(plan.get("from")), self._day(plan.get("to"))
         if first or last:
             words = self._words()
-            chips.append({"kind": "dates", "text": words.span(layout.day_date(first or last), layout.day_date(last or first))})
-        self._search = {"query": str(plan.get("query") or ""), "chips": chips, "ids": [], "busy": True,
+            chips.append({"kind": "dates", "text": words.span(layout.day_date(first), layout.day_date(last)) if first and last
+                          else self._app.t["search_since" if first else "search_until"].replace(
+                              "%1", self._long_day(layout.day_date(first or last)))})
+        asked = self._search = {"query": str(plan.get("query") or ""), "chips": chips, "ids": [], "busy": True,
                         "ornis": bool(plan.get("ornis"))}
         self._view = "search"
         self._layout()
@@ -1468,23 +1722,26 @@ class Library(QObject):
 
         def fn(api):
             if filters:
-                return store.search(api, filters)
-            return [p["fileid"] for p in self._all]
+                found = store.search(api, filters)
+                for one in others:
+                    both = set(store.search(api, dict(filters, recognize=one)))
+                    found = [f for f in found if f in both]
+                return found
+            return []
 
         def then(ids):
-            if self._view != "search":
+            if self._search is not asked:          # another search since
                 return
-            self._search["ids"] = keep(ids)
-            self._search["busy"] = False
+            asked["ids"] = keep(ids)
+            asked["busy"] = False
             self._layout()
 
         def failed():
-            self._search["busy"] = False
-            ids = [p["fileid"] for p in self._all] if not filters else []
-            self._search["ids"] = keep(ids)
-            self._layout()
+            then([])
         if not filters:
-            then([p["fileid"] for p in self._all] if (first or last) else [])
+            # dates alone; or the words themselves: the photos whose file has that name
+            words_, named = fold(plan.get("query")), first or last
+            then([p["fileid"] for p in self._all if named or (len(words_) >= 3 and words_ in fold(p["name"]))])
             return
         self._job("search", fn, then, undo=failed)
 
@@ -1536,11 +1793,11 @@ class Library(QObject):
 
     @Slot("QVariantList")
     def setFolders(self, folders):
-        folders = [str(f).strip() for f in folders if str(f).strip()]
+        folders = list(dict.fromkeys(str(f).strip() for f in folders if str(f).strip()))
         if not folders or self._store is None:
             return
-        value = ";".join(folders)
-        before = self._store.meta("timeline_path") or ""
+        value, store = ";".join(folders), self._store
+        before = store.meta("timeline_path") or ""
         self._store.set_meta("timeline_path", value)
         self.changed.emit()
         self.foldersReady.emit({"folders": folders, "suggest": ""})
@@ -1549,21 +1806,35 @@ class Library(QObject):
             api.set_config("timelinePath", value)
 
         def undo():
-            self._store.set_meta("timeline_path", before)
+            store.set_meta("timeline_path", before)
             self.changed.emit()
             self.loadFolders()
         self._job("folders", fn, lambda _: self.refresh(), undo=undo)
 
-    @Slot(result=str)
-    def cacheSize(self):
+    @Slot()
+    def readCache(self):
+        """What the pictures and videos kept take on the disk (tens of thousands of files: read behind)."""
         from photos_core import thumbs
-        total = sum(p.stat().st_size for p in thumbs.ROOT.rglob("*") if p.is_file()) if thumbs.ROOT.exists() else 0
-        total += sum(p.stat().st_size for p in VIDEOS.glob("*") if p.is_file()) if VIDEOS.exists() else 0
-        return cloud.format_bytes(total, self._app.lang)
+
+        def work(_store):
+            total = 0
+            for root in (thumbs.ROOT, VIDEOS):
+                for path in root.rglob("*") if root.exists() else []:
+                    try:
+                        total += path.stat().st_size if path.is_file() else 0
+                    except OSError:
+                        pass
+            return total
+        self._in_background(work, lambda total: self.cacheRead.emit(cloud.format_bytes(total or 0, self._app.lang)))
 
     @Slot()
     def clearCache(self):
-        import shutil
-        self._thumbs.forget()
-        shutil.rmtree(VIDEOS, ignore_errors=True)
-        self.done.emit("cache", True, self._app.t["cache_cleared"])
+        def work(_store):
+            self._thumbs.forget()
+            shutil.rmtree(VIDEOS, ignore_errors=True)
+
+        def then(_):
+            self.done.emit("cache", True, self._app.t["cache_cleared"])
+            self.readCache()
+        self._film = 0
+        self._in_background(work, then)

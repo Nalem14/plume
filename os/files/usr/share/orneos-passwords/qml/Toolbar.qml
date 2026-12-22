@@ -17,7 +17,7 @@ Rectangle {
 
     signal opened(string category)
     // sent in a blink, usually: the line only shows when it lasts
-    readonly property bool sending: vault.online && vault.pending > 0
+    readonly property bool sending: vault.online && vault.syncing && vault.pending > 0
     property bool slow: false
     onSendingChanged: { slow = false; if (sending) slowly.restart(); else slowly.stop() }
     Timer { id: slowly; interval: 700; onTriggered: bar.slow = true }
@@ -92,6 +92,7 @@ Rectangle {
                 RotationAnimation on rotation { running: parent.visible; from: 0; to: 360; duration: 1100; loops: Animation.Infinite }
             }
             Text {
+                textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
                 text: vault.refreshing ? app.t.refreshing : app.plural("sending", vault.pending)
                 font.family: "JetBrains Mono"; font.pixelSize: 12
@@ -125,6 +126,7 @@ Rectangle {
                 }
                 Text {
                     id: statusText
+                    textFormat: Text.PlainText
                     anchors.verticalCenter: parent.verticalCenter
                     text: (vault.pending > 0 ? app.t.offline_pending.replace("%1", vault.pending) : app.t.offline)
                           + (vault.syncedAt ? " · " + app.t.synced_at.replace("%1", app.ago(vault.syncedAt)) : "")

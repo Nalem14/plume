@@ -13,6 +13,7 @@ import os
 import secrets
 import shutil
 import subprocess
+import time
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -24,6 +25,14 @@ VAULT = DATA / "passwords.vault"
 KEY_FILE = DATA / "passwords.key"
 FOLDER, WALLET = "Orneos", "kdewallet"
 MAGIC = b"ORNPW1"
+
+
+class Locked(Exception):
+    """The vault is there, its key cannot be read right now (wallet closed, refused)."""
+
+
+_keys = {}          # user → (key, when): asked again after a while, not at each change (each asks another process)
+KEEP = 300
 
 
 def _entry(user):
@@ -66,9 +75,10 @@ def _write_private(path, data: bytes):
 
 def _key_from_file(user):
     try:
-        return base64.b64decode(json.loads(KEY_FILE.read_text(encoding="utf-8")).get(user.lower(), ""))
-    except (OSError, ValueError, json.JSONDecodeError):
+        key = base64.b64decode(json.loads(KEY_FILE.read_text(encoding="utf-8")).get(user.lower(), ""))
+    except (OSError, ValueError, AttributeError, TypeError):
         return b""
+    return key if len(key) == 32 else b""
 
 
 def _key_to_file(user, key):
@@ -104,6 +114,16 @@ def _wallet_read(tool, user):
 def key_for(user, create=True):
     """The vault key of this account (32 bytes), made the first time. None when the wallet cannot be read
     right now (closed, refused): the vault waits rather than starting a new one over the old."""
+    kept = _keys.get(user)
+    if kept and time.monotonic() - kept[1] < KEEP:
+        return kept[0]
+    key = _key_for(user, create)
+    if key:
+        _keys[user] = (key, time.monotonic())
+    return key
+
+
+def _key_for(user, create):
     tool = _wallet()
     ring = None if tool else _keychain()
     if tool or ring:
@@ -159,7 +179,16 @@ def load(user, path=None):
     except OSError:
         return None
     key = key_for(user, create=False)
+    if not key and _asleep(user):
+        raise Locked
     return decrypt(key, user, blob) if key else None
+
+
+def _asleep(user):
+    """True when the wallet did not answer (not when it says it has no key)."""
+    tool = _wallet()
+    ring = None if tool else _keychain()
+    return bool(tool or ring) and (_wallet_read(tool, user) if tool else _keychain_read(ring, user))[0] == "error"
 
 
 def save(user, payload, path=None):
@@ -172,6 +201,7 @@ def save(user, payload, path=None):
 
 def forget(path=None):
     """Signed out, or another account: the copy goes (the cloud keeps everything)."""
+    _keys.clear()
     try:
         (path or VAULT).unlink()
     except OSError:

@@ -27,7 +27,7 @@ Popup {
     background: Item {}
     Connections {
         target: meet
-        enabled: viewer.opened
+        enabled: viewer.visible          // (the picture may be here before the opening's animation ends)
         function onFileReady(id, url) { if (id === String(viewer.file.id)) viewer.original = url }
     }
 
@@ -65,9 +65,9 @@ Popup {
             Keys.onLeftPressed: viewer.step(-1)
             Keys.onRightPressed: viewer.step(1)
             OButton { anchors.left: parent.left; anchors.leftMargin: 12; anchors.verticalCenter: parent.verticalCenter
-                      kind: "secondary"; iconName: "arrow"; rotation: 180; onClicked: viewer.step(-1) }
+                      kind: "secondary"; iconName: "arrow"; rotation: 180; tip: app.t.img_previous; onClicked: viewer.step(-1) }
             OButton { anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter
-                      kind: "secondary"; iconName: "arrow"; onClicked: viewer.step(1) }
+                      kind: "secondary"; iconName: "arrow"; tip: app.t.img_next; onClicked: viewer.step(1) }
         }
         MeetMenu {
             id: actions

@@ -174,41 +174,65 @@ class Highlighter(QSyntaxHighlighter):
             while it.hasNext():
                 m = it.next()
                 self._paint(m.capturedStart(), m.capturedLength(), role)
-        spans = []                                            # strings found, so a « # » inside one is no comment
-        for rx, role in self._rules:
-            if role == "string":
-                it = rx.globalMatch(text)
-                while it.hasNext():
-                    m = it.next()
-                    spans.append((m.capturedStart(), m.capturedEnd()))
+        # positions are Qt's (UTF-16): an emoji counts for two, so it does in what Python searches too
+        flat = re.sub("[\U00010000-\U0010ffff]", "\ufffc\ufffc", text)
+        spans = []                                            # strings found, so a « # » or « /* » inside one is no comment
+        if self._fam not in ("html", "md", "css"):            # (an apostrophe of the text there opens no string)
+            for rx, role in self._rules:
+                if role == "string":
+                    it = rx.globalMatch(text)
+                    while it.hasNext():
+                        m = it.next()
+                        spans.append((m.capturedStart(), m.capturedEnd()))
+        lines = []                                            # where « // » or « # » could start a comment
         if self._line is not None:
             it = self._line.globalMatch(text)
             while it.hasNext():
-                m = it.next()
-                at = m.capturedStart()
-                if not any(a < at < b for a, b in spans):
-                    self._paint(at, len(text) - at, "comment")
-                    break
-        self.setCurrentBlockState(0)
-        self._span(text, self._start, self._end, 1, "comment")
-        if self._triple:
-            self._span(text, '"""', '"""', 2, "string")
-            self._span(text, "'''", "'''", 3, "string")
+                lines.append(it.next().capturedStart())
+            # one match takes the whole rest of the line: the next ones, for a line whose first is inside a string
+            at = lines[0] if lines else -1
+            while at >= 0:
+                m = self._line.match(text, at + 1)
+                at = m.capturedStart() if m.hasMatch() else -1
+                if at >= 0:
+                    lines.append(at)
 
-    def _span(self, text, opener, closer, state, role):
-        """A span that may run over several lines (/* … */, <!-- … -->, triple quotes): the block's state says
-        whether the previous line left one open."""
-        if not opener:
-            return
-        at = 0 if self.previousBlockState() == state else text.find(opener)
-        skip = 0 if self.previousBlockState() == state else len(opener)
-        while at >= 0:
-            end = text.find(closer, at + skip)
+        def free(at):
+            return not any(a < at < b for a, b in spans)
+
+        # one pass from the left: what opens first wins (a block, a triple quote, or a comment to the end of the line)
+        openers = [(self._start, self._end, 1, "comment")] if self._start else []
+        if self._triple:
+            openers += [('"""', '"""', 2, "string"), ("'''", "'''", 3, "string")]
+        self.setCurrentBlockState(0)
+        pos = 0
+        for _o, closer, state, role in openers:
+            if self.previousBlockState() == state:            # left open by the line before
+                end = flat.find(closer)
+                pos = len(flat) if end < 0 else end + len(closer)
+                self._paint(0, pos, role)
+                if end < 0:
+                    self.setCurrentBlockState(state)
+                    return
+        while pos < len(flat):
+            best = None
+            for opener, closer, state, role in openers:
+                at = flat.find(opener, pos)
+                while at >= 0 and not free(at):
+                    at = flat.find(opener, at + 1)
+                if at >= 0 and (best is None or at < best[0]):
+                    best = (at, opener, closer, state, role)
+            line = next((at for at in sorted(set(lines)) if at >= pos and free(at)), -1)
+            if line >= 0 and (best is None or line < best[0]):
+                self._paint(line, len(flat) - line, "comment")
+                return
+            if best is None:
+                return
+            at, opener, closer, state, role = best
+            end = flat.find(closer, at + len(opener))
             if end < 0:
                 self.setCurrentBlockState(state)
-                self._paint(at, len(text) - at, role)
+                self._paint(at, len(flat) - at, role)
                 return
-            length = end - at + len(closer)
-            self._paint(at, length, role)
-            at = text.find(opener, at + length)
-            skip = len(opener)
+            pos = end + len(closer)
+            self._paint(at, pos - at, role)

@@ -4,8 +4,10 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "components"
+import "components/safe.js" as Safe
 
 ODialog {
+    guard: true
     id: dialog
     readonly property var c: theme.c
     property string kind: ""             // plan | breakdown | extract
@@ -22,6 +24,7 @@ ODialog {
 
     function start(k, taskKey) {
         kind = k
+        request = -1                         // an answer still on its way is for the one before
         key = taskKey || ""
         result = null; error = ""; working = false
         open()
@@ -50,6 +53,7 @@ ODialog {
     }
 
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t["ornis_" + dialog.kind + "_lead"] || ""
         wrapMode: Text.WordWrap
@@ -65,8 +69,27 @@ ODialog {
         visible: dialog.kind === "extract" && dialog.result === null
         placeholderText: app.t.ornis_extract_placeholder
     }
+    Text {
+        textFormat: Text.PlainText
+        Layout.fillWidth: true
+        visible: pasted.visible && pasted.text.length > ornis.limit
+        text: app.t.ornis_long.replace("%1", Number(ornis.limit).toLocaleString(Qt.locale(), "f", 0))
+        wrapMode: Text.WordWrap
+        font.family: "Schibsted Grotesk"; font.pixelSize: 13
+        color: dialog.c.saffronInk
+    }
+    Text {
+        textFormat: Text.PlainText
+        Layout.fillWidth: true
+        visible: dialog.isList && dialog.result.length === 0
+        text: app.t.ornis_none
+        wrapMode: Text.WordWrap
+        font.family: "Schibsted Grotesk"; font.pixelSize: 14
+        color: dialog.c.text
+    }
     OrnisThinking { visible: dialog.working }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         visible: dialog.error !== ""
         text: dialog.error
@@ -79,7 +102,7 @@ ODialog {
         Text {
             Layout.fillWidth: true
             visible: typeof dialog.result === "string"
-            text: typeof dialog.result === "string" ? dialog.result : ""
+            text: typeof dialog.result === "string" ? Safe.noPictures(dialog.result) : ""
             textFormat: Text.MarkdownText
             wrapMode: Text.WordWrap
             lineHeight: 1.3
@@ -88,7 +111,7 @@ ODialog {
         }
     }
     OrnisAnswer {
-        visible: dialog.isList
+        visible: dialog.isList && dialog.result.length > 0
         Repeater {
             model: dialog.isList ? dialog.result : []
             AbstractButton {
@@ -110,6 +133,7 @@ ODialog {
                         Icon { anchors.centerIn: parent; visible: !!dialog.picked[item.index]; name: "check"; size: 12; color: dialog.c.actionText }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: typeof item.modelData === "string" ? item.modelData : item.modelData.title + (item.modelData.due ? "  ·  " + app.dateLabel(item.modelData.due) : "")
                         elide: Text.ElideRight
@@ -121,6 +145,7 @@ ODialog {
         }
     }
     Text {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         text: app.t["ornis_privacy_" + dialog.kind] + (ornis.quota.percent !== undefined ? "  ·  " + app.t.ornis_quota_used.replace("%1", ornis.quota.percent) : "")
         wrapMode: Text.WordWrap

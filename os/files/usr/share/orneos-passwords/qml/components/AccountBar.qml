@@ -50,6 +50,7 @@ Item {
                 spacing: 8
                 Icon { Layout.leftMargin: 10; name: bar.offer && bar.offer.icon ? bar.offer.icon : "gift"; size: 16; color: bar.c.saffron }
                 Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: bar.offer ? bar.offer.headline : ""
                     font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -94,6 +95,7 @@ Item {
                     implicitWidth: 30; implicitHeight: 30; radius: 15
                     color: bar.c.text
                     Text {
+                        textFormat: Text.PlainText
                         anchors.centerIn: parent
                         text: bar.initials
                         font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -121,6 +123,7 @@ Item {
                     Layout.fillWidth: true
                     spacing: 0
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: bar.name || bar.email
                         font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
@@ -128,6 +131,7 @@ Item {
                         elide: Text.ElideRight
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true
                         visible: bar.name !== "" && (bar.detail || bar.email) !== ""
                         text: bar.detail || bar.email

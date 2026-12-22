@@ -43,10 +43,14 @@ Popup {
     // another conversation opened (a link, a call), or this one gone: these settings are no longer its
     Connections {
         target: meet
-        enabled: dialog.opened
+        enabled: dialog.visible
         function onRoomChanged() { if (meet.current !== dialog.token) dialog.close() }
     }
 
+    // what is typed is kept when the window closes or another page opens, and only for the conversation it is about; what
+    // comes from the cloud meanwhile never replaces it
+    signal leaving()
+    onAboutToHide: leaving()
     parent: Overlay.overlay
     anchors.centerIn: parent
     modal: true
@@ -328,11 +332,20 @@ Popup {
                         OTextField {
                             Layout.fillWidth: true
                             visible: dialog.mod && dialog.room.type !== 1 && dialog.room.type !== 6
-                            text: dialog.room.name || ""
+                            id: roomName
+                            readonly property string known: dialog.room.name || ""
+                            property string from: known
+                            text: from
+                            onKnownChanged: if (!activeFocus || text === from) { from = known; text = known }
+                            function save() {
+                                if (visible && meet.current === dialog.token && text.trim() && text.trim() !== from) { from = text.trim(); meet.rename(from) }
+                            }
+                            Connections { target: dialog; function onLeaving() { roomName.save() } }
+                            Component.onDestruction: save()
                             font.pixelSize: 17; font.weight: Font.DemiBold
                             placeholderText: app.t.rs_name
                             Accessible.name: app.t.rs_name
-                            onEditingFinished: if (text.trim() && text !== dialog.room.name) meet.rename(text)
+                            onEditingFinished: save()
                         }
                         Text {
                             Layout.fillWidth: true
@@ -384,7 +397,7 @@ Popup {
                                     color: swatch.modelData ? "#" + swatch.modelData : dialog.c.tint
                                     border.width: dialog.emojiColor === swatch.modelData ? 2 : 0
                                     border.color: dialog.c.text
-                                    Text { anchors.centerIn: parent; visible: !swatch.modelData; text: "A"; font.pixelSize: 11; font.weight: Font.DemiBold; color: dialog.c.tintText }
+                                    Text { textFormat: Text.PlainText; anchors.centerIn: parent; visible: !swatch.modelData; text: "A"; font.pixelSize: 11; font.weight: Font.DemiBold; color: dialog.c.tintText }
                                 }
                             }
                         }
@@ -401,14 +414,23 @@ Popup {
                     Layout.fillWidth: true
                     Layout.margins: 4
                     Layout.minimumHeight: 84
-                    text: dialog.room.description || ""
+                    readonly property string known: dialog.room.description || ""
+                    property string from: known
+                    text: from
+                    onKnownChanged: if (!activeFocus || text === from) { from = known; text = known }
+                    function save() {
+                        if (!readOnly && meet.current === dialog.token && text !== from) { from = text; meet.setDescription(text.slice(0, 2000)) }
+                    }
+                    Connections { target: dialog; function onLeaving() { description.save() } }
+                    Component.onDestruction: save()
                     readOnly: !dialog.mod
                     placeholderText: app.t.add_description
                     wrapMode: TextArea.Wrap
                     font.pixelSize: 14
-                    onEditingFinished: if (text !== (dialog.room.description || "")) meet.setDescription(text.slice(0, 2000))
+                    onEditingFinished: save()
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: description.activeFocus
                     Layout.alignment: Qt.AlignRight
                     Layout.rightMargin: 8; Layout.bottomMargin: 4
