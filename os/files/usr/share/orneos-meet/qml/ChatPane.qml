@@ -741,13 +741,21 @@ Rectangle {
             // the very end, once more when they have
             function toEnd() {
                 meet.tally("list toEnd")
-                Qt.callLater(() => {
-                    positionViewAtEnd()
-                    contentY = Math.max(originY - topMargin, originY + contentHeight + bottomMargin - height)
-                    settle.restart()
-                })
+                Qt.callLater(() => { atEnd(); settle.restart() })
             }
-            Timer { id: settle; interval: 120; onTriggered: if (list.stick) list.contentY = Math.max(list.originY - list.topMargin, list.originY + list.contentHeight + list.bottomMargin - list.height) }
+            // The end, in one move and from the last row itself. positionViewAtEnd() at every call stopped above
+            // bottomMargin: a row came in at the top, went out with the 12 px added after it, the height the list
+            // guesses changed both times and called toEnd() again: rows made and dropped without end, Plume frozen
+            // (« Note à soi-même », 22/12). Already at the end: nothing moves
+            function atEnd() {
+                if (count < 1) return
+                if (!itemAtIndex(count - 1)) positionViewAtEnd()
+                const last = itemAtIndex(count - 1)
+                const end = last ? last.y + last.height : originY + contentHeight
+                const y = Math.max(originY - topMargin, end + bottomMargin - height)
+                if (Math.abs(contentY - y) >= 0.5) contentY = y
+            }
+            Timer { id: settle; interval: 120; onTriggered: if (list.stick) list.atEnd() }
             Connections {
                 target: meet
                 function onRoomChanged() {

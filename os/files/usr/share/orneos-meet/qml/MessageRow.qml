@@ -197,8 +197,8 @@ Item {
 
             ColumnLayout {
                 id: bubbleColumn
-                Layout.maximumWidth: row.channel ? Math.min(row.width - (row.compact ? 16 : 36) - 48, 920)
-                                                 : Math.min(row.width * (row.compact ? 0.86 : 0.72), 680)
+                Layout.maximumWidth: Math.floor(row.channel ? Math.min(row.width - (row.compact ? 16 : 36) - 48, 920)
+                                                            : Math.min(row.width * (row.compact ? 0.86 : 0.72), 680))
                 Layout.alignment: row.onRight ? Qt.AlignRight : Qt.AlignLeft
                 spacing: row.channel ? 2 : 3
 
@@ -567,9 +567,10 @@ Item {
                         TextEdit {
                             visible: !row.blocks && !row.carded && text !== "" && row.m.html !== "" && (row.m.gif === "" || gifImage.status === AnimatedImage.Error)
                             Layout.fillWidth: true
-                            Layout.preferredWidth: Math.min(implicitWidth, bubbleColumn.Layout.maximumWidth - (bubble.flat ? 0 : 24))
+                            Layout.preferredWidth: Math.min(Math.ceil(implicitWidth), bubbleColumn.Layout.maximumWidth - (bubble.flat ? 0 : 24))
                             // wrapped from the start at the width the layout will give it: the row has its height
                             // when the list makes it (EmbedCard says why)
+                            // whole pixels: the layout rounds 376.2 to 376, one word went to a second line, then back
                             width: Layout.preferredWidth
                             text: row.m.deleted ? "<i>" + app.t.deleted_message + "</i>" : row.blocks ? "" : row.paint(row.m.html)
                             textFormat: TextEdit.RichText
@@ -588,7 +589,7 @@ Item {
                         TextEdit {
                             visible: row.carded && !!row.card.html          // a rich text's « text » is never empty
                             Layout.fillWidth: true
-                            Layout.preferredWidth: Math.min(implicitWidth, bubbleColumn.Layout.maximumWidth - (bubble.flat ? 0 : 24))
+                            Layout.preferredWidth: Math.min(Math.ceil(implicitWidth), bubbleColumn.Layout.maximumWidth - (bubble.flat ? 0 : 24))
                             width: Layout.preferredWidth
                             text: row.carded && row.card.html ? row.paint(row.card.html) : ""
                             textFormat: TextEdit.RichText
@@ -678,9 +679,9 @@ Item {
                             id: linkText
                             Layout.fillWidth: true; Layout.leftMargin: 10
                             spacing: 2
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; width: linkCard.textWidth; text: linkCard.info.site || ""; font.pixelSize: 11; color: row.c.faint; elide: Text.ElideRight }
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; width: linkCard.textWidth; text: linkCard.info.title || ""; font.pixelSize: 13; font.weight: Font.DemiBold; color: row.c.text; elide: Text.ElideRight; maximumLineCount: 2; wrapMode: Text.Wrap }
-                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; width: linkCard.textWidth; visible: text !== ""; text: linkCard.info.text || ""; font.pixelSize: 12; color: row.c.muted; elide: Text.ElideRight; maximumLineCount: 2; wrapMode: Text.Wrap }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; Layout.preferredWidth: linkCard.textWidth; width: linkCard.textWidth; text: linkCard.info.site || ""; font.pixelSize: 11; color: row.c.faint; elide: Text.ElideRight }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; Layout.preferredWidth: linkCard.textWidth; width: linkCard.textWidth; text: linkCard.info.title || ""; font.pixelSize: 13; font.weight: Font.DemiBold; color: row.c.text; elide: Text.ElideRight; maximumLineCount: 2; wrapMode: Text.Wrap }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; Layout.preferredWidth: linkCard.textWidth; width: linkCard.textWidth; visible: text !== ""; text: linkCard.info.text || ""; font.pixelSize: 12; color: row.c.muted; elide: Text.ElideRight; maximumLineCount: 2; wrapMode: Text.Wrap }
                         }
                         Image {
                             id: linkPicture
