@@ -1,6 +1,7 @@
-"""The cloud's Notes app (API v1), with the app password of Orneos Connect, plus the two things it does not
-offer: the notes deleted recently (the Files trash: a note is a Markdown file in the Notes folder), and a
-note shared by a public link or with people of the cloud (the sharing API, on the note's file).
+"""The cloud's Notes app (API v1), with the app password of Orneos Connect, plus what it does not offer: the looks
+and links of a note (our own app of the cloud, OWN, shared with Notes on the web), the notes deleted recently (the
+Files trash: a note is a Markdown file in the Notes folder), and a note shared by a public link or with people of the
+cloud (the sharing API, on the note's file).
 
 Notes are files: a note's id is its file id, its title its file name, its category the folder it is in, and
 its ETag changes with its content. A change sent with If-Match is refused (412) when the cloud's copy moved.
@@ -14,6 +15,7 @@ import xml.etree.ElementTree as ET
 from base64 import b64encode
 
 BASE = "/index.php/apps/notes/api/v1"
+OWN = "/index.php/apps/orneos_notes/api"
 D, NC, OC = "DAV:", "http://nextcloud.com/ns", "http://owncloud.org/ns"
 
 
@@ -102,7 +104,20 @@ class Api:
         data, _ = self.call("GET", f"/notes/{int(note_id)}")
         return data
 
-    def create(self, note):
+    own = None                   # our app of the cloud (OWN) is there for this account: None as long as nobody asked
+
+    def create(self, note, key=""):
+        """A new note. Our own route when the account has it: written in one go (the Notes app writes the file twice and,
+        when it is read in between, leaves an empty twin), and the same key never makes a second one."""
+        if self.own is not False:
+            try:
+                return self.mine("POST", "/notes", {"title": note["title"], "content": note["content"], "key": key,
+                                                    "category": note["category"], "favorite": bool(note["favorite"]),
+                                                    "modified": int(note["modified"] or 0)})
+            except ApiError as error:
+                if error.status not in (404, 405):
+                    raise
+                self.own = False
         data, _ = self.call("POST", "/notes", {"title": note["title"], "content": note["content"],
                                                "category": note["category"], "favorite": bool(note["favorite"]),
                                                "modified": int(note["modified"] or 0)})
@@ -123,6 +138,67 @@ class Api:
         except ApiError as error:
             if error.status != 404:
                 raise
+
+    # ---- what the cloud keeps of a note beside its text: colour, paper, links of its margin, preferences ------------
+    def mine(self, method, path, body=None):
+        """Our app of the cloud (orneos_notes). 404: this account does not have it (yet)."""
+        status, headers, raw = self.request(method, OWN + path, json.dumps(body) if body is not None else None,
+                                            {"Content-Type": "application/json"} if body is not None else None)
+        try:
+            data = json.loads(raw) if raw else None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            data = None
+        if status >= 300 or data is None:
+            # a page instead of an answer (a redirection to the site): the app is not there
+            raise ApiError(404 if status < 400 else status, str(data.get("message") or "") if isinstance(data, dict) else "", data)
+        self.own = True
+        return data
+
+    def state(self):
+        """{prefs, notes: {id: look}, settings}."""
+        data = self.mine("GET", "/state")
+        return data if isinstance(data, dict) else {}
+
+    def set_prefs(self, prefs):
+        return self.mine("PUT", "/prefs", {"prefs": prefs})
+
+    def set_look(self, note_id, patch):
+        return self.mine("PUT", f"/notes/{int(note_id)}", {"data": patch})
+
+    def created(self, ids):
+        """{id: when the note was made} (the Notes app only says when it changed)."""
+        data = self.mine("POST", "/created", {"ids": [int(i) for i in ids]})
+        return {int(k): int(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+    def _form(self, path, field, name, data, content_type, extra=None):
+        boundary = "orneos" + uuid.uuid4().hex
+        parts = b"".join(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode()
+                         for k, v in (extra or {}).items())
+        body = (parts + f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\n"
+                f"Content-Type: {content_type}\r\n\r\n".encode() + data + f"\r\n--{boundary}--\r\n".encode())
+        status, _, raw = self.request("POST", path, body, {"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        try:
+            answer = json.loads(raw) if raw else {}
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            answer = {}
+        if status >= 300:
+            raise ApiError(status if status >= 400 else 404, "", answer)
+        return answer
+
+    def photo(self, data, content_type="image/jpeg"):
+        """The words of a photo, read by Ornis: the id of the task to follow."""
+        return int(self._form(OWN + "/ornis/photo", "photo", "photo.jpg", data, content_type).get("task") or 0)
+
+    def forget_photo(self, task):
+        try:
+            self.mine("DELETE", f"/ornis/photo/{int(task)}")
+        except ApiError:
+            pass                               # the cloud drops it by itself a little later
+
+    def transcribe(self, data, name="audio.ogg", content_type="audio/ogg", language=""):
+        answer = self._form("/ocs/v2.php/apps/orneos/api/v1/ornis/transcribe?format=json", "audio", name, data, content_type,
+                            {"language": language} if language else None)
+        return str((((answer.get("ocs") or {}).get("data") or {}).get("text")) or "").strip()
 
     # ---- attachments (images shown in a note, kept in the folder .attachments.<id> beside it) ----------------
     def upload(self, note_id, name, data, content_type="application/octet-stream"):
@@ -227,7 +303,20 @@ class Api:
             raise ApiError(status, "trash item")
         return raw.decode("utf-8", "replace")
 
-    def restore(self, href):
+    def mkdir(self, notes_path, category):
+        """The folders of a category, made when they are not there."""
+        at = f"/remote.php/dav/files/{urllib.parse.quote(self.user)}"
+        for part in ((notes_path or "Notes").strip("/") + "/" + category.strip("/")).split("/"):
+            at += "/" + urllib.parse.quote(part, safe="")
+            status, _, _ = self._dav("MKCOL", at)
+            if status not in (201, 405):
+                raise ApiError(status, "folder")
+
+    def restore(self, href, category="", notes_path="Notes"):
+        """Its folder first: Notes removes a folder left empty, and the trash puts back what has no folder any more at
+        the root of the files, out of the notes."""
+        if category:
+            self.mkdir(notes_path, category)
         path = urllib.parse.urlsplit(href).path
         name = path.rstrip("/").rsplit("/", 1)[-1]
         target = f"{self.server}/remote.php/dav/trashbin/{urllib.parse.quote(self.user)}/restore/{name}"
@@ -240,22 +329,6 @@ class Api:
         if status not in (200, 204, 404):
             raise ApiError(status, "purge")
 
-    # ---- a public link (read only) to one note --------------------------------------------------------------
-    def share_link(self, internal_path):
-        """The URL of a read-only public link to the note's file (an existing one is reused)."""
-        query = urllib.parse.urlencode({"path": internal_path, "reshares": "false"})
-        status, _, raw = self.request("GET", f"/ocs/v2.php/apps/files_sharing/api/v1/shares?{query}&format=json")
-        if status == 200:
-            for share in ((json.loads(raw or b"{}").get("ocs") or {}).get("data") or []):
-                if int(share.get("share_type", -1)) == 3 and share.get("url"):
-                    return share["url"]
-        form = urllib.parse.urlencode({"path": internal_path, "shareType": 3, "permissions": 1})
-        status, _, raw = self.request("POST", "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json", form,
-                                      {"Content-Type": "application/x-www-form-urlencoded"})
-        if status >= 400:
-            raise ApiError(status, "share")
-        return ((json.loads(raw or b"{}").get("ocs") or {}).get("data") or {}).get("url") or ""
-
     # ---- sharing with people of the cloud (the sharing API, on the note's file, as in the cloud) ---------------
     SHARES = "/ocs/v2.php/apps/files_sharing/api/v1/shares"
     PEOPLE = (0, 1, 4, 7)            # an account, a group, an e-mail address, a team
@@ -265,7 +338,12 @@ class Api:
         status, _, raw = self.request(method, path + ("&" if "?" in path else "?") + "format=json", body,
                                       {"Content-Type": "application/x-www-form-urlencoded"} if body else None)
         if status >= 400:
-            raise ApiError(status, "share")
+            # what the cloud says of it, in the account's language (« ce mot de passe est trop courant »)
+            try:
+                told = str(((json.loads(raw or b"{}").get("ocs") or {}).get("meta") or {}).get("message") or "")
+            except (json.JSONDecodeError, UnicodeDecodeError, AttributeError):
+                told = ""
+            raise ApiError(status, told or "share", {"told": told} if told else None)
         try:
             return (json.loads(raw or b"{}").get("ocs") or {}).get("data")
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -300,6 +378,52 @@ class Api:
         return self._ocs("POST", self.SHARES, {"path": internal_path, "shareType": int(share_type),
                                                "shareWith": share_with, "permissions": 3 if editable else 1})
 
+    def public_link(self, internal_path):
+        """The note's public link as the cloud has it (its token, rights, password, expiry), None without one."""
+        query = urllib.parse.urlencode({"path": internal_path, "reshares": "false"})
+        return next((s for s in self._ocs("GET", f"{self.SHARES}?{query}") or [] if isinstance(s, dict) and int(s.get("share_type", -1)) == 3), None)
+
+    def add_public(self, internal_path):
+        return self._ocs("POST", self.SHARES, {"path": internal_path, "shareType": 3, "permissions": 1})
+
+    def set_share(self, share_id, form):
+        return self._ocs("PUT", f"{self.SHARES}/{urllib.parse.quote(str(share_id))}", form)
+
+    # ---- Meet and the Kanban, as the web app calls them ----------------------------------------------------------
+    def rooms(self):
+        """[{token, name, person}] of the conversations one can write in, the last active first."""
+        found = [r for r in self._ocs("GET", "/ocs/v2.php/apps/spreed/api/v4/room") or [] if isinstance(r, dict)
+                 and not r.get("readOnly") and int(r.get("type") or 0) < 4 and (r.get("permissions") is None or int(r["permissions"]) & 128)]
+        return [{"token": str(r["token"]), "name": str(r.get("displayName") or r.get("name") or ""), "person": int(r["type"]) == 1}
+                for r in sorted(found, key=lambda r: -int(r.get("lastActivity") or 0))]
+
+    def talk_to(self, uid):
+        """The conversation with this person (the one there is, or a new one): its token."""
+        return str((self._ocs("POST", "/ocs/v2.php/apps/spreed/api/v4/room", {"roomType": 1, "invite": uid}) or {}).get("token") or "")
+
+    def say(self, token, text):
+        return self._ocs("POST", f"/ocs/v2.php/apps/spreed/api/v1/chat/{urllib.parse.quote(token)}", {"message": text})
+
+    def _deck(self, method, path, body=None):
+        status, _, raw = self.request(method, "/index.php/apps/deck" + path, json.dumps(body) if body is not None else None,
+                                      {"Content-Type": "application/json"} if body is not None else None)
+        if status >= 300:
+            raise ApiError(status, "kanban")
+        try:
+            return json.loads(raw or b"null")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise ApiError(502, "kanban") from None
+
+    def boards(self):
+        return [b for b in self._deck("GET", "/boards") or [] if not b.get("archived") and not b.get("deletedAt")
+                and (b.get("permissions") or {}).get("PERMISSION_EDIT")]
+
+    def stacks(self, board):
+        return self._deck("GET", f"/stacks/{int(board)}") or []
+
+    def add_card(self, stack, title, text):
+        return self._deck("POST", "/cards", {"title": title, "stackId": int(stack), "type": "plain", "order": 999, "description": text})
+
     def update_share(self, share_id, editable):
         return self._ocs("PUT", f"{self.SHARES}/{urllib.parse.quote(str(share_id))}", {"permissions": 3 if editable else 1})
 
@@ -319,5 +443,6 @@ class Api:
         for s in self._ocs("GET", f"{self.SHARES}?shared_with_me=true") or []:
             if isinstance(s, dict) and s.get("file_source"):
                 received[int(s["file_source"])] = {"id": str(s.get("id")), "editable": bool(int(s.get("permissions") or 0) & 2),
-                                                   "owner": str(s.get("displayname_owner") or s.get("uid_owner") or "")}
+                                                   "owner": str(s.get("displayname_owner") or s.get("uid_owner") or ""),
+                                                   "uid": str(s.get("uid_owner") or "")}
         return out, received

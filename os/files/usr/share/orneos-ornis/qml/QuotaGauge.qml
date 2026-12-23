@@ -23,7 +23,7 @@ Item {
     TapHandler { onTapped: gauge.detailsRequested() }
     Accessible.role: Accessible.Button
     Accessible.name: gauge.line + ". " + (gauge.lv.detail || "") + " " + app.t.usage_open_tip
-    ToolTip.text: (gauge.tip ? gauge.tip + "\n\n" : "") + app.t.quota_tip + "\n" + app.t.usage_open_tip
+    ToolTip.text: (gauge.lv.boost ? gauge.lv.boost.text + "\n\n" : "") + (gauge.tip ? gauge.tip + "\n\n" : "") + app.t.quota_tip + "\n" + app.t.usage_open_tip
     ToolTip.visible: hover.hovered
     ToolTip.delay: 450
 
@@ -47,6 +47,7 @@ Item {
                 font.family: "JetBrains Mono"; font.pixelSize: 12
                 color: gauge.lv.level === "full" ? gauge.c.danger : gauge.c.muted
             }
+            BoostBadge { boost: gauge.lv.boost || null }
         }
         Text {
             textFormat: Text.PlainText

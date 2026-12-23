@@ -983,24 +983,6 @@ Item {
         }
 
         // ---- the composer ----------------------------------------------------------------------------------------
-        Flow {                                  // the files joined to the message
-            Layout.alignment: Qt.AlignHCenter
-            Layout.preferredWidth: view.column
-            Layout.topMargin: 8
-            visible: code.attachments.length > 0
-            spacing: 6
-            Repeater {
-                model: code.attachments
-                LinkBadge {
-                    required property var modelData
-                    required property int index
-                    label: modelData.short
-                    iconName: modelData.dir ? "folder" : "note"
-                    tip: modelData.path
-                    onRemoveRequested: { code.removeAttachment(index); input.forceActiveFocus() }
-                }
-            }
-        }
         // written while Ornis works: waiting above the box (send now, change, drop), the same as in the Discussions
         QueueDock {
             items: code.later
@@ -1076,18 +1058,18 @@ Item {
             onAnswered: answers => { code.answerQuestions(answers); input.forceActiveFocus() }
             onSkipped: { code.skipQuestions(); input.forceActiveFocus() }
         }
-        Rectangle {
+        MessageFrame {                          // the same box as the Discussions and as Ornis on the web
             id: composerBox
+            readonly property bool tight: width < 460
             visible: code.folder !== ""
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredWidth: view.column
             Layout.topMargin: 8
             Layout.bottomMargin: 14
-            Layout.preferredHeight: Math.min(260, Math.max(52, input.implicitHeight + 16)) + toolbar.implicitHeight + 8
-            radius: 16
-            color: view.c.field
-            border.width: input.activeFocus || drop.containsDrag || pathDrop.containsDrag ? 2 : 1
-            border.color: input.activeFocus || drop.containsDrag || pathDrop.containsDrag ? view.c.accentLine : view.c.line
+            Layout.preferredHeight: dictation.on ? dictation.implicitHeight
+                                    : Math.min(260, Math.max(44, input.implicitHeight)) + toolbar.implicitHeight + 8 + (joined.visible ? joined.implicitHeight + 10 : 0)
+            lit: input.activeFocus || dictation.on || drop.containsDrag || pathDrop.containsDrag
+            DictationBar { id: dictation; anchors.fill: parent; onEnded: input.forceActiveFocus() }
             DropArea {                           // a file of the panel dropped on the box: @path in the text
                 id: pathDrop
                 anchors.fill: parent
@@ -1100,12 +1082,33 @@ Item {
             }
             ColumnLayout {
                 anchors.fill: parent
-                anchors.topMargin: 6
+                visible: !dictation.on
                 spacing: 0
+                Flow {                          // the files joined to the message
+                    id: joined
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 10; Layout.rightMargin: 10; Layout.topMargin: 10
+                    visible: code.attachments.length > 0
+                    spacing: 8
+                    Repeater {
+                        model: code.attachments
+                        AttachmentChip {
+                            required property var modelData
+                            required property int index
+                            readonly property bool image: /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(modelData.name)
+                            name: modelData.name
+                            kind: image ? "image" : "text"
+                            thumb: image ? view.fileUrl(modelData.path) : ""
+                            iconName: modelData.dir ? "folder" : ""
+                            removable: true
+                            onRemoveRequested: { code.removeAttachment(index); input.forceActiveFocus() }
+                        }
+                    }
+                }
                 ScrollView {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.leftMargin: 8; Layout.rightMargin: 8
+                    Layout.leftMargin: 10; Layout.rightMargin: 10
                     TextArea {
                         id: input
                         // always writable: sending starts the agent again if it stopped (idle, error)
@@ -1114,6 +1117,7 @@ Item {
                                          : app.t.code_placeholder
                         wrapMode: TextArea.Wrap
                         background: null
+                        topPadding: 12; bottomPadding: 4; leftPadding: 8; rightPadding: 8
                         font.family: "Schibsted Grotesk"; font.pixelSize: app.textSize
                         color: view.c.text
                         placeholderTextColor: view.c.muted
@@ -1166,42 +1170,15 @@ Item {
                 RowLayout {                      // the toolbar under the text (the same as in the Discussion mode)
                     id: toolbar
                     Layout.fillWidth: true
-                    Layout.leftMargin: 6; Layout.rightMargin: 8; Layout.bottomMargin: 6
-                    spacing: 4
-                    OButton {                    // "+": files of this computer
+                    Layout.leftMargin: 8; Layout.rightMargin: 8; Layout.bottomMargin: 8
+                    spacing: composerBox.tight ? 1 : 4
+                    OButton {                    // "+": files of this computer; « @ » a file of the project, « / » a command (typed as well)
+                        id: plusBtn
                         Layout.alignment: Qt.AlignVCenter
                         kind: "quiet"; iconName: "plus"; iconSize: 19; height_: 32
                         tip: app.t.code_attach
-                        enabled: code.state === "ready"
-                        onClicked: attachDialog.open()
-                    }
-                    AbstractButton {             // "@": a file of the project (sessions only — bots stay a plain chat)
-                        id: atBtn
-                        visible: code.bot === ""
-                        Layout.alignment: Qt.AlignVCenter
-                        implicitWidth: 30; implicitHeight: 32
-                        hoverEnabled: true
-                        onClicked: { input.insert(input.cursorPosition, (input.cursorPosition > 0 && !/\s$/.test(input.text.slice(0, input.cursorPosition)) ? " @" : "@")); input.forceActiveFocus() }
-                        Accessible.name: app.t.mention_tip
-                        ToolTip.text: app.t.mention_tip; ToolTip.delay: 500; ToolTip.visible: hovered
-                        background: Rectangle { radius: 14; color: atBtn.hovered ? view.c.hover : "transparent" }
-                        contentItem: Text { textFormat: Text.PlainText; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "@"
-                                            font.family: "JetBrains Mono"; font.pixelSize: 15; font.weight: Font.DemiBold
-                                            color: atBtn.hovered ? view.c.text : view.c.muted }
-                    }
-                    AbstractButton {             // "/": an action (a command) — hidden on bots
-                        id: slashBtn
-                        visible: code.bot === ""
-                        Layout.alignment: Qt.AlignVCenter
-                        implicitWidth: 30; implicitHeight: 32
-                        hoverEnabled: true
-                        onClicked: { if (input.text === "") input.text = "/"; input.cursorPosition = input.text.length; input.forceActiveFocus(); view.updateMention() }
-                        Accessible.name: app.t.slash_tip || "/"
-                        ToolTip.text: app.t.slash_tip || ""; ToolTip.delay: 500; ToolTip.visible: hovered && ToolTip.text !== ""
-                        background: Rectangle { radius: 14; color: slashBtn.hovered ? view.c.hover : "transparent" }
-                        contentItem: Text { textFormat: Text.PlainText; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "/"
-                                            font.family: "JetBrains Mono"; font.pixelSize: 15; font.weight: Font.DemiBold
-                                            color: slashBtn.hovered ? view.c.text : view.c.muted }
+                        enabled: code.bot === "" || code.state === "ready"
+                        onClicked: code.bot !== "" ? attachDialog.open() : view.openAbove(plusMenu, plusBtn)      // bots: a plain chat
                     }
                     ToolbarChip {                // the mode: Agent, Plan or Ask — on the left, the same chip as the Discussion's
                         id: modeBtn
@@ -1209,14 +1186,13 @@ Item {
                         visible: code.bot === ""     // bots: always classic Agent
                         enabled: !code.busy
                         Layout.alignment: Qt.AlignVCenter
-                        Layout.leftMargin: 4
                         onClicked: view.openModes()
                         menuOpen: workMenu.opened
-                        iconName: m === "plan" ? "list" : m === "ask" ? "chat" : "ornis"
+                        iconName: m === "plan" ? "checklist" : m === "ask" ? "chat" : "ornis"
                         mascot: m === "agent"
                         label: m === "plan" ? app.t.mode_plan : m === "ask" ? app.t.mode_ask : app.t.mode_agent
-                        detail: m === "plan" && view.width >= 640 ? app.t.plan_readonly : ""
-                        tone: m === "plan" ? "saffron" : m === "ask" ? "tint" : "plain"
+                        detail: m !== "agent" && composerBox.width >= 640 ? app.t.plan_readonly : ""
+                        tone: m === "agent" ? "plain" : "saffron"
                         tip: (m === "plan" ? app.t.code_plan_sub : m === "ask" ? app.t.code_ask_sub : app.t.code_code_sub) + "  ·  " + app.t.mode_cycle_tip
                     }
                     Item { Layout.fillWidth: true }
@@ -1229,40 +1205,35 @@ Item {
                         // bots: Autonome is forced (shown, not a menu)
                         iconName: code.bot !== "" ? "play" : view.modeInfo[code.mode].icon
                         label: code.bot !== "" ? app.t.code_mode_auto : view.modeInfo[code.mode].label
-                        showLabel: view.width >= 560 || code.mode === "auto" || code.bot !== ""
+                        showLabel: composerBox.width >= 560 || !composerBox.tight && (code.mode === "auto" || code.bot !== "")
                         chevron: code.bot === ""
                         tone: code.bot !== "" || code.mode === "auto" ? "saffron" : code.mode === "edits" ? "tint" : "plain"
                         tip: code.bot !== "" ? app.t.bots_autonome_note
                              : view.modeInfo[code.mode].sub + "  ·  " + (code.sandbox ? app.t.code_sandbox : app.t.code_no_sandbox)
                     }
-                    AbstractButton {             // dictation, as in the Discussion's box (the same recorder)
-                        id: codeMic
-                        readonly property var v: chat.voice
-                        visible: v.available
+                    CacheClock {                 // how long the model's cache keeps this conversation (Claude Code's clock)
                         Layout.alignment: Qt.AlignVCenter
-                        implicitWidth: v.recording ? codeMicRow.implicitWidth + 20 : 32; implicitHeight: 32
-                        hoverEnabled: true
-                        enabled: !v.busy
+                        info: code.bot === "" ? (code.context.cache || {}) : ({})
+                        busy: code.busy || code.bot !== ""
+                        onIdleToggled: on => code.setIdleCompact(on)
+                    }
+                    ContextGauge {               // what the next step carries; a click compacts (as in the Discussion mode)
+                        Layout.alignment: Qt.AlignVCenter
+                        // as in the Chat, from half full; never for a bot (its thread never ends: it summarises itself, nothing to watch)
+                        visible: code.bot === "" && tokens > 0 && percent >= showFrom
+                        info: code.context
+                        onTipDismissed: key => code.dismissTip(key)
+                        onTipRequested: prompt => { input.text = input.text.trim() === "" ? prompt : input.text + "\n\n" + prompt; input.cursorPosition = input.length; input.forceActiveFocus() }
+                        busy: code.busy
+                        onCompactRequested: code.compact()
+                    }
+                    MicButton {                  // dictation, as in the Discussion's box (the same recorder)
+                        id: codeMic
+                        Layout.alignment: Qt.AlignVCenter
                         property string saidFor: ""         // the conversation one was speaking to
-                        onClicked: { if (!v.recording) saidFor = view.draftFor; v.toggle() }
-                        Accessible.name: v.recording ? app.t.dictate_stop : v.busy ? app.t.dictate_busy : app.t.dictate
-                        ToolTip.text: Accessible.name; ToolTip.delay: 450; ToolTip.visible: hovered
-                        background: Rectangle { radius: height / 2; color: codeMic.v.recording ? view.c.danger : codeMic.hovered ? view.c.hover : "transparent" }
-                        contentItem: Item {
-                            Row {
-                                id: codeMicRow
-                                anchors.centerIn: parent
-                                spacing: 6
-                                Rectangle { visible: codeMic.v.recording; anchors.verticalCenter: parent.verticalCenter; width: 10; height: 10; radius: 2; color: "white" }
-                                Icon { visible: !codeMic.v.recording; anchors.verticalCenter: parent.verticalCenter; name: "mic"; size: 18
-                                       color: codeMic.hovered ? view.c.text : view.c.muted; opacity: codeMic.v.busy ? 0.5 : 1 }
-                                Text { textFormat: Text.PlainText; visible: codeMic.v.recording; anchors.verticalCenter: parent.verticalCenter
-                                       text: Math.floor(codeMic.v.elapsed / 60) + ":" + String(codeMic.v.elapsed % 60).padStart(2, "0")
-                                       font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold; color: "white" }
-                            }
-                        }
                         Connections {
                             target: chat.voice
+                            function onChanged() { if (chat.voice.recording && view.visible) codeMic.saidFor = view.draftFor }
                             function onText(said) {
                                 const to = codeMic.saidFor
                                 codeMic.saidFor = ""
@@ -1274,39 +1245,14 @@ Item {
                                 if (view.visible) { input.insert(input.cursorPosition, said); input.forceActiveFocus() } }
                         }
                     }
-                    CacheClock {                 // how long the model's cache keeps this conversation (Claude Code's clock)
+                    SendButton {                 // send; while Ornis works, stop, or with a text written, send it after (as Entrée)
+                        objectName: "codeAction"
+                        readonly property bool written: input.text.trim() !== ""
                         Layout.alignment: Qt.AlignVCenter
-                        info: code.bot === "" ? (code.context.cache || {}) : ({})
-                        busy: code.busy || code.bot !== ""
-                        onIdleToggled: on => code.setIdleCompact(on)
-                    }
-                    ContextGauge {               // what the next step carries; a click compacts (as in the Discussion mode)
-                        Layout.alignment: Qt.AlignVCenter
-                        visible: code.bot === ""    // a bot's thread never ends: it summarises itself, nothing to watch
-                        info: code.context
-                        onTipDismissed: key => code.dismissTip(key)
-                        onTipRequested: prompt => { input.text = input.text.trim() === "" ? prompt : input.text + "\n\n" + prompt; input.cursorPosition = input.length; input.forceActiveFocus() }
-                        busy: code.busy
-                        onCompactRequested: code.compact()
-                    }
-                    AbstractButton {             // send, or while Ornis works, stop
-                        id: action
-                        Layout.alignment: Qt.AlignVCenter
-                        implicitWidth: 34; implicitHeight: 34
-                        hoverEnabled: true
-                        enabled: code.busy || input.text.trim() !== ""
-                        onClicked: code.busy ? code.stop() : view.send()
-                        Accessible.name: code.busy ? app.t.stop : app.t.send
-                        ToolTip.text: Accessible.name; ToolTip.delay: 450; ToolTip.visible: hovered
-                        background: Rectangle {
-                            radius: 17
-                            color: code.busy ? view.c.text : action.enabled ? view.c.famCommunicate : view.c.hover
-                        }
-                        contentItem: Item {
-                            Rectangle { visible: code.busy; anchors.centerIn: parent; width: 11; height: 11; radius: 2; color: view.c.bg }
-                            Icon { visible: !code.busy; anchors.centerIn: parent; name: "send"; size: 16
-                                   color: action.enabled ? "white" : view.c.muted }
-                        }
+                        stopping: code.busy && !written
+                        waiting: code.busy && written
+                        enabled: code.busy || written
+                        onClicked: stopping ? code.stop() : view.send()
                     }
                 }
             }
@@ -1956,6 +1902,19 @@ Item {
             }
     }
 
+    OMenu {                                  // « + »
+        id: plusMenu
+        OMenuItem { text: app.t.code_attach; iconName: "clip"; enabled: code.state === "ready"; onTriggered: attachDialog.open() }
+        Rectangle { width: parent ? parent.width : 0; height: 1; color: view.c.hairline }
+        OMenuItem {
+            text: app.t.mention_menu; iconName: "link"
+            onTriggered: { input.insert(input.cursorPosition, (input.cursorPosition > 0 && !/\s$/.test(input.text.slice(0, input.cursorPosition)) ? " @" : "@")); input.forceActiveFocus() }
+        }
+        OMenuItem {                          // a command starts the message: with a text written, it would not be one
+            text: app.t.slash_menu; iconName: "terminal"; enabled: input.text === "" || input.text === "/"
+            onTriggered: { input.text = "/"; input.cursorPosition = 1; input.forceActiveFocus(); view.updateMention() }
+        }
+    }
     OMenu {
         id: workMenu
         implicitWidth: 320
@@ -1964,15 +1923,17 @@ Item {
         Repeater {
             // the modes of a folder: Agent (it edits and runs), Plan (read only, then a plan), Ask (read only, it answers)
             model: [["agent", "ornis", app.t.mode_agent, app.t.code_code_sub],
-                    ["plan", "list", app.t.mode_plan + " · " + app.t.plan_readonly, app.t.code_plan_sub],
+                    ["plan", "checklist", app.t.mode_plan + " · " + app.t.plan_readonly, app.t.code_plan_sub],
                     ["ask", "chat", app.t.mode_ask + " · " + app.t.plan_readonly, app.t.code_ask_sub]]
-            OMenuItem {
+            ModeItem {
                 required property var modelData
                 text: modelData[2]
-                iconName: code.agentMode === modelData[0] ? "check" : modelData[1]
+                sub: modelData[3]
+                iconName: modelData[1]
+                tone: modelData[0] === "agent" ? "tint" : "saffron"
+                current: code.agentMode === modelData[0]
                 enabled: !code.busy
-                onTriggered: { code.setAgentMode(modelData[0]); input.forceActiveFocus() }
-                ToolTip.visible: hovered; ToolTip.delay: 400; ToolTip.text: modelData[3]
+                onPicked: { code.setAgentMode(modelData[0]); input.forceActiveFocus() }
             }
         }
     }
@@ -1983,13 +1944,15 @@ Item {
         subheading: code.sandbox ? app.t.code_sandbox : app.t.code_no_sandbox
         Repeater {
             model: ["ask", "edits", "auto"]
-            OMenuItem {
+            ModeItem {
                 required property string modelData
                 text: view.modeInfo[modelData].label
-                iconName: code.mode === modelData ? "check" : view.modeInfo[modelData].icon
+                sub: view.modeInfo[modelData].sub
+                iconName: view.modeInfo[modelData].icon
+                tone: modelData === "auto" ? "saffron" : modelData === "edits" ? "tint" : "plain"
+                current: code.mode === modelData
                 enabled: !code.busy
-                onTriggered: code.setMode(modelData)
-                ToolTip.visible: hovered; ToolTip.delay: 400; ToolTip.text: view.modeInfo[modelData].sub
+                onPicked: { code.setMode(modelData); input.forceActiveFocus() }
             }
         }
     }

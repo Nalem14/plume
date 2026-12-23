@@ -20,12 +20,13 @@ CONFIG = cloud.CFG.parent / "notes.json"
 PREFS = {
     "sort": "modified",          # modified | created | title
     "group_dates": True,         # Today, Yesterday, Previous 7 days… in the list
-    "text_size": 16,             # the editor's body text, in pixels
+    "last_note": "",             # the note last opened (« À l'ouverture : dernière note »)
     "quick_folder": "",          # where Quick Notes go
     "folder": "all",             # the folder shown last
     "expanded": [],              # folders open in the sidebar
     "empty_folders": [],         # folders made here that have no note yet (the cloud only knows folders with notes)
     "spell": True,
+    "capture": "",               # what is typed on the home and not noted yet
     "focus_mode": False,         # « Masquer les colonnes » (Ctrl+Maj+E): the editor alone
 }
 

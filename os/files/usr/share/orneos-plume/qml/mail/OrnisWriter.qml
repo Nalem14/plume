@@ -161,6 +161,7 @@ Rectangle {
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12
                 color: writer.c.muted
             }
+            BoostBadge { visible: !!ornis.quota.boost && (ornis.quota.percent || 0) >= 50; boost: ornis.quota.boost || null }
             OButton { kind: "quiet"; height_: 26; implicitWidth: 26; iconName: "close"; iconSize: 12; tip: plume.t.close; onClicked: writer.close() }
         }
 

@@ -13,8 +13,20 @@ Flickable {
     property string key
     property var helper
     property bool readOnly: false
-    property int textSize: app.prefs.text_size || 16
-    property real maxWidth: 760
+    // the letters and the paper of the note (« Aa »): shared with Notes on the web
+    property var look: ({ size: 17, font: "sans", paper: "plain" })
+    readonly property int textSize: look.size || 17
+    readonly property string paper: look.paper || "plain"
+    readonly property int rule: paper === "plain" ? 0 : Math.round(textSize * 28 / 17)
+    readonly property string family: look.font === "serif" ? "Literata" : look.font === "mono" ? "JetBrains Mono" : "Schibsted Grotesk"
+    property real maxWidth: desk.prefs.width === "wide" ? 1060 : 760
+    // what stands beside the text and scrolls with it (the margin): it asks for its width, 0 when it steps aside
+    property Component aside: null
+    property real asideWidth: 0
+    readonly property alias beside: beside_.item
+    property int pointed: -1                 // a line shown from the margin
+    readonly property int hoverLine: hover.hovered && asideWidth > 0 ? lineStart(area.positionAt(hover.point.position.x, hover.point.position.y)) : -1
+    function lineTop(pos) { return area.y + area.positionToRectangle(Math.max(0, Math.min(pos, area.length))).y }
     property alias area: area
     property alias text: area.text
     property bool dirty: false
@@ -31,7 +43,7 @@ Flickable {
     property real dragY: -1                  // a list item being dragged: where it would go
 
     contentWidth: width
-    contentHeight: column.implicitHeight
+    contentHeight: Math.max(column.implicitHeight, asideWidth > 0 && beside_.item ? beside_.item.implicitHeight : 0)
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -242,6 +254,30 @@ Flickable {
         return null
     }
     function isEntity(url) { return /^orneos:\/\/|\/apps\/notes\/(#\/)?note\/\d+|\/apps\/tasks\/#\/calendars\//.test(url) }
+    // the blocks of the cloud's editor, around what is selected
+    function insertAround(before, after, inside) {
+        const s = area.selectionStart, e = area.selectionEnd
+        const from = s === e ? lineStart(s) : lineStart(s), to = lineEnd(e)
+        const words = area.text.slice(from, to).trim() || inside
+        const lead = from > 0 && area.text.slice(lineStart(from - 1), from - 1).trim() !== "" ? "\n" : "", tail = area.text[to] === "\n" && area.text[to + 1] === "\n" ? "" : "\n"
+        replaceRange(from, to, lead + before + words + after + tail)
+        area.select(from + lead.length + before.length, from + lead.length + before.length + words.length)
+    }
+    function insertCallout() { insertAround("::: info\n", "\n:::", "") }
+    function insertFold() {
+        insertAround("<details>\n<summary>" + app.t.fold_title + "</summary>\n\n", "\n\n</details>", "")
+        const at = area.text.lastIndexOf("<summary>", area.selectionStart)
+        if (at >= 0) area.select(at + 9, at + 9 + app.t.fold_title.length)
+    }
+    // [^1] here, its words at the end of the note
+    function insertFootnote() {
+        let n = 1
+        while (area.text.indexOf("[^" + n + "]") >= 0) n++
+        area.insert(area.cursorPosition, "[^" + n + "]")
+        const end = area.text.replace(/\s+$/, "").length
+        replaceRange(end, area.length, "\n\n[^" + n + "]: ")
+        area.cursorPosition = area.length
+    }
     function insertBlock(text) {
         if (tableAt(area.cursorPosition) >= 0) { editTable = tableAt(area.cursorPosition); leaveTable(true) }     // never inside a table
         const at = area.cursorPosition
@@ -682,12 +718,12 @@ Flickable {
     // ---- the page ------------------------------------------------------------------------------------------
     Column {
         id: column
-        width: flick.width
+        width: flick.width - flick.asideWidth
         Loader { width: parent.width; sourceComponent: flick.header; active: flick.header !== null }
 
         TextArea {
             id: area
-            readonly property real side: Math.max(28, (flick.width - flick.maxWidth) / 2)
+            readonly property real side: Math.max(28, (width - flick.maxWidth) / 2)
             property int layoutTick: 0
             width: parent.width
             leftPadding: side; rightPadding: side
@@ -702,10 +738,35 @@ Flickable {
             selectedTextColor: flick.c.text
             placeholderText: flick.readOnly ? "" : app.t.placeholder
             placeholderTextColor: flick.c.faint
-            font.family: "Schibsted Grotesk"
+            font.family: flick.family
             font.pixelSize: flick.textSize
-            background: null
-            Component.onCompleted: if (flick.helper) flick.helper.attach(area.textDocument, flick.textSize)
+            background: Item {
+                Paper { anchors.fill: parent; note: flick }
+                // the frame of a callout (::: info … :::)
+                Repeater {
+                    model: flick.helper ? flick.helper.frames : []
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property rect at: { area.layoutTick; return area.positionToRectangle(Math.min(modelData.pos, area.length)) }
+                        readonly property rect to: { area.layoutTick; return area.positionToRectangle(Math.min(modelData.end, area.length)) }
+                        x: area.leftPadding - 14; width: area.width - area.leftPadding - area.rightPadding + 28
+                        y: at.y - 5; height: to.y + to.height - at.y + 10
+                        radius: 8
+                        color: flick.c[modelData.tint]
+                    }
+                }
+                Rectangle {
+                    readonly property rect at: { area.layoutTick; return area.positionToRectangle(Math.max(0, Math.min(flick.pointed, area.length))) }
+                    readonly property rect to: { area.layoutTick; return area.positionToRectangle(flick.pointed < 0 ? 0 : Math.min(area.length, flick.lineEnd(flick.pointed))) }
+                    visible: flick.pointed >= 0
+                    x: area.leftPadding - 6; width: area.width - area.leftPadding - area.rightPadding + 12
+                    y: at.y - 1; height: to.y + to.height - at.y + 2
+                    radius: 5
+                    color: flick.c.saffronTint
+                }
+            }
+            HoverHandler { id: hover; enabled: flick.asideWidth > 0 }
+            Component.onCompleted: if (flick.helper) { flick.helper.attach(area.textDocument, flick.textSize); flick.helper.setRule(flick.rule) }
             onTextChanged: {
                 // only its look changed (a mark hidden, a row made higher): nothing to save
                 if (!flick.loading && !flick.readOnly && (flick.dirty || area.text !== flick.before)) {
@@ -732,6 +793,8 @@ Flickable {
             Connections {
                 target: flick
                 function onTextSizeChanged() { if (flick.helper) flick.helper.setSize(flick.textSize); area.layoutTick++ }
+                function onRuleChanged() { if (flick.helper) flick.helper.setRule(flick.rule); Qt.callLater(() => area.layoutTick++) }
+                function onFamilyChanged() { if (flick.helper) flick.helper.setFamily(flick.family); Qt.callLater(() => area.layoutTick++) }
             }
             Connections {
                 target: flick.helper
@@ -778,7 +841,7 @@ Flickable {
             Keys.onShortcutOverride: event => {
                 if (flick.readOnly) return
                 const ctrl = event.modifiers & Qt.ControlModifier, shift = event.modifiers & Qt.ShiftModifier
-                if (ctrl && [Qt.Key_B, Qt.Key_I, Qt.Key_K].indexOf(event.key) >= 0) event.accepted = true
+                if (ctrl && [Qt.Key_B, Qt.Key_I, Qt.Key_K, Qt.Key_U].indexOf(event.key) >= 0) event.accepted = true
                 else if (ctrl && shift && [Qt.Key_X, Qt.Key_L, Qt.Key_T, Qt.Key_H, Qt.Key_7, Qt.Key_8, Qt.Key_V].indexOf(event.key) >= 0) event.accepted = true
                 else if ((event.modifiers & Qt.AltModifier) && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) event.accepted = true
             }
@@ -817,7 +880,8 @@ Flickable {
                 }
                 if (!ctrl || flick.readOnly) return
                 if (shift && event.key === Qt.Key_V) { area.paste(); event.accepted = true; return }
-                if (event.key === Qt.Key_B) { flick.wrap("**"); event.accepted = true }
+                if (event.key === Qt.Key_B && !shift) { flick.wrap("**"); event.accepted = true }
+                else if (event.key === Qt.Key_U && !shift) { flick.wrap("__"); event.accepted = true }
                 else if (event.key === Qt.Key_I) { flick.wrap("*"); event.accepted = true }
                 else if (shift && event.key === Qt.Key_K) { flick.linkRequested(); event.accepted = true }
                 else if (event.key === Qt.Key_K) { flick.insertLink(); event.accepted = true }
@@ -918,6 +982,15 @@ Flickable {
 
         Loader { width: parent.width; sourceComponent: flick.footer; active: flick.footer !== null }
     }
+    Loader {
+        id: beside_
+        x: flick.width - flick.asideWidth
+        width: flick.asideWidth
+        height: Math.max(flick.height, flick.contentHeight)
+        visible: flick.asideWidth > 0
+        active: flick.aside !== null
+        sourceComponent: flick.aside
+    }
 
     // where a dragged item would go
     Rectangle {
@@ -972,7 +1045,7 @@ Flickable {
     TapHandler {
         enabled: !flick.readOnly
         onTapped: point => {
-            if (point.position.y > column.implicitHeight - 20) {
+            if (point.position.y > column.implicitHeight - 20 && point.position.x < column.width) {
                 area.forceActiveFocus()
                 area.cursorPosition = area.length
             }

@@ -582,7 +582,8 @@ def read_account(acc, lang="en"):
         win = next((w for w in limits.get("windows") or [] if isinstance(w, dict) and w.get("id") == nxt), None)
         result["ornis"] = {"percent": max(0, min(100, int(limits.get("percent") or 0))),
                            "name": ornis_limits.name(win, lang) if win else "",
-                           "line": ring.get("line", ""), "detail": ring.get("detail", "")}
+                           "line": ring.get("line", ""), "detail": ring.get("detail", ""),
+                           "boost": ring.get("boost")}
     return result
 
 

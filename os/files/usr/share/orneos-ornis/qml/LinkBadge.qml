@@ -13,9 +13,9 @@ Rectangle {
     property bool action: false            // « / » (tinted) rather than « @ »
     signal removeRequested()
     readonly property var c: theme.c
-    height: 28
+    height: 32
     width: Math.min(lbl.implicitWidth + 61, 300)
-    radius: 14
+    radius: height / 2
     color: action ? c.tint : c.card
     border.width: 1
     border.color: action ? c.accentLine : c.line
@@ -42,7 +42,7 @@ Rectangle {
             color: badge.action ? badge.c.tintText : badge.c.text
         }
         AbstractButton {
-            implicitWidth: 16; implicitHeight: 16
+            implicitWidth: 18; implicitHeight: 18
             onClicked: badge.removeRequested()
             Accessible.name: app.t.delete
             contentItem: Icon { name: "close"; size: 11; color: badge.c.muted }

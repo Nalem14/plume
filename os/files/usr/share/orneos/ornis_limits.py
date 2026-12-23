@@ -128,6 +128,14 @@ def level(percent: int, warn: int = 80) -> str:
     return "full" if percent >= 100 else "warn" if percent >= warn else "ok"
 
 
+def boost(limits: dict | None) -> dict | None:
+    """« ×2 » while an offer multiplies the limits (OrnisQuota::boostView): {label, text}, to show beside every limit."""
+    b = limits.get("boost") if isinstance(limits, dict) else None
+    if not isinstance(b, dict) or not b.get("label") or (b.get("ends_at") and int(b["ends_at"]) <= time.time()):
+        return None
+    return {"label": str(b["label"]), "text": str(b.get("text") or "")}
+
+
 def view(limits: dict | None, lang: str, now: float | None = None) -> dict:
     """Everything an app shows of /ornis/limits, as text: {} when unknown or unlimited.
 
@@ -159,6 +167,7 @@ def view(limits: dict | None, lang: str, now: float | None = None) -> dict:
         "sources": " · ".join(f"{t['sources'].get(k, k)} {v} %" if lang[:2] != "en" else f"{t['sources'].get(k, k)} {v}%"
                               for k, v in (limits.get("sources") or {}).items()),
         "blocked": None,
+        "boost": boost(limits),
     }
     if blocked:
         at = int(blocked["resets_at"])
@@ -201,8 +210,9 @@ def fetch(server: str, user: str, password: str) -> dict | None:
 
 
 def ring(limits: dict | None, lang: str) -> dict | None:
-    """What the small apps' ring shows: {percent, line, detail} (line: « Session de 5 h · 48 % »)."""
+    """What the small apps' ring shows: {percent, line, detail, boost} (line: « Session de 5 h · 48 % »)."""
     if not limits:
         return None
     v = view(limits, lang)
-    return {"percent": int(limits.get("percent") or 0), "line": v.get("line", ""), "detail": v.get("detail", "")}
+    return {"percent": int(limits.get("percent") or 0), "line": v.get("line", ""), "detail": v.get("detail", ""),
+            "boost": boost(limits)}

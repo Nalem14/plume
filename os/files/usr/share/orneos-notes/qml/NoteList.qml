@@ -314,15 +314,15 @@ Rectangle {
                         anchors.fill: parent
                         anchors.leftMargin: 8; anchors.rightMargin: 8; anchors.topMargin: 1; anchors.bottomMargin: 1
                         radius: 8
-                        color: row.current ? (view.activeFocus ? pane.c.card : Qt.tint(pane.c.card, Qt.alpha(pane.c.famDocs, theme.dark ? 0.12 : 0.06)))
+                        color: row.current ? (view.activeFocus ? pane.c.card : Qt.tint(pane.c.card, Qt.alpha(pane.c.famOrganize, theme.dark ? 0.12 : 0.06)))
                              : (row.hovered ? pane.c.hover : "transparent")
                         border.width: row.current && view.activeFocus ? 1.5 : 0
-                        border.color: Qt.alpha(pane.c.famDocs, 0.55)
+                        border.color: Qt.alpha(pane.c.famOrganize, 0.55)
                         Band {
                             visible: row.current
                             anchors { left: parent.left; top: parent.top; bottom: parent.bottom; topMargin: 10; bottomMargin: 10 }
                             radius: 1.5
-                            color: pane.c.famDocs
+                            color: pane.c.famOrganize
                         }
                     }
                     Rectangle {
@@ -481,33 +481,20 @@ Rectangle {
         }
     }
 
-    OMenu {
+    NoteMenu {
         id: rowMenu
-        property var row: ({})
-        property bool many: false
+        chosen: pane.chosen
         function openFor(r, item) {
             row = r
-            many = pane.chosen.length > 1 && pane.isChosen(r.key)
             const p = item.mapToItem(pane, Math.min(item.width - 280, 120), item.height - 6)
             x = p.x; y = p.y
             open()
         }
-        readonly property var keys: many ? pane.chosen : [row.key]
-        OMenuItem { visible: !rowMenu.row.trashed; text: rowMenu.row.pinned ? app.t.unpin : app.t.pin; iconName: "pushpin"; onTriggered: rowMenu.many ? notes.pinMany(rowMenu.keys, !rowMenu.row.pinned) : notes.togglePin(rowMenu.row.key) }
-        OMenuItem { visible: !rowMenu.row.trashed && !rowMenu.row.readonly; text: app.t.move_to + "…"; iconName: "move"; onTriggered: pane.moveRequested(rowMenu.keys) }
-        OMenuItem { visible: !rowMenu.row.trashed && !rowMenu.many; text: app.t.duplicate; iconName: "duplicate"; onTriggered: pane.picked(notes.duplicate(rowMenu.row.key)) }
-        OMenuItem { visible: !rowMenu.row.trashed; text: app.t.link_copy; iconName: "link"; onTriggered: notes.copyLinks(rowMenu.keys) }
-        OMenuItem { visible: !rowMenu.row.trashed && !rowMenu.many && (!rowMenu.row.readonly || rowMenu.row.sharedKind === "in"); text: app.t.share_people; iconName: "people"; enabled: notes.online; onTriggered: pane.shareRequested(rowMenu.row.key) }
-        OMenuItem { visible: !rowMenu.row.trashed && !rowMenu.many; text: app.t.share_link; iconName: "link"; enabled: notes.online; onTriggered: notes.shareLink(rowMenu.row.key) }
-        OMenuItem { visible: !rowMenu.row.trashed && !rowMenu.many; text: app.t.share_mail; iconName: "mail"; onTriggered: notes.mail(rowMenu.row.key) }
-        OMenuItem { visible: !rowMenu.row.trashed && !rowMenu.many; text: app.t.share_tasks; iconName: "bell"; onTriggered: pane.tasksRequested(rowMenu.row.key) }
-        OMenuItem { visible: !rowMenu.row.trashed && !rowMenu.many; text: app.t.open_cloud; iconName: "cloud"; onTriggered: notes.openInCloud(rowMenu.row.key) }
-        OMenuItem { visible: !!rowMenu.row.trashed; text: app.t.restore + (rowMenu.many ? " (" + pane.chosen.length + ")" : ""); iconName: "restore"; onTriggered: { notes.restore(rowMenu.keys); pane.chosen = [] } }
-        OMenuItem {
-            visible: !rowMenu.row.readonly || !!rowMenu.row.trashed
-            text: (rowMenu.row.trashed ? app.t.delete_forever : app.t.delete_note) + (rowMenu.many ? " (" + pane.chosen.length + ")" : "")
-            iconName: "trash"
-            onTriggered: pane.deleteRequested(rowMenu.keys)
-        }
+        onOpened_: key => pane.picked(key)
+        onDeleteRequested: keys => pane.deleteRequested(keys)
+        onMoveRequested: keys => pane.moveRequested(keys)
+        onTasksRequested: key => pane.tasksRequested(key)
+        onShareRequested: key => pane.shareRequested(key)
+        onCleared: pane.chosen = []
     }
 }

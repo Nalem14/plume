@@ -16,6 +16,13 @@ ADD --checksum=sha256:b49fedb6f3a2ff9b43e13351888641505dc8e5f300941e597eecbc3f52
     https://raw.githubusercontent.com/google/fonts/${FONTS_COMMIT}/ofl/schibstedgrotesk/SchibstedGrotesk-Italic%5Bwght%5D.ttf /src/fonts/SchibstedGrotesk-Italic-wght.ttf
 ADD --checksum=sha256:3b4f3063b6ac7c1e403e2c4a5e8ef3a58190ff83ed7b15af66511858699139ce \
     https://raw.githubusercontent.com/google/fonts/${FONTS_COMMIT}/ofl/schibstedgrotesk/OFL.txt /out/root/usr/share/licenses/orneos-fonts/OFL-SchibstedGrotesk.txt
+# The serif letters of Notes, as on the web
+ADD --checksum=sha256:b41138c9373112f32abb589cc22e8674b06ed4048b0c513be922bdd26f274440 \
+    https://raw.githubusercontent.com/google/fonts/${FONTS_COMMIT}/ofl/literata/Literata%5Bopsz,wght%5D.ttf /src/fonts/Literata-wght.ttf
+ADD --checksum=sha256:d483dfaeba9cbf4ce71d32a52ee65df82f7e35b15fff8d1011cdb242d1fcd465 \
+    https://raw.githubusercontent.com/google/fonts/${FONTS_COMMIT}/ofl/literata/Literata-Italic%5Bopsz,wght%5D.ttf /src/fonts/Literata-Italic-wght.ttf
+ADD --checksum=sha256:8742963604cd89dc81437811a850018fc03b2bfad686d7422c8235967c87614e \
+    https://raw.githubusercontent.com/google/fonts/${FONTS_COMMIT}/ofl/literata/OFL.txt /out/root/usr/share/licenses/orneos-fonts/OFL-Literata.txt
 COPY os/tools/ /src/tools/
 COPY public_html/assets/img/icons.svg /src/icons.svg
 COPY os/installer/ /src/installer/

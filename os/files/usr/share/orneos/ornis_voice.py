@@ -8,6 +8,7 @@ voices through speech-dispatcher); `canSpeak` is false without the module or a v
 button is not shown.
 Without QtMultimedia (a build without it), `available` is false and the microphone is not shown: nothing else changes.
 """
+import array
 import re
 import threading
 import time
@@ -25,6 +26,7 @@ PIPER = re.compile(r"^[a-z]{2,3}_[A-Z]{2}-.+-(x_low|low|medium|high)$")
 class Dictation(QObject):
     changed = Signal()
     tick = Signal()
+    levelChanged = Signal()         # how loud (0 to 1), about twelve times a second while recording
     text = Signal(str)              # what was said, for the box
     failed = Signal(str)            # a message to show
     speakingChanged = Signal()
@@ -40,6 +42,8 @@ class Dictation(QObject):
         self._recording = self._busy = self._cancel = False
         self._started = 0.0
         self._recorder = self._session = self._input = None
+        self._meter = self._meter_in = None
+        self._level = 0.0
         self._path = None
         try:
             from PySide6 import QtMultimedia  # noqa: F401
@@ -69,6 +73,46 @@ class Dictation(QObject):
     @Property(int, notify=tick)
     def elapsed(self):
         return int(time.time() - self._started) if self._recording else 0
+
+    @Property(float, notify=levelChanged)
+    def level(self):
+        return self._level
+
+    # ---- how loud: the recorder does not say, so the same microphone is listened to beside it (never kept). Without it
+    # (a microphone that opens once, a system that refuses), `level` stays at 0 and the recording is the same ----------
+    def _meter_start(self):
+        try:
+            from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
+            fmt = QAudioFormat()
+            fmt.setSampleRate(16000)
+            fmt.setChannelCount(1)
+            fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+            device = QMediaDevices.defaultAudioInput()
+            if not device.isFormatSupported(fmt):
+                return
+            self._meter = QAudioSource(device, fmt, self)
+            self._meter.setBufferSize(2560)            # 80 ms
+            self._meter_in = self._meter.start()
+            if self._meter_in is None:
+                self._meter_stop()
+                return
+            self._meter_in.readyRead.connect(self._meter_read)
+        except Exception:  # noqa: BLE001 - only the drawing is lost
+            self._meter_stop()
+
+    def _meter_read(self):
+        if self._meter_in is None:
+            return
+        self._level = loudness(bytes(self._meter_in.readAll().data()))
+        self.levelChanged.emit()
+
+    def _meter_stop(self):
+        meter, self._meter, self._meter_in = self._meter, None, None
+        if meter is not None:
+            meter.stop()
+            meter.deleteLater()
+        self._level = 0.0
+        self.levelChanged.emit()
 
     # ---- dictation ---------------------------------------------------------------------------------------------
     def _format(self):
@@ -121,6 +165,7 @@ class Dictation(QObject):
         self._recording = True
         self._started = time.time()
         self._timer.start()
+        self._meter_start()
         self.changed.emit()
 
     @Slot()
@@ -147,6 +192,7 @@ class Dictation(QObject):
             return
         self._recording = False
         self._timer.stop()
+        self._meter_stop()
         path = Path(self._recorder.actualLocation().toLocalFile() or str(self._path))
         self._recorder.deleteLater()
         self._recorder = None
@@ -193,6 +239,7 @@ class Dictation(QObject):
         if self._recording:
             self._recording = False
             self._timer.stop()
+            self._meter_stop()
             self.changed.emit()
         self.failed.emit(self._t["dictate_failed"])
 
@@ -260,6 +307,16 @@ class Dictation(QObject):
         if state in (QTextToSpeech.State.Ready, QTextToSpeech.State.Error) and self._speaking:
             self._speaking = ""
             self.speakingChanged.emit()
+
+
+def loudness(pcm: bytes) -> float:
+    """0 to 1 for 16-bit samples: a voice at an ordinary distance reads around the middle."""
+    samples = array.array("h")
+    samples.frombytes(pcm[:len(pcm) // 2 * 2])
+    if not samples:
+        return 0.0
+    peak = max(max(samples), -min(samples)) / 32768
+    return min(1.0, peak ** 0.5 * 1.3) if peak > 0.004 else 0.0
 
 
 def plain(text: str) -> str:

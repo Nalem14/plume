@@ -1,5 +1,5 @@
 // A file of a message: an image as a vignette, any other file as a pill with its name. In the message box it can be
-// removed (a cross, also Delete when focused) and shows its upload (pulsing) or its failure (saffron, a warning).
+// removed (a card there, the same as on the web: its vignette or icon, its name, its type, a cross; also Delete when focused) and shows its upload (pulsing) or its failure (saffron, a warning).
 import QtQuick
 import QtQuick.Controls
 import "components"
@@ -10,14 +10,17 @@ AbstractButton {
     property string kind                 // image, document, text
     property string thumb                // file:// of a vignette, "" for none
     property string state_: "ready"      // uploading, failed, ready
-    property bool removable
+    property bool removable              // in the message box: a card
+    property string iconName             // a folder…, instead of the icon of its kind
+    property string note                 // under the name, instead of its type
     property bool openable               // a sent file: a click opens it from the Drive
     signal removeRequested()
     signal openRequested()
     readonly property var c: theme.c
-    readonly property bool picture: kind === "image" && thumb !== ""
-    implicitWidth: picture ? 64 : Math.min(220, pill.implicitWidth + 20)
-    implicitHeight: picture ? 64 : 36
+    readonly property string glyph: iconName || (kind === "image" ? "image" : /\.pdf$/i.test(name) ? "pdf" : kind === "text" ? "note" : "clip")
+    readonly property bool picture: !removable && kind === "image" && thumb !== ""
+    implicitWidth: removable ? Math.min(240, cardWords.implicitWidth + 84) : picture ? 64 : Math.min(220, pill.implicitWidth + 20)
+    implicitHeight: removable ? 46 : picture ? 64 : 36
     hoverEnabled: true
     focusPolicy: removable || openable ? Qt.StrongFocus : Qt.NoFocus
     HoverHandler { cursorShape: chip.openable ? Qt.PointingHandCursor : Qt.ArrowCursor }
@@ -30,8 +33,8 @@ AbstractButton {
     Keys.onBackPressed: if (removable) removeRequested()
 
     background: Rectangle {
-        radius: chip.picture ? 12 : 10
-        color: chip.picture ? "transparent" : chip.c.hover
+        radius: chip.picture || chip.removable ? 12 : 10
+        color: chip.removable ? (chip.hovered ? chip.c.hover : chip.c.field) : chip.picture ? "transparent" : chip.c.hover
         border.width: chip.state_ === "failed" || chip.visualFocus ? 2 : 1
         border.color: chip.state_ === "failed" || chip.visualFocus ? chip.c.saffron : chip.c.line
         z: chip.picture ? 2 : -1
@@ -63,15 +66,67 @@ AbstractButton {
                 sourceSize.width: 128; sourceSize.height: 128
             }
         }
+        Item {                               // the card of the message box
+            visible: chip.removable
+            anchors.fill: parent
+            Rectangle {
+                id: tile
+                x: 5; anchors.verticalCenter: parent.verticalCenter
+                width: 36; height: 36; radius: 9
+                color: chip.state_ === "failed" ? chip.c.saffronTint : chip.c.tint
+                Image {
+                    id: vignette
+                    anchors.fill: parent
+                    visible: status === Image.Ready
+                    source: chip.removable && chip.kind === "image" ? chip.thumb : ""
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    sourceSize.width: 72; sourceSize.height: 72
+                }
+                Rectangle {              // its corners rounded, by the card's own colour (an effect needs a graphics card)
+                    visible: vignette.visible
+                    anchors.fill: parent; anchors.margins: -4
+                    radius: 13; color: "transparent"
+                    border.width: 4; border.color: chip.background.color
+                }
+                Icon {
+                    visible: !vignette.visible
+                    anchors.centerIn: parent
+                    name: chip.state_ === "failed" ? "warning" : chip.glyph; size: 18
+                    color: chip.state_ === "failed" ? chip.c.saffronInk : chip.c.tintText
+                }
+            }
+            Column {
+                id: cardWords
+                anchors.verticalCenter: parent.verticalCenter
+                x: 50
+                Text {
+                    textFormat: Text.PlainText
+                    width: Math.min(implicitWidth, 156)
+                    text: chip.name; elide: Text.ElideMiddle
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
+                    color: chip.c.text
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    width: Math.min(implicitWidth, 156)
+                    text: chip.state_ === "failed" ? app.t.attach_failed : chip.state_ === "uploading" ? app.t.attach_uploading
+                          : chip.note || (/\.[a-z0-9]{1,6}$/i.test(chip.name) ? chip.name.split(".").pop().toUpperCase() : "")
+                    visible: text !== ""; elide: Text.ElideMiddle
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 11
+                    color: chip.state_ === "failed" ? chip.c.saffronInk : chip.c.muted
+                }
+            }
+        }
         Row {
             id: pill
-            visible: !chip.picture
+            visible: !chip.picture && !chip.removable
             anchors.verticalCenter: parent.verticalCenter
             x: 10
             spacing: 7
             Icon {
                 anchors.verticalCenter: parent.verticalCenter
-                name: chip.state_ === "failed" ? "warning" : chip.kind === "image" ? "image" : /\.pdf$/i.test(chip.name) ? "pdf" : chip.kind === "text" ? "note" : "clip"
+                name: chip.state_ === "failed" ? "warning" : chip.glyph
                 size: 16
                 color: chip.state_ === "failed" ? chip.c.saffronInk : chip.c.muted
             }
@@ -84,22 +139,14 @@ AbstractButton {
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13
                 color: chip.c.text
             }
-            Item { width: chip.removable ? 14 : 0; height: 1 }
         }
     }
 
-    Rectangle {                          // the cross, always there on a pill, on hover over a vignette
-        visible: chip.removable && (!chip.picture || chip.hovered || chip.visualFocus)
-        width: 20; height: 20; radius: 10
+    Icon {                               // the cross: the whole card takes it away
+        visible: chip.removable
         z: 3
-        anchors.right: parent.right; anchors.top: parent.top
-        anchors.rightMargin: chip.picture ? -6 : 8
-        anchors.topMargin: chip.picture ? -6 : (parent.height - height) / 2
-        color: chip.picture ? chip.c.text : "transparent"
-        Icon {
-            anchors.centerIn: parent
-            name: "close"; size: 12
-            color: chip.picture ? chip.c.bg : chip.c.muted
-        }
+        anchors { right: parent.right; rightMargin: 11; verticalCenter: parent.verticalCenter }
+        name: "close"; size: 12
+        color: chip.hovered ? chip.c.text : chip.c.muted
     }
 }

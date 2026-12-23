@@ -102,7 +102,7 @@ Item {
                     id: workChip
                     anchors.centerIn: parent
                     spacing: 5
-                    Icon { anchors.verticalCenter: parent.verticalCenter; name: msg.message.plan ? "list" : msg.message.askMode ? "chat" : msg.message.research ? "search" : "flag"; size: 12
+                    Icon { anchors.verticalCenter: parent.verticalCenter; name: msg.message.plan ? "checklist" : msg.message.askMode ? "chat" : msg.message.research ? "globe" : "target"; size: 12
                            color: msg.message.plan ? msg.c.saffronInk : msg.c.tintText }
                     Text {
                         textFormat: Text.PlainText

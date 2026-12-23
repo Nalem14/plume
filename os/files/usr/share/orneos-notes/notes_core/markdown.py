@@ -2,7 +2,7 @@
 under it in the list, its #tags, checklist progress, the images it shows and the tasks it lists."""
 import re
 
-from notes_core import tables
+from notes_core import comments, tables
 
 TITLE_MAX = 100
 _MARK = re.compile(r"^\s{0,3}(#{1,6}\s+|>\s*|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)")
@@ -13,8 +13,12 @@ _INLINE = [
     (re.compile(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])"), r"\1"),
     (re.compile(r"(?<![\w_])_(?!\s)(.+?)(?<!\s)_(?![\w_])"), r"\1"),
     (re.compile(r"~~(.+?)~~"), r"\1"),
+    (re.compile(r"==(?=[^\s=])(.+?)(?<=[^\s=])=="), r"\1"),
+    (re.compile(r"\[\^[^\]\s]+\]"), ""),                         # the number of a footnote
     (re.compile(r"`([^`]+)`"), r"\1"),
 ]
+_BLOCK = re.compile(r"^\s*(?::::.*|</?details>)\s*$", re.I)
+_TAGS = re.compile(r"</?(?:details|summary)>", re.I)
 TAG = re.compile(r"(?:(?<=\s)|^)#([^\W\d_][\w\-/]{0,40})", re.UNICODE)
 CHECK = re.compile(r"^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$")
 IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
@@ -27,7 +31,9 @@ def plain(line):
         if tables.is_rule(line):
             return ""
         line = " · ".join(tables.words(line[a:b]).replace("\n", " ") for a, b in tables.cells(line) if b > a)
-    line = _MARK.sub("", line, count=1)
+    if _BLOCK.match(line):                                    # « ::: warn », « <details> »: how it looks, not what it says
+        return ""
+    line = _MARK.sub("", _TAGS.sub("", comments.without_refs(line)), count=1)
     for pattern, repl in _INLINE:
         line = pattern.sub(repl, line)
     return line.strip()
@@ -57,7 +63,7 @@ def preview(content, limit=160):
     """The first words after the title, on one line (what the list shows under the title)."""
     seen_title = False
     out = []
-    for _i, line in lines_outside_code(content):
+    for _i, line in lines_outside_code(comments.split(content)[0]):
         text = plain(line)
         if not text:
             continue
@@ -157,3 +163,37 @@ def remove_tag(content, tag):
             drop.add(i)
         lines[i] = changed
     return "\n".join(line for i, line in enumerate(lines) if i not in drop)
+
+
+def read(content):
+    """The text as one reads it, without the comments of its margin (what is printed, sent, given to Ornis)."""
+    return comments.without_refs(comments.split(content)[0])
+
+
+def body(content):
+    """The text after the title."""
+    lines = (content or "").split("\n")
+    for i, line in enumerate(lines):
+        if plain(line):
+            return "\n".join(lines[i + 1:]).lstrip("\n")
+    return ""
+
+
+def add_tag(content, tag):
+    """#tag at the end of the note (on its line of tags when it has one)."""
+    if tag.lower() in tags(content):
+        return content
+    text = (content or "").rstrip()
+    last = text.split("\n")[-1]
+    return text + (" #" if re.fullmatch(r"(#[^\W\d_][\w\-/]*\s*)+", last) else "\n\n#") + tag + "\n"
+
+
+def said(content):
+    """The text one reads in a note: neither its marks, nor its code, nor its comments."""
+    lines = (comments.without_refs(plain(line)).strip() for _i, line in lines_outside_code(comments.split(content)[0]))
+    return "\n".join(line for line in lines if line)
+
+
+def count(text):
+    """How many words (« aujourd'hui » and « rendez-vous » are one)."""
+    return len(re.findall(r"[^\W_]+(?:['’\-][^\W_]+)*", text))

@@ -25,7 +25,11 @@ Item {
     property var part: null              // {start, end, text}: the passage chosen, else null (the whole note)
     property int at: 0                   // « Continuer »: where the new text goes
     readonly property bool opened: kind !== "" && !!editor && editor.key === noteKey
-    readonly property var partKinds: ["summary", "tidy", "proofread", "concise", "checklist", "translate"]
+    property string wish: ""             // « Écrire avec Ornis », « Autre demande »: what was asked for
+    property var accepted: ({})          // title, folder, tags: what is taken of a proposal
+    readonly property var partKinds: ["summary", "tidy", "proofread", "concise", "checklist", "translate", "rephrase", "free"]
+    // what a kind needs before it can be asked: a language, or a sentence
+    readonly property bool wants: ["write", "free"].indexOf(kind) >= 0
     visible: opened
     width: 380
 
@@ -35,11 +39,13 @@ Item {
         error = ""
         result = null
         lang = ""
+        wish = ""
         const sel = editor.selection()
         part = sel.text.trim() !== "" && partKinds.indexOf(k) >= 0 ? sel : null
         at = editor.cursor()
-        if (k === "translate") {
+        if (k === "translate" || wants) {
             working = false
+            if (wants) { ask_.clear(); Qt.callLater(() => ask_.forceActiveFocus()) }
             return
         }
         ask()
@@ -51,6 +57,8 @@ Item {
         const full = editor.currentText()
         asked = full
         request = ornis.ask(kind, kind === "continue" ? { text: full, before: full.slice(0, at), again: !!again }
+                                : kind === "write" ? { text: full.slice(0, at) + "⟨here⟩" + full.slice(at), ask: wish, again: !!again }
+                                : kind === "free" ? { text: part ? part.text : full, ask: wish, part: true, again: !!again }
                                                      : { text: part ? part.text : full, lang: lang, part: !!part, again: !!again })
     }
     // « Annuler »: in the note it was done in, even when another one is shown by then
@@ -67,6 +75,12 @@ Item {
             panel.working = false
             panel.result = value
             if (k === "tasks") panel.picked = (value || []).map(() => true)
+            if (k === "file") {
+                const d = notes.detail(panel.noteKey), have = d.tags || []
+                const tags = (value.tags || []).filter(t => have.indexOf(t) < 0)
+                panel.result = { title: value.title && value.title !== d.title ? value.title : "", folder: value.folder && value.folder !== d.folder ? value.folder : "", tags: tags }
+                panel.accepted = { title: true, folder: true, tags: true }
+            }
         }
         function onFailed(id, k, message) {
             if (id !== panel.request) return
@@ -105,7 +119,7 @@ Item {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
                         text: app.t["ornis_" + panel.kind] || "Ornis"
-                        elide: Text.ElideRight
+                        wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
                         font.family: "Schibsted Grotesk"; font.pixelSize: 16; font.weight: Font.DemiBold
                         color: panel.c.text
                     }
@@ -144,7 +158,51 @@ Item {
                 }
             }
 
+            // what one wants written or changed, in one's own words
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: panel.wants && !panel.working && panel.result === null && panel.error === ""
+                spacing: 10
+                OTextArea {
+                    id: ask_
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(200, Math.max(84, implicitHeight))
+                    placeholderText: panel.kind === "write" ? app.t.write_ph : app.t.free_ph
+                    Accessible.name: placeholderText
+                    Keys.onPressed: event => {
+                        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) { event.accepted = true; go.clicked() }
+                    }
+                }
+                OButton { id: go; kind: "primary"; text: app.t.ask_do; enabled: ask_.text.trim() !== ""; onClicked: if (enabled) { panel.wish = ask_.text.trim(); panel.ask() } }
+            }
+
             OrnisThinking { visible: panel.working; Layout.topMargin: 6 }
+
+            // a title, a folder, tags: each taken or not
+            ColumnLayout {
+                id: proposal
+                readonly property var x_: panel.kind === "file" && panel.result ? panel.result : ({ title: "", folder: "", tags: [] })
+                readonly property bool any: !!x_.title || !!x_.folder || x_.tags.length > 0
+                Layout.fillWidth: true
+                visible: panel.kind === "file" && panel.result !== null
+                spacing: 10
+                Text { textFormat: Text.PlainText; visible: !proposal.any; Layout.fillWidth: true; text: app.t.already_fine; wrapMode: Text.WordWrap; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: panel.c.muted }
+                Repeater {
+                    model: [{ id: "title", label: app.t.title, value: proposal.x_.title }, { id: "folder", label: app.t.folder_one, value: proposal.x_.folder.replace(/\//g, " › ") }, { id: "tags", label: app.t.tags, value: proposal.x_.tags.map(t => "#" + t).join(" ") }].filter(r => r.value)
+                    RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 10
+                        ColumnLayout {
+                            Layout.fillWidth: true; spacing: 1
+                            Text { textFormat: Text.PlainText; text: modelData.label; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: panel.c.muted }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: modelData.value; wrapMode: Text.Wrap; font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.DemiBold; color: panel.c.text }
+                        }
+                        OSwitch { Accessible.name: modelData.label; checked: !!panel.accepted[modelData.id]; onToggled: { const o = Object.assign({}, panel.accepted); o[modelData.id] = checked; panel.accepted = o } }
+                    }
+                }
+            }
+            Item { visible: panel.kind === "file" || panel.wants && panel.result === null; Layout.fillHeight: true }
 
             Text {
                 textFormat: Text.PlainText
@@ -159,18 +217,18 @@ Item {
 
             // the answer
             OrnisAnswer {
-                visible: panel.result !== null && panel.kind !== "tasks"
+                visible: panel.result !== null && panel.kind !== "tasks" && panel.kind !== "file"
                 Layout.fillHeight: true
                 ScrollView {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    visible: panel.result !== null && panel.kind !== "tasks"
+                    visible: panel.result !== null && panel.kind !== "tasks" && panel.kind !== "file"
                     contentWidth: availableWidth
                     clip: true
                     Text {
                         width: parent.width
                         text: typeof panel.result === "string" ? Safe.noPictures(panel.result) : ""
-                        textFormat: Text.MarkdownText
+                        textFormat: Text.MarkdownText; linkColor: panel.c.accent
                         wrapMode: Text.WordWrap
                         lineHeight: 1.3
                         font.family: "Schibsted Grotesk"; font.pixelSize: 14
@@ -254,7 +312,7 @@ Item {
                 spacing: 8
                 visible: panel.result !== null && !panel.working
                 OButton {
-                    visible: ["tidy", "proofread", "concise", "checklist", "translate"].indexOf(panel.kind) >= 0
+                    visible: ["tidy", "proofread", "concise", "checklist", "translate", "rephrase", "free"].indexOf(panel.kind) >= 0
                     kind: "primary"; text: app.t.ornis_replace
                     onClicked: {
                         if (panel.part) {
@@ -274,9 +332,20 @@ Item {
                     }
                 }
                 OButton {
-                    visible: panel.kind === "continue"
+                    visible: panel.kind === "continue" || panel.kind === "write"
                     kind: "primary"; iconName: "edit"; text: app.t.ornis_insert
                     onClicked: { panel.editor.insertAt(panel.at, String(panel.result)); win.toast.show(app.t.ornis_inserted, app.t.undo, panel.back()); panel.close() }
+                }
+                OButton {
+                    visible: panel.kind === "file" && proposal.any
+                    kind: "primary"; text: app.t.apply
+                    enabled: ["title", "folder", "tags"].some(k => panel.accepted[k])
+                    onClicked: {
+                        const x = panel.result, ok = panel.accepted
+                        panel.editor.flush()
+                        notes.file(panel.noteKey, ok.title ? x.title : "", ok.folder ? x.folder : "", ok.tags ? x.tags : [])
+                        panel.close()
+                    }
                 }
                 OButton {
                     visible: panel.kind === "translate"
@@ -293,10 +362,10 @@ Item {
                     kind: "primary"; iconName: "bell"
                     text: app.plural("tasks_add", panel.picked.filter(x => x).length)
                     enabled: panel.picked.some(x => x)
-                    onClicked: { notes.sendToTasks(panel.noteKey, (panel.result || []).filter((_, i) => panel.picked[i])); panel.close() }
+                    onClicked: { desk.sendTasks(panel.noteKey, (panel.result || []).filter((_, i) => panel.picked[i])); panel.close() }
                 }
                 OButton {
-                    visible: panel.kind !== "tasks"
+                    visible: panel.kind !== "tasks" && panel.kind !== "file"
                     iconName: "copy"; text: app.t.copy
                     onClicked: { clip.text = String(panel.result); clip.selectAll(); clip.copy(); win.toast.show(app.t.copied) }
                 }
@@ -304,13 +373,18 @@ Item {
             }
             TextEdit { id: clip; visible: false }
 
-            Text {
-                textFormat: Text.PlainText
+            RowLayout {
                 Layout.fillWidth: true
-                text: app.t.ornis_privacy + (ornis.quota.percent !== undefined ? "  ·  " + app.t.ornis_quota_used.replace("%1", ornis.quota.percent) : "")
-                wrapMode: Text.WordWrap
-                font.family: "Schibsted Grotesk"; font.pixelSize: 12
-                color: panel.c.faint
+                spacing: 8
+                Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: app.t.ornis_privacy + (ornis.quota.percent !== undefined ? "  ·  " + app.t.ornis_quota_used.replace("%1", ornis.quota.percent) : "")
+                    wrapMode: Text.WordWrap
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 12
+                    color: panel.c.faint
+                }
+                BoostBadge { boost: ornis.quota.boost || null }
             }
         }
     }

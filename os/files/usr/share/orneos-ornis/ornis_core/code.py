@@ -1443,10 +1443,10 @@ class CodeChat(QObject):
         ours += [("init", "/init", t.get("code_init_sub", ""), "note"),
                  ("remember", "/" + t.get("code_remember_cmd", "remember"), t.get("code_remember_sub", ""), "book"),
                  ("notebook", "/ornis", t.get("code_notebook_sub", ""), "folder")]
-        ours += [("plan", "/plan", t.get("code_plan_sub", ""), "list"), ("ask", "/ask", t.get("code_ask_sub", ""), "chat"),
+        ours += [("plan", "/plan", t.get("code_plan_sub", ""), "checklist"), ("ask", "/ask", t.get("code_ask_sub", ""), "chat"),
                  ("code", "/code", t.get("code_code_sub", ""), "code"),
-                 ("goal", "/goal", t.get("code_goal_sub", ""), "flag"),
-                 ("research", "/" + t.get("slash_research_cmd", "research"), t.get("code_research_sub", ""), "search")]
+                 ("goal", "/goal", t.get("code_goal_sub", ""), "target"),
+                 ("research", "/" + t.get("slash_research_cmd", "research"), t.get("code_research_sub", ""), "globe")]
         if any(c["name"] == "retry" for c in self._commands):     # Vibe's, under our name
             ours.append(("retry", "/" + t.get("slash_retry_cmd", "retry"), t.get("slash_retry_sub", ""), "refresh"))
         if self._bot:                             # a bot stays Agent + Autonome: these would do nothing there

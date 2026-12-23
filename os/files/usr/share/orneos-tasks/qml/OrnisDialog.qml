@@ -144,13 +144,18 @@ ODialog {
             }
         }
     }
-    Text {
-        textFormat: Text.PlainText
+    RowLayout {
         Layout.fillWidth: true
-        text: app.t["ornis_privacy_" + dialog.kind] + (ornis.quota.percent !== undefined ? "  ·  " + app.t.ornis_quota_used.replace("%1", ornis.quota.percent) : "")
-        wrapMode: Text.WordWrap
-        font.family: "Schibsted Grotesk"; font.pixelSize: 12
-        color: dialog.c.faint
+        spacing: 8
+        Text {
+            textFormat: Text.PlainText
+            Layout.fillWidth: true
+            text: app.t["ornis_privacy_" + dialog.kind] + (ornis.quota.percent !== undefined ? "  ·  " + app.t.ornis_quota_used.replace("%1", ornis.quota.percent) : "")
+            wrapMode: Text.WordWrap
+            font.family: "Schibsted Grotesk"; font.pixelSize: 12
+            color: dialog.c.faint
+        }
+        BoostBadge { boost: ornis.quota.boost || null }
     }
     footer: [
         Item { Layout.fillWidth: true },

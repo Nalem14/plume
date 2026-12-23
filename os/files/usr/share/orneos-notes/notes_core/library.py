@@ -30,10 +30,11 @@ import cloud
 import system
 import links
 from dragguard import DragGuard
-from notes_core import markdown
+from notes_core import comments, markdown
 from notes_core.api import Api, ApiError
 from notes_core.merge import merge
 from notes_core.store import Store
+from qtext import units
 
 EVERY_MS = 5 * 60 * 1000
 IMAGES = system.CACHE / "notes-images"
@@ -41,6 +42,8 @@ UNDO_MS = 6000
 TEXT = (".txt", ".md", ".markdown", ".csv", ".json", ".xml", ".html", ".htm", ".log", ".ini", ".conf", ".yaml", ".yml",
         ".py", ".js", ".sh", ".tex", ".rst", ".org")
 MAX_FILE = 25 * 1024 * 1024
+STOP = frozenset("les des une que qui quoi est dans pour avec sur quel quelle quels quelles mes mon the and what which who for with "
+                 "are der die das und was wer ist mit".split())
 
 
 def fold(text):
@@ -65,6 +68,7 @@ class Library(QObject):
     sharesChanged = Signal(str)      # the people a note is shared with (its key)
     recipientsReady = Signal("QVariantList")
     versionsReady = Signal(str, "QVariantList")      # a note's earlier versions (its key)
+    imageReady = Signal(str, str)                    # a note, an image of it on this computer
     versionReady = Signal(str, str, str)             # key, version, its text
     _sync_finished = Signal(str)
     _ran = Signal(object)
@@ -464,10 +468,10 @@ class Library(QObject):
         title = markdown.title_of(n["content"]) or n["title"] or self._app.t["untitled"]
         preview = markdown.preview(n["content"])
         if words:
-            hay = fold(n["content"])
+            hay = fold(markdown.read(n["content"]))
             at = min([hay.find(w) for w in words if hay.find(w) >= 0] or [-1])
             if at > 60:
-                flat = " ".join(n["content"].split())
+                flat = " ".join(markdown.read(n["content"]).split())
                 at_flat = fold(flat).find(words[0])
                 if at_flat > 0:
                     preview = "…" + flat[max(0, at_flat - 30):at_flat + 130]
@@ -518,13 +522,14 @@ class Library(QObject):
         done, total = markdown.checklist(n["content"])
         files = [{"ref": ref, "name": label or urllib.parse.unquote(ref).rsplit("/", 1)[-1]}
                  for label, ref in markdown.files(n["content"])]
-        return {"key": key, "rid": n["rid"] or 0, "content": n["content"], "title": markdown.title_of(n["content"]),
+        # the comments of the margin are not part of the text one writes in (desk.py shows them, setContent puts them back)
+        return {"key": key, "rid": n["rid"] or 0, "content": comments.split(n["content"])[0], "title": markdown.title_of(n["content"]),
                 "files": files, "backlinks": self._backlinks(n), **self._conflict_of(key),
                 "folder": n["category"], "folderName": n["category"].replace("/", " › ") if n["category"] else self._app.t["folder_root"],
                 "pinned": bool(n["favorite"]), "readonly": bool(n["readonly"]), "shared": bool(n["shared"]),
                 "pending": bool(n["pending"]), "modified": n["modified"], "created": n["created"], "images": images,
                 "done": done, "total": total, "tags": markdown.tags(n["content"]), "trashed": False,
-                "words": len(re.findall(r"\w+", n["content"]))}
+                "words": markdown.count(markdown.said(n["content"]))}
 
     @Slot(str, str)
     @Slot(str, str, str)
@@ -538,6 +543,11 @@ class Library(QObject):
             now = self._store.note(key)
             if now is None:
                 return
+            body, tail = comments.split(now["content"])
+            if tail and not comments.split(content)[1]:       # the editor's text, without the comments of its margin
+                content = now["content"] if content == body else comments.join(content, tail)
+                if before is not None:
+                    before = now["content"] if before == body else comments.join(before, tail)
             if before is not None and now["content"] not in (before, content):
                 text, clean = merge(before, content, now["content"])
                 if not clean:
@@ -613,6 +623,32 @@ class Library(QObject):
                 self._store.edit(key, category=folder)
         self._forget_empty(folder)
         self._changed_here()
+
+    @Slot(str, str, str, "QVariantList")
+    def file(self, key, title, folder, tags):
+        """What was taken of Ornis's proposal: a title, a folder, tags (« » and [] leave the note as it is)."""
+        n = self._notes.get(key)
+        if not n or n["readonly"] or self._store is None:
+            return
+        content = n["content"]
+        if title:
+            lines = content.split("\n")
+            at = next((i for i, line in enumerate(lines) if markdown.plain(line)), None)
+            mark = re.match(r"\s{0,3}#{1,6}\s+", lines[at]) if at is not None else None
+            if at is None:
+                content = f"# {title}\n\n{content}"
+            else:
+                lines[at] = (mark[0] if mark else "# ") + title
+                content = "\n".join(lines)
+        for tag in (tags.toVariant() if hasattr(tags, "toVariant") else tags):
+            content = markdown.add_tag(content, str(tag))
+        if content != n["content"]:
+            self._store.edit(key, content=content)
+        if folder and folder != n["category"]:
+            self._store.edit(key, category=folder)
+            self._forget_empty(folder)
+        self._changed_here()
+        self.noteUpdated.emit(key)
 
     @Slot(str, result=str)
     def duplicate(self, key):
@@ -861,8 +897,11 @@ class Library(QObject):
                 self._store.undelete(key[8:])
             elif key.startswith("trash:"):
                 href = key[6:]
+                item = next((t for t in self._trash if t["href"] == href), {})
                 self._trash = [t for t in self._trash if t["href"] != href]
-                self._job("restore", lambda api, h=href: api.restore(h), lambda _r: self.refresh(), undo=self.loadTrash)
+                where, root = item.get("category") or "", self._store.meta("notes_path", "Notes") if self._store else "Notes"
+                self._job("restore", lambda api, h=href, c=where, r=root: api.restore(h, c, r), lambda _r: self.refresh(),
+                          undo=self.loadTrash)
         self._changed_here()
         self.done.emit("restored", True, self._app.plural("restored_many", len(keys)))
 
@@ -996,6 +1035,10 @@ class Library(QObject):
             data.update({links.MIME: links.encode(items), "text/plain": "\n".join(i["url"] for i in items)})
         return data
 
+    @Slot(str, result=str)
+    def linkOf(self, key):
+        return next((i["url"] for i in self._note_links([key])), "orneos://note/" + key)
+
     @Slot("QVariantList")
     def copyLinks(self, keys):
         items = self._note_links([str(k) for k in (keys.toVariant() if hasattr(keys, "toVariant") else keys)])
@@ -1081,6 +1124,7 @@ class Library(QObject):
     def from_files(self, paths):
         """« Ajouter à Notes » in Dolphin: one note, titled after the first file; text files give their text,
         the others are attached (images show in the note)."""
+        paths = [QUrl(p).toLocalFile() if p.startswith("file:") else p for p in map(str, paths)]
         paths = [p for p in paths if os.path.isfile(p)]
         if self._store is None or not paths:
             return ""
@@ -1153,7 +1197,14 @@ class Library(QObject):
                 self.refresh()
             else:
                 self.done.emit("share", False, self._app.t["error_server"])
-        self._job("share", lambda api: api.share_link(n["path"]), then)
+        self._job("share", lambda api: self.public_url(api.public_link(n["path"]) or api.add_public(n["path"])), then)
+
+    def public_url(self, share):
+        """Where a public link is read: our own page of Notes when the account has our app, else the cloud's."""
+        token = str((share or {}).get("token") or "")
+        if token and self._store and self._store.meta("own") == "1":
+            return f"{self._server()}/apps/orneos_notes/p/{token}"
+        return str((share or {}).get("url") or "")
 
     # ---- shared with people (accounts, groups, teams, e-mail addresses), as in the cloud ----------------------
     def _shared_kind(self, n):
@@ -1314,7 +1365,7 @@ class Library(QObject):
         if not n:
             return
         title = markdown.title_of(n["content"]) or self._app.t["untitled"]
-        body = n["content"]
+        body = markdown.read(n["content"])
         lines = body.split("\n")
         if lines and markdown.plain(lines[0]) == title:
             body = "\n".join(lines[1:]).lstrip("\n")
@@ -1336,7 +1387,7 @@ class Library(QObject):
             return False
         try:
             if path.lower().endswith(".pdf"):
-                content = n["content"]
+                content = markdown.read(n["content"])
                 for _alt, ref in markdown.images(content):
                     url = self._image_url(n, ref, fetch=False) if markdown.is_attachment(ref) else ""
                     content = content.replace(f"]({ref})", f"]({url})" if url else "]()")
@@ -1631,6 +1682,11 @@ class Library(QObject):
                 self.done.emit("copied", True, self._app.t["image_copied"])
         self._with_attachment(key, ref, copy)
 
+    @Slot(str, str)
+    def imageFile(self, key, ref):
+        """An image of the note on this computer (imageReady), for Ornis to read its text."""
+        self._with_attachment(key, ref, lambda path: self.imageReady.emit(key, str(path)))
+
     @Slot(str, result=str)
     def attachmentName(self, ref):
         return urllib.parse.unquote(ref).rsplit("/", 1)[-1]
@@ -1722,15 +1778,61 @@ class Library(QObject):
             return self._store.by_rid(int(ref))
         return ""
 
+    # ---- what Ornis reads (the same choice as the web's: js/carnet-store.js, S.relevant) --------------------------------
     @Slot(str, result="QVariantList")
     def relevant(self, question):
-        """The notes that answer a question best (Ornis reads only those): by the words they share with it."""
-        words = [w for w in fold(question).split() if len(w) > 2]
+        """The notes that answer a question best: by the words they share with it."""
+        return [n["key"] for n in self._relevant(question, self._notes.values())]
+
+    @staticmethod
+    def _relevant(question, among, most=8):
+        words = [w for w in re.split(r"[\W_]+", fold(question)) if len(w) > 2 and w not in STOP]
         scored = []
-        for n in self._notes.values():
-            hay = fold(n["content"])
-            title = fold(markdown.title_of(n["content"]))
-            score = sum(hay.count(w) + 3 * title.count(w) for w in words)
+        for n in among:
+            hay, title = fold(markdown.read(n["content"])), fold(markdown.title_of(n["content"]) or n["title"])
+            score = hits = 0
+            for word in words:
+                stem = word[:-1] if len(word) > 5 else word
+                count = min(8, hay.count(stem))
+                hits += count > 0
+                score += count + 3 * title.count(stem)
             if score:
-                scored.append((-score, -n["modified"], n["key"]))
-        return [k for _s, _m, k in sorted(scored)[:6]]
+                scored.append((-score * (1 + hits), -n["modified"], n["key"], n))
+        return [row[3] for row in sorted(scored, key=lambda r: r[:3])[:most]]
+
+    def scoped(self, scope):
+        """The notes of a scope: "" all, "month", "folder:…" (with its subfolders), "tag:…", "note:key"."""
+        month = time.time() - 31 * 86400
+
+        def inside(n):
+            if scope.startswith("folder:"):
+                return n["category"] == scope[7:] or n["category"].startswith(scope[7:] + "/")
+            if scope.startswith("tag:"):
+                return scope[4:] in markdown.tags(n["content"])
+            return n["key"] == scope[5:] if scope.startswith("note:") else n["modified"] > month if scope == "month" else True
+        return [n for n in self._notes.values() if n["content"].strip() and inside(n)]
+
+    def askable(self, question, scope):
+        """What is sent for a question: the notes that share its words, else the last ones written."""
+        among = self.scoped(scope)
+        return self._relevant(question, among) or sorted(among, key=lambda n: -n["modified"])[:5]
+
+    def untidy(self):
+        """The notes « Ranger avec Ornis » is for: neither folder nor tag."""
+        found = [n for n in self._notes.values() if not n["category"] and not n["readonly"] and len(n["content"].strip()) > 12
+                 and not markdown.tags(n["content"])]
+        return sorted(found, key=lambda n: -n["modified"])[:24]
+
+    def around(self, content, quote):
+        """Where the words of a source are: {line: a little of the line around them, at: their place in the note, -1: not found}."""
+        words = fold(markdown.plain(quote)).strip()
+        at = 0
+        for raw in comments.split(content)[0].split("\n"):
+            line = markdown.plain(raw).strip()
+            where = fold(line).find(words) if words else -1
+            if where >= 0:
+                a, b = max(0, where - 40), min(len(line), where + len(words) + 40)
+                return {"before": ("…" if a else "") + line[a:where], "said": line[where:where + len(words)],
+                        "after": line[where + len(words):b] + ("…" if b < len(line) else ""), "at": len(units(content[:at]))}
+            at += len(raw) + 1
+        return {"before": "", "said": markdown.plain(quote), "after": "", "at": -1}

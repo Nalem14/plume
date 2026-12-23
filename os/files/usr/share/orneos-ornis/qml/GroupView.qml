@@ -293,17 +293,17 @@ Item {
         }
 
         // ---- the message box -----------------------------------------------------------------------------------
-        Rectangle {
+        MessageFrame {
+            id: groupBox
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredWidth: view.column
             Layout.bottomMargin: 16; Layout.topMargin: 6
-            implicitHeight: Math.min(200, Math.max(44, input.implicitHeight)) + 50
-            radius: 16
-            color: view.c.card
-            border.width: input.activeFocus ? 2 : 1
-            border.color: input.activeFocus ? view.c.action : view.c.line
+            implicitHeight: dictation.on ? dictation.implicitHeight : Math.min(200, Math.max(44, input.implicitHeight)) + 52
+            lit: input.activeFocus || dictation.on
+            DictationBar { id: dictation; anchors.fill: parent; onEnded: input.forceActiveFocus() }
             ColumnLayout {
                 anchors.fill: parent
+                visible: !dictation.on
                 spacing: 0
                 ScrollView {
                     Layout.fillWidth: true
@@ -314,8 +314,8 @@ Item {
                         wrapMode: TextArea.Wrap
                         font.family: "Schibsted Grotesk"; font.pixelSize: app.textSize
                         color: view.c.text
-                        placeholderTextColor: view.c.faint
-                        leftPadding: 16; rightPadding: 16; topPadding: 12
+                        placeholderTextColor: view.c.muted
+                        leftPadding: 18; rightPadding: 18; topPadding: 12
                         background: null
                         onTextChanged: { if (view.reading) return; if (view.draftFor) code.keepDraft("group:" + view.draftFor, text); view.updateMention() }
                         onCursorPositionChanged: if (mentionPopup.opened) view.updateMention()
@@ -334,16 +334,16 @@ Item {
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 8; Layout.rightMargin: 8; Layout.bottomMargin: 6
+                    Layout.leftMargin: 8; Layout.rightMargin: 8; Layout.bottomMargin: 8
                     spacing: 4
                     AbstractButton {            // « @ »: name who should answer
                         id: atBtn
-                        implicitWidth: 30; implicitHeight: 32
+                        implicitWidth: 34; implicitHeight: 34
                         hoverEnabled: true
                         onClicked: { input.insert(input.cursorPosition, (input.cursorPosition > 0 && !/\s$/.test(input.text.slice(0, input.cursorPosition)) ? " @" : "@")); input.forceActiveFocus() }
                         Accessible.name: app.t.groups_mention_tip
                         ToolTip.text: app.t.groups_mention_tip; ToolTip.delay: 500; ToolTip.visible: hovered
-                        background: Rectangle { radius: 14; color: atBtn.hovered ? view.c.hover : "transparent" }
+                        background: Rectangle { radius: 17; color: atBtn.hovered ? view.c.hover : "transparent" }
                         contentItem: Text { textFormat: Text.PlainText; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "@"
                                             font.family: "JetBrains Mono"; font.pixelSize: 15; font.weight: Font.DemiBold
                                             color: atBtn.hovered ? view.c.text : view.c.muted }
@@ -367,45 +367,21 @@ Item {
                         iconName: view.g.reply === "all" ? "people" : "user"
                         label: view.g.reply === "all" ? app.t.groups_reply_all : app.t.groups_reply_lead
                         tone: view.g.reply === "all" ? "tint" : "plain"
-                        showLabel: view.width >= 560
+                        showLabel: groupBox.width >= 460
                         tip: view.g.reply === "all" ? app.t.groups_reply_all_sub : app.t.groups_reply_lead_sub
                         onClicked: bots.updateGroup(view.g.id, { reply: view.g.reply === "all" ? "lead" : "all" })
                         chevron: false
                     }
-                    AbstractButton {            // dictation (the same recorder as Code and the Discussions)
+                    MicButton {                 // dictation (the same recorder as Code and the Discussions)
                         id: groupMic
-                        readonly property var v: chat.voice
-                        visible: v.available
-                        implicitWidth: 32; implicitHeight: 32
-                        hoverEnabled: true
-                        enabled: !v.busy
                         property string saidFor: ""        // the group one was speaking to
-                        onClicked: { if (!v.recording) saidFor = view.gid; v.toggle() }
-                        Accessible.name: v.recording ? app.t.dictate_stop : app.t.dictate
-                        ToolTip.text: Accessible.name; ToolTip.delay: 450; ToolTip.visible: hovered
-                        background: Rectangle { radius: 16; color: groupMic.v.recording ? view.c.danger : groupMic.hovered ? view.c.hover : "transparent" }
-                        contentItem: Item {
-                            Rectangle { visible: groupMic.v.recording; anchors.centerIn: parent; width: 10; height: 10; radius: 2; color: "white" }
-                            Icon { visible: !groupMic.v.recording; anchors.centerIn: parent; name: "mic"; size: 18
-                                   color: groupMic.hovered ? view.c.text : view.c.muted }
-                        }
+                        Connections { target: chat.voice; function onChanged() { if (chat.voice.recording && view.visible) groupMic.saidFor = view.gid } }
                     }
-                    AbstractButton {            // send, or while bots answer, stop them
-                        id: action
-                        readonly property bool working: bots.typing.length > 0
-                        implicitWidth: 34; implicitHeight: 34
-                        hoverEnabled: true
-                        enabled: working || input.text.trim() !== ""
-                        onClicked: working && input.text.trim() === "" ? bots.stopGroup() : view.send()
-                        Accessible.name: working && input.text.trim() === "" ? app.t.stop : app.t.send
-                        ToolTip.text: Accessible.name; ToolTip.delay: 450; ToolTip.visible: hovered
-                        background: Rectangle { radius: 17
-                            color: action.working && input.text.trim() === "" ? view.c.text : action.enabled ? view.c.famCommunicate : view.c.hover }
-                        contentItem: Item {
-                            Rectangle { visible: action.working && input.text.trim() === ""; anchors.centerIn: parent; width: 11; height: 11; radius: 2; color: view.c.bg }
-                            Icon { visible: !(action.working && input.text.trim() === ""); anchors.centerIn: parent; name: "send"; size: 16
-                                   color: action.enabled ? "white" : view.c.muted }
-                        }
+                    SendButton {                // send, or while bots answer, stop them
+                        readonly property bool written: input.text.trim() !== ""
+                        stopping: bots.typing.length > 0 && !written
+                        enabled: stopping || written
+                        onClicked: stopping ? bots.stopGroup() : view.send()
                     }
                 }
             }

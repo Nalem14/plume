@@ -71,7 +71,7 @@ ODialog {
             kind: "primary"; iconName: "bell"
             text: app.plural("tasks_add", dialog.picked.filter(x => x).length)
             enabled: dialog.picked.some(x => x)
-            onClicked: { notes.sendToTasks(dialog.key, dialog.items.filter((_, i) => dialog.picked[i])); dialog.close() }
+            onClicked: { desk.sendTasks(dialog.key, dialog.items.filter((_, i) => dialog.picked[i])); dialog.close() }
         }
     ]
 }

@@ -1,7 +1,8 @@
 // The message box: Enter sends, Shift+Enter goes to the line (or Ctrl+Enter sends, per the settings); while Ornis
 // writes, Stop. Up in an empty box edits my last question. Under the text, one toolbar, as in other harnesses:
-// « + », @, /, the mode (Agent, Plan, Objectif, Recherche; Shift+Tab goes round them), the conversation's project and
-// where Ornis acts (this computer, its permissions), then the context gauge, the microphone and Send.
+// « + », the mode (Agent, Plan, Objectif, Recherche; Shift+Tab goes round them), « Réflexion », the conversation's project;
+// on the right where Ornis acts (this computer, its permissions), the context gauge, the microphone and Send. The same
+// frame, order, colours and buttons as Code, the groups and Ornis on the web (MessageFrame, ToolbarChip, SendButton…).
 // Files for Ornis to read: the "+" (this computer or the Drive), Ctrl+V of an image or of copied files, or a drop
 // anywhere on the conversation (Conversation.qml). Each shows above the text, a vignette or a pill, and leaves with
 // its cross; they upload at once, so sending never waits for them.
@@ -12,7 +13,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import "components"
 
-Rectangle {
+MessageFrame {
     id: box
     readonly property var c: theme.c
     // while Ornis answers, a written message waits for the reply (chat.later), as in Claude Code: no goal, no edit
@@ -37,12 +38,10 @@ Rectangle {
     readonly property bool planMode: chat.uiMode === "plan"
     readonly property bool jobLocked: !!chat.currentJob.session          // a goal's conversation stays one
     readonly property bool roomy: width >= 640
-    implicitHeight: Math.min(240, Math.max(44, input.implicitHeight)) + toolbar.implicitHeight + 6 + (files.visible ? files.implicitHeight + 10 : 0)
-    radius: 16
-    color: c.card
-    border.width: input.activeFocus || planMode ? 2 : 1
-    border.color: planMode ? c.saffron : input.activeFocus ? c.action : c.line
-    Behavior on border.color { ColorAnimation { duration: 140 } }
+    readonly property bool tight: width < 460            // a panel: icons, and « Projet » in « + »
+    lit: input.activeFocus || dictation.on
+    dashed: chat.ephemeral
+    implicitHeight: dictation.on ? dictation.implicitHeight : Math.min(240, Math.max(44, input.implicitHeight)) + toolbar.implicitHeight + 8 + (files.visible ? files.implicitHeight + 10 : 0)
 
     // Agent → Plan → Objectif → Recherche (paid modes skipped on a free plan) → Agent
     function cycleMode() {
@@ -74,7 +73,7 @@ Rectangle {
     }
     function showContext() { contextGauge.openDetails() }
     function openProjects() {
-        const at = projectBtn.mapToItem(box, 0, 0)
+        const at = (projectBtn.visible ? projectBtn : plus).mapToItem(box, 0, 0)
         projectMenu.x = at.x
         projectMenu.y = at.y - projectMenu.implicitHeight - 6
         projectMenu.open()
@@ -261,15 +260,17 @@ Rectangle {
         event.accepted = true
     }
 
+    DictationBar { id: dictation; anchors.fill: parent; onEnded: input.forceActiveFocus() }
     ColumnLayout {
         anchors.fill: parent
+        visible: !dictation.on
         spacing: 0
 
         Flow {                               // the files of the message, above the text
             id: files
             visible: chat.attachments.length > 0 || chat.links.length > 0 || !!chat.about.label
             Layout.fillWidth: true
-            Layout.leftMargin: 12; Layout.rightMargin: 12; Layout.topMargin: 12
+            Layout.leftMargin: 10; Layout.rightMargin: 10; Layout.topMargin: 10
             spacing: 8
             Repeater {
                 model: chat.attachments
@@ -304,7 +305,7 @@ Rectangle {
         ScrollView {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.leftMargin: 8; Layout.rightMargin: 8
+            Layout.leftMargin: 10; Layout.rightMargin: 10
             TextArea {
                 id: input
                 placeholderText: chat.pending.length > 0 ? app.t.placeholder_pending : chat.workKind === "research" ? app.t.research_placeholder
@@ -316,7 +317,7 @@ Rectangle {
                 selectionColor: box.c.tint
                 selectedTextColor: box.c.text
                 background: null
-                topPadding: 12; bottomPadding: 4; leftPadding: 6; rightPadding: 6
+                topPadding: 12; bottomPadding: 4; leftPadding: 8; rightPadding: 8
                 onTextChanged: { box.updateMentions(); if (!box.editingId) box.typed(text) }
                 onCursorPositionChanged: if (mentionPopup.opened || slashPopup.opened) box.updateMentions()
                 Keys.onReturnPressed: event => box.enter(event)
@@ -373,8 +374,8 @@ Rectangle {
         RowLayout {                          // the toolbar under the text
             id: toolbar
             Layout.fillWidth: true
-            Layout.leftMargin: 6; Layout.rightMargin: 8; Layout.bottomMargin: 6
-            spacing: 4
+            Layout.leftMargin: 8; Layout.rightMargin: 8; Layout.bottomMargin: 8
+            spacing: box.tight ? 1 : 4
             OButton {                        // "+": files from this computer or from the Drive
                 id: plus
                 Layout.alignment: Qt.AlignVCenter
@@ -389,7 +390,7 @@ Rectangle {
                 enabled: !box.jobLocked
                 onClicked: box.openModes()
                 menuOpen: modeMenu.opened
-                iconName: mode === "plan" ? "list" : mode === "goal" ? "flag" : mode === "research" ? "search" : "ornis"
+                iconName: mode === "plan" ? "checklist" : mode === "goal" ? "target" : mode === "research" ? "globe" : "ornis"
                 mascot: mode === "agent"
                 label: mode === "plan" ? app.t.mode_plan : mode === "goal" ? app.t.mode_goal : mode === "research" ? app.t.research_mode : app.t.mode_agent
                 detail: mode === "plan" && box.roomy ? app.t.plan_readonly : ""
@@ -398,14 +399,12 @@ Rectangle {
                 tip: (mode === "plan" ? app.t.mode_plan_sub : mode === "goal" ? app.t.mode_goal_sub : mode === "research" ? app.t.mode_research_sub : app.t.mode_agent_sub)
                      + "  ·  " + app.t.mode_cycle_tip
             }
-            AbstractButton {                 // the reasoning, on or off in one click (as ChatGPT's « Réfléchir »); paid plans
+            ToolbarChip {                    // the reasoning, on or off in one click (as ChatGPT's « Réfléchir »); paid plans
                 id: thinkBtn
                 readonly property bool locked: !chat.paid
                 readonly property bool on: !locked && (app.prefs.reasoning || "think") !== "fast"
+                visible: modeBtn.mode !== "goal" && modeBtn.mode !== "research"      // a job always reasons
                 Layout.alignment: Qt.AlignVCenter
-                implicitWidth: thinkRow.implicitWidth + 16; implicitHeight: 28
-                hoverEnabled: true
-                focusPolicy: Qt.StrongFocus
                 onClicked: {
                     if (locked) { win.showWorkPlans("think"); return }
                     app.setPref("reasoning", on ? "fast" : "think")
@@ -414,77 +413,27 @@ Rectangle {
                 Accessible.role: Accessible.CheckBox
                 Accessible.checkable: !locked
                 Accessible.checked: on
-                Accessible.name: app.t.think_chip
-                Accessible.description: ToolTip.text
-                ToolTip.text: locked ? app.t.think_locked_tip : on ? app.t.think_on_tip : app.t.think_off_tip
-                ToolTip.delay: 500
-                ToolTip.visible: hovered
-                background: Rectangle {
-                    radius: 14
-                    color: thinkBtn.on ? box.c.tint : thinkBtn.hovered ? box.c.hover : "transparent"
-                    border.width: thinkBtn.visualFocus ? 2 : thinkBtn.on ? 1 : 0
-                    border.color: thinkBtn.visualFocus ? box.c.saffron : box.c.accentLine
-                    Behavior on color { ColorAnimation { duration: 140 } }
-                }
-                contentItem: Item {
-                    Row {
-                        id: thinkRow
-                        anchors.centerIn: parent
-                        spacing: 5
-                        Icon { anchors.verticalCenter: parent.verticalCenter; name: thinkBtn.locked ? "lock" : "bulb"; size: 14
-                               color: thinkBtn.on ? box.c.tintText : box.c.muted }
-                        Text {
-                            textFormat: Text.PlainText
-                            visible: box.roomy || thinkBtn.on
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: app.t.think_chip
-                            font.family: "Schibsted Grotesk"; font.pixelSize: 13
-                            font.weight: thinkBtn.on ? Font.DemiBold : Font.Medium
-                            color: thinkBtn.on ? box.c.tintText : box.c.muted
-                        }
-                    }
-                }
+                iconName: locked ? "lock" : "bulb"
+                label: app.t.think_chip
+                showLabel: !box.tight
+                chevron: false
+                tone: on ? "tint" : "plain"
+                tip: locked ? app.t.think_locked_tip : on ? app.t.think_on_tip : app.t.think_off_tip
             }
-            AbstractButton {                 // the conversation's project (Work mode): its instructions and files go with it
+            ToolbarChip {                    // the conversation's project (Work mode): its instructions and files go with it
                 id: projectBtn
                 readonly property bool set: chat.project !== ""
-                visible: set || projects.items.length > 0 || box.roomy
+                visible: set || !box.tight && (projects.items.length > 0 || box.roomy)
                 Layout.alignment: Qt.AlignVCenter
-                Layout.maximumWidth: box.roomy ? 180 : 120
-                implicitWidth: projectRow.implicitWidth + 16; implicitHeight: 28
-                hoverEnabled: true
-                focusPolicy: Qt.StrongFocus
                 onClicked: box.openProjects()
-                Accessible.role: Accessible.ButtonMenu
-                Accessible.name: set ? app.t.project_chip_tip.replace("%1", chat.projectName) : app.t.project_chip_none
-                ToolTip.text: set ? app.t.project_chip_tip.replace("%1", chat.projectName) : app.t.project_chip_none
-                ToolTip.delay: 500
-                ToolTip.visible: hovered
-                background: Rectangle {
-                    radius: 14
-                    color: projectBtn.set ? box.c.tint : projectBtn.hovered || projectMenu.opened ? box.c.hover : "transparent"
-                    border.width: projectBtn.visualFocus ? 2 : projectBtn.set ? 1 : 0
-                    border.color: projectBtn.visualFocus ? box.c.saffron : box.c.accentLine
-                }
-                contentItem: Item {
-                    clip: true
-                    RowLayout {
-                        id: projectRow
-                        anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
-                        spacing: 5
-                        Icon { name: "folder"; size: 13; color: projectBtn.set ? box.c.tintText : box.c.muted }
-                        Text {
-                            textFormat: Text.PlainText
-                            Layout.fillWidth: true
-                            visible: projectBtn.set || box.roomy
-                            text: projectBtn.set ? chat.projectName : app.t.project_none
-                            elide: Text.ElideRight
-                            font.family: "Schibsted Grotesk"; font.pixelSize: 13
-                            font.weight: projectBtn.set ? Font.DemiBold : Font.Medium
-                            color: projectBtn.set ? box.c.tintText : box.c.muted
-                        }
-                    }
-                }
+                menuOpen: projectMenu.opened
+                iconName: "folder"
+                label: set ? chat.projectName : app.t.project_none
+                maxLabel: box.roomy ? 130 : 80
+                showLabel: !box.tight && (set || box.roomy)
+                chevron: false
+                tone: set ? "tint" : "plain"
+                tip: set ? app.t.project_chip_tip.replace("%1", chat.projectName) : app.t.project_chip_none
             }
             Item { Layout.fillWidth: true }
             ToolbarChip {                    // what Ornis may do on its own (this computer, or the cloud only): on the right, as in Code
@@ -501,109 +450,19 @@ Rectangle {
                 tip: local ? app.t.env_tip.replace("%1", app.computerEnvironment + " · " + app.t["computer_" + app.computerMode]) : app.t.cloud_only
             }
             ContextGauge { id: contextGauge; Layout.alignment: Qt.AlignVCenter; onCompactRequested: chat.compact() }
-            AbstractButton {                 // dictation: what is said comes into the box (Voxtral, by the cloud)
-                id: mic
-                readonly property var v: chat.voice
-                visible: v.available
+            MicButton {                      // what is said comes into the box (Voxtral, by the cloud)
                 Layout.alignment: Qt.AlignVCenter
-                implicitWidth: v.recording ? micRow.implicitWidth + 20 : 32
-                implicitHeight: 32
-                hoverEnabled: true
-                focusPolicy: Qt.StrongFocus
-                enabled: !v.busy
-                onClicked: v.toggle()
-                Accessible.name: v.recording ? app.t.dictate_stop : v.busy ? app.t.dictate_busy : app.t.dictate
-                Accessible.role: Accessible.Button
-                ToolTip.text: Accessible.name
-                ToolTip.delay: 450
-                ToolTip.visible: hovered
-                background: Rectangle {
-                    radius: height / 2
-                    color: mic.v.recording ? box.c.danger : mic.hovered ? box.c.hover : "transparent"
-                    Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                    Rectangle {
-                        anchors.fill: parent; anchors.margins: -3
-                        radius: height / 2; color: "transparent"
-                        border.width: 2; border.color: box.c.saffron
-                        visible: mic.visualFocus
-                    }
-                }
-                contentItem: Item {
-                    RowLayout {
-                        id: micRow
-                        anchors.centerIn: parent
-                        spacing: 6
-                        Rectangle {
-                            visible: mic.v.recording
-                            Layout.preferredWidth: 10; Layout.preferredHeight: 10; radius: 2
-                            color: "white"
-                        }
-                        Icon {
-                            visible: !mic.v.recording
-                            name: "mic"; size: 18
-                            color: mic.hovered ? box.c.text : box.c.muted
-                            opacity: mic.v.busy ? pulse.value : 1
-                        }
-                        Text {
-                            textFormat: Text.PlainText
-                            visible: mic.v.recording
-                            text: Math.floor(mic.v.elapsed / 60) + ":" + String(mic.v.elapsed % 60).padStart(2, "0")
-                            font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
-                            font.features: { "tnum": 1 }
-                            color: "white"
-                        }
-                    }
-                    QtObject { id: pulse; property real value: 1 }
-                    SequentialAnimation {
-                        running: mic.v.busy && Qt.styleHints.reduceMotion !== true
-                        loops: Animation.Infinite
-                        NumberAnimation { target: pulse; property: "value"; to: 0.35; duration: 500 }
-                        NumberAnimation { target: pulse; property: "value"; to: 1; duration: 500 }
-                    }
-                }
                 Connections {
                     target: chat.voice
                     function onText(said) { if (box.visible) box.insert(said) }   // Code has its own box
                 }
             }
-            AbstractButton {                 // send, or while Ornis writes, stop (a square, never a cross: it closes nothing)
-                id: action
+            SendButton {                     // send, or while Ornis writes, stop (a square, never a cross: it closes nothing)
                 Layout.alignment: Qt.AlignVCenter
-                implicitWidth: 34; implicitHeight: 34
-                hoverEnabled: true
-                focusPolicy: Qt.StrongFocus
+                stopping: chat.busy && !box.queueing
+                waiting: box.queueing
                 enabled: chat.busy || box.canSend
-                readonly property bool stopping: chat.busy && !box.queueing
                 onClicked: stopping ? chat.stop() : box.send()
-                Accessible.name: stopping ? app.t.stop : box.queueing ? app.t.send_later : app.t.send
-                ToolTip.text: Accessible.name
-                ToolTip.delay: 450
-                ToolTip.visible: hovered
-                background: Rectangle {
-                    radius: width / 2
-                    color: !action.enabled ? "transparent" : action.hovered ? box.c.actionHover : box.c.action
-                    Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                    Rectangle {
-                        anchors.fill: parent; anchors.margins: -3
-                        radius: width / 2; color: "transparent"
-                        border.width: 2; border.color: box.c.saffron
-                        visible: action.visualFocus
-                    }
-                }
-                contentItem: Item {
-                    Rectangle {
-                        anchors.centerIn: parent
-                        visible: action.stopping
-                        width: 11; height: 11; radius: 2
-                        color: box.c.actionText
-                    }
-                    Icon {
-                        anchors.centerIn: parent
-                        visible: !action.stopping
-                        name: box.queueing ? "clock" : "send"; size: 18
-                        color: action.enabled ? box.c.actionText : box.c.muted
-                    }
-                }
             }
         }
     }
@@ -767,59 +626,26 @@ Rectangle {
         Rectangle { width: parent ? parent.width : 0; height: 1; color: box.c.hairline }
         OMenuItem { text: app.t.mention_menu; iconName: "link"; onTriggered: box.openMentions() }
         OMenuItem { text: app.t.slash_menu; iconName: "terminal"; onTriggered: box.openSlashes() }
+        OMenuItem { visible: box.tight && !projectBtn.visible; text: app.t.menu_project; iconName: "folder"; onTriggered: Qt.callLater(box.openProjects) }
     }
 
     // one mode at a time: a title and what it does, the current one checked
-    component ModeItem: AbstractButton {
-        id: mi
+    component ModeLine: ModeItem {
         property string mode
-        property string iconName
-        property string sub
-        property bool locked
-        readonly property bool current: chat.uiMode === mode
-        width: parent ? parent.width : implicitWidth
-        implicitHeight: miRow.implicitHeight + 14
-        hoverEnabled: true
-        onClicked: { modeMenu.close(); box.pickMode(mode) }
-        Accessible.role: Accessible.RadioButton
-        Accessible.checked: current
-        Accessible.name: text + ", " + sub
-        background: Rectangle { radius: 8; color: mi.hovered || mi.visualFocus ? box.c.hover : "transparent" }
-        contentItem: RowLayout {
-            id: miRow
-            spacing: 10
-            Rectangle {
-                Layout.alignment: Qt.AlignTop
-                implicitWidth: 28; implicitHeight: 28; radius: 8
-                color: mi.mode === "plan" ? box.c.saffronTint : mi.current ? box.c.tint : box.c.hover
-                Icon { anchors.centerIn: parent; name: mi.locked ? "lock" : mi.iconName; size: 15
-                       color: mi.mode === "plan" ? box.c.saffronInk : mi.current ? box.c.tintText : box.c.muted }
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 1
-                Text { textFormat: Text.PlainText; text: mi.text; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: box.c.text }
-                Text {
-                    textFormat: Text.PlainText
-                    Layout.fillWidth: true
-                    text: mi.locked ? app.t.work_plus : mi.sub
-                    wrapMode: Text.Wrap
-                    font.family: "Schibsted Grotesk"; font.pixelSize: 12
-                    color: box.c.muted
-                }
-            }
-            Icon { visible: mi.current; Layout.alignment: Qt.AlignVCenter; name: "check"; size: 16; color: box.c.famCommunicate }
-        }
+        property string what
+        current: chat.uiMode === mode
+        sub: locked ? app.t.work_plus : what
+        onPicked: box.pickMode(mode)
     }
     OMenu {
         id: modeMenu
         implicitWidth: 320
         heading: app.t.mode_menu_title
         subheading: app.t.mode_cycle_tip
-        ModeItem { mode: "agent"; iconName: "ornis"; text: app.t.mode_agent; sub: app.t.mode_agent_sub }
-        ModeItem { mode: "plan"; iconName: "list"; text: app.t.mode_plan + " · " + app.t.plan_readonly; sub: app.t.mode_plan_sub }
-        ModeItem { mode: "goal"; iconName: "flag"; text: app.t.mode_goal; sub: app.t.mode_goal_sub; locked: chat.workEstimate.allowed === false }
-        ModeItem { mode: "research"; iconName: "search"; text: app.t.research_menu; sub: app.t.mode_research_sub; locked: chat.workEstimate.allowed === false }
+        ModeLine { mode: "agent"; iconName: "ornis"; text: app.t.mode_agent; what: app.t.mode_agent_sub }
+        ModeLine { mode: "plan"; iconName: "checklist"; tone: "saffron"; text: app.t.mode_plan + " · " + app.t.plan_readonly; what: app.t.mode_plan_sub }
+        ModeLine { mode: "goal"; iconName: "target"; text: app.t.mode_goal; what: app.t.mode_goal_sub; locked: chat.workEstimate.allowed === false }
+        ModeLine { mode: "research"; iconName: "globe"; text: app.t.research_mode; what: app.t.mode_research_sub; locked: chat.workEstimate.allowed === false }
     }
     OMenu {                                  // « Demander »: what Ornis may do on this computer, changed in one click
         id: envMenu
@@ -835,11 +661,14 @@ Rectangle {
         }
         Repeater {
             model: app.prefs.local_tools ? [["ask", "hand"], ["auto", "shieldCheck"], ["full", "play"]] : []
-            OMenuItem {
+            ModeItem {
                 required property var modelData
                 text: app.t["computer_" + modelData[0]]
-                iconName: app.computerMode === modelData[0] ? "check" : modelData[1]
-                onTriggered: { app.setComputerMode(modelData[0]); input.forceActiveFocus() }
+                sub: app.t["computer_" + modelData[0] + "_hint"]
+                iconName: modelData[1]
+                tone: modelData[0] === "full" ? "saffron" : modelData[0] === "auto" ? "tint" : "plain"
+                current: app.computerMode === modelData[0]
+                onPicked: { app.setComputerMode(modelData[0]); input.forceActiveFocus() }
             }
         }
         Rectangle { width: parent ? parent.width : 0; height: 9; color: "transparent"

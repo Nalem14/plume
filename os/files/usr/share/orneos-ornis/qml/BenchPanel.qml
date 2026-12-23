@@ -194,6 +194,7 @@ Rectangle {
                                     readonly property real fullWidth: 16 + 6 + tabLabel.implicitWidth + 20
                                         + (modelData.badge > 0 ? 6 + Math.max(18, badgeText.implicitWidth + 10) : 0)
                                     onOnChanged: if (on) Qt.callLater(() => {     // the chosen tab: slid into view
+                                        if (!tabsFlick) return           // the tabs were rebuilt meanwhile: this one is gone
                                         const x0 = tabBtn.x, x1 = tabBtn.x + tabBtn.width
                                         if (x0 < tabsFlick.contentX) tabsFlick.contentX = x0
                                         else if (x1 > tabsFlick.contentX + tabsFlick.width) tabsFlick.contentX = x1 - tabsFlick.width

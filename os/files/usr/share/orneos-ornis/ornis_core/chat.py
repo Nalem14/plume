@@ -1846,9 +1846,9 @@ class Chat(QObject):
         def work():
             t = self._t
             builtins = [
-                ("mode_plan", "/plan", t["slash_plan_sub"], "list", ""),
+                ("mode_plan", "/plan", t["slash_plan_sub"], "checklist", ""),
                 ("mode_agent", "/agent", t["slash_agent_sub"], "ornis", ""),
-                ("mode_goal", "/goal", t["slash_goal_sub"], "flag", ""),
+                ("mode_goal", "/goal", t["slash_goal_sub"], "target", ""),
                 ("mode_research", "/" + t["slash_research_cmd"], t["slash_research_sub"], "globe", ""),
                 ("compact", "/compact", t["slash_compact_sub"], "collapse", ""),
                 ("new", "/" + t["slash_new_cmd"], t["slash_new_sub"], "compose", ""),

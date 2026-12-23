@@ -1,8 +1,8 @@
 // One chip of the message box's toolbar, the same in Chat and Code: the mode on the left (Agent, Plan, Ask…), what Ornis
 // may do on its own on the right (its permissions). One colour logic everywhere:
 //   plain   — the default (Agent; asks before acting): no fill, the icon in the accent or muted
-//   tint    — a chosen variant (Ask, Objectif, Recherche; edits without asking): Klein tint
-//   saffron — read only or acting alone (Plan; Autonome): saffron, the strongest signal
+//   tint    — a chosen option (Réflexion, a project, Objectif, Recherche; edits without asking): Klein tint
+//   saffron — what Ornis may do changes: reads only (Plan, Ask), or acts alone (Autonome)
 import QtQuick
 import QtQuick.Controls
 import "components"
@@ -20,7 +20,8 @@ AbstractButton {
     property string tip: ""
     readonly property var c: theme.c
     readonly property color ink: tone === "saffron" ? c.saffronInk : tone === "tint" ? c.tintText : c.text
-    implicitWidth: row.implicitWidth + (showLabel ? 18 : 14); implicitHeight: 28
+    property real maxLabel: 1000           // a long name (a project's) is cut
+    implicitWidth: row.implicitWidth + (showLabel ? 22 : 18); implicitHeight: 32
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.ButtonMenu
@@ -29,7 +30,7 @@ AbstractButton {
     ToolTip.text: tip; ToolTip.delay: 500; ToolTip.visible: hovered && tip !== ""
     opacity: enabled ? 1 : 0.6
     background: Rectangle {
-        radius: 14
+        radius: height / 2
         color: chip.tone === "saffron" ? chip.c.saffronTint : chip.tone === "tint" ? chip.c.tint
                : chip.hovered || chip.menuOpen ? chip.c.hover : "transparent"
         border.width: chip.visualFocus ? 2 : chip.tone === "plain" ? 0 : 1
@@ -40,10 +41,10 @@ AbstractButton {
         Row {
             id: row
             anchors.centerIn: parent
-            spacing: 5
+            spacing: 6
             Icon {
                 anchors.verticalCenter: parent.verticalCenter
-                name: chip.iconName; size: 14
+                name: chip.iconName; size: 16
                 hovered: chip.mascot && chip.hovered
                 color: chip.tone === "plain" ? (chip.mascot ? chip.c.accent : chip.hovered ? chip.c.text : chip.c.muted) : chip.ink
             }
@@ -51,6 +52,8 @@ AbstractButton {
                 textFormat: Text.PlainText
                 visible: chip.showLabel && chip.label !== ""
                 anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, chip.maxLabel)
+                elide: Text.ElideRight
                 text: chip.label
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
                 color: chip.tone === "plain" && !chip.mascot ? (chip.hovered ? chip.c.text : chip.c.muted) : chip.ink

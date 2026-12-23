@@ -446,7 +446,7 @@ class Chat:
         else:
             CHANNELS.pop(str(session_id), None)
         tag = RESEARCH_TAG if work == "research" else WORK_TAG if work else PLAN_TAG if mode == "plan" else COMPACT_TAG if mode == "compact" else ""
-        body = {"sessionId": int(session_id), "role": "human", "content": text.strip() + (f"\n\n(Projet: {project})" if re.fullmatch(r"[a-f0-9]{8,16}", project or "") else "") + ("\n\n" + EPHEMERAL_TAG if ephemeral else "") + ("\n\n" + FAST_TAG if fast and mode != "compact" else "") + ("\n\n" + tag if tag else "") + (f"\n\n(Plume local: {channel})" if channel else ""),
+        body = {"sessionId": int(session_id), "role": "human", "content": text.strip() + (f"\n\n(Projet: {project})" if re.fullmatch(r"[a-f0-9]{8,16}", project or "") else "") + ("\n\n" + EPHEMERAL_TAG if ephemeral else "") + ("\n\n" + FAST_TAG if fast and not work and mode != "compact" else "") + ("\n\n" + tag if tag else "") + (f"\n\n(Plume local: {channel})" if channel else ""),
                 "timestamp": int(time.time()), "firstHumanMessage": bool(first)}
         if files:
             body["attachments"] = [{"type": str(f.get("type") or "File"), "file_id": int(f["file_id"])} for f in files]

@@ -125,6 +125,22 @@ Frame {
                         font.weight: Font.DemiBold
                         font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
                     }
+                    // « ×2 » while an offer multiplies the limits
+                    Rectangle {
+                        visible: !!root.ornis && !!root.ornis.boost
+                        implicitWidth: boostLabel.implicitWidth + 10
+                        implicitHeight: boostLabel.implicitHeight + 2
+                        radius: height / 2
+                        color: Ornis.t.brand.safran
+                        PC3.Label {
+                            id: boostLabel
+                            anchors.centerIn: parent
+                            text: root.ornis && root.ornis.boost ? root.ornis.boost.label : ""
+                            color: "#0F2440"
+                            font.weight: Font.Bold
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.8
+                        }
+                    }
                     PC3.Label {
                         text: root.ornis ? S.fmt("available", 100 - root.ornis.percent) : ""
                         font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85

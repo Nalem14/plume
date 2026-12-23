@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS uploads (
     id INTEGER PRIMARY KEY, note_key TEXT NOT NULL, ref TEXT NOT NULL, name TEXT NOT NULL, file TEXT NOT NULL,
     type TEXT NOT NULL DEFAULT 'application/octet-stream');
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS looks (key TEXT PRIMARY KEY, data TEXT NOT NULL DEFAULT '{}', sent TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS made (rid INTEGER PRIMARY KEY, at INTEGER NOT NULL);
 """
 DIRTY = ("(deleted = 1 OR rid IS NULL OR b_content IS NULL OR content <> b_content OR category <> b_category "
          "OR favorite <> b_favorite)")
@@ -81,7 +83,8 @@ class Store:
             self.db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (key, str(value)))
 
     def _wipe(self):
-        self.db.executescript("DELETE FROM notes; DELETE FROM uploads; DELETE FROM meta;")
+        self.db.executescript("DELETE FROM notes; DELETE FROM uploads; DELETE FROM meta; "
+                              "DELETE FROM looks; DELETE FROM made;")
         shutil.rmtree(FILES, ignore_errors=True)
 
     def forget(self):
@@ -130,6 +133,99 @@ class Store:
         with self.lock:
             notes = self.db.execute(f"SELECT COUNT(*) FROM notes WHERE {DIRTY}").fetchone()[0]
             return notes + self.db.execute("SELECT COUNT(*) FROM uploads").fetchone()[0]
+
+    # ---- the look of a note and the links of its margin (kept by our app of the cloud, shared with Notes on the web) ---
+    def looks(self):
+        """{note key: {color, paper, font, size, links, hidden}}, only the notes that have one."""
+        with self.lock:
+            return {r["key"]: json.loads(r["data"]) for r in self.db.execute("SELECT key, data FROM looks WHERE data <> '{}'")}
+
+    def look(self, key):
+        with self.lock:
+            row = self.db.execute("SELECT data FROM looks WHERE key = ?", (key,)).fetchone()
+            return json.loads(row["data"]) if row else {}
+
+    def set_look(self, key, patch):
+        """Some keys of a note's look; None (or nothing in it) takes one off. Goes to the cloud on the next sync."""
+        with self.lock:
+            data = {**self.look(key), **patch}
+            data = {k: v for k, v in data.items() if v not in (None, "", [], {})}
+            self.db.execute("INSERT INTO looks (key, data) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET data = excluded.data",
+                            (key, json.dumps(data, sort_keys=True, ensure_ascii=False)))
+        return data
+
+    def shared_prefs(self):
+        return json.loads(self.meta("prefs", "{}") or "{}")
+
+    def set_shared_pref(self, name, value):
+        with self.lock:
+            self.set_meta("prefs", json.dumps({**self.shared_prefs(), name: value}, sort_keys=True))
+            waiting = set(json.loads(self.meta("prefs_wait", "[]") or "[]")) | {name}
+            self.set_meta("prefs_wait", json.dumps(sorted(waiting)))
+
+    def sync_extras(self, api):
+        """Looks and preferences, both ways: what changed here goes up, then what the cloud says is read. An account whose
+        cloud does not have our app keeps them on this computer; they go up the day it has it."""
+        try:
+            wait = json.loads(self.meta("prefs_wait", "[]") or "[]")
+            if wait:
+                mine = self.shared_prefs()
+                api.set_prefs({k: mine[k] for k in wait if k in mine})
+                with self.lock:
+                    now = self.shared_prefs()
+                    left = [k for k in json.loads(self.meta("prefs_wait", "[]")) if k not in wait or now.get(k) != mine.get(k)]
+                    self.set_meta("prefs_wait", json.dumps(left))
+            with self.lock:
+                rows = [dict(r) for r in self.db.execute("SELECT l.key, l.data, l.sent, n.rid FROM looks l JOIN notes n ON n.key = l.key "
+                                                         "WHERE l.data <> l.sent AND n.rid IS NOT NULL AND n.deleted = 0")]
+            for row in rows:
+                data, sent = json.loads(row["data"]), json.loads(row["sent"])
+                patch = {k: data.get(k) for k in set(data) | set(sent) if data.get(k) != sent.get(k)}
+                try:
+                    api.set_look(row["rid"], patch)
+                except ApiError as error:
+                    if error.status != 404 or api.own is not True:
+                        raise
+                with self.lock:
+                    self.db.execute("UPDATE looks SET sent = ? WHERE key = ?", (row["data"], row["key"]))
+            state = api.state()
+        except ApiError as error:
+            if error.status in (0, 401, 429) or error.status >= 500:
+                raise
+            self.set_meta("own", 0)
+            return
+        self.set_meta("own", 1)
+        remote = state.get("notes") if isinstance(state.get("notes"), dict) else {}
+        with self.lock:
+            left = set(json.loads(self.meta("prefs_wait", "[]") or "[]"))
+            mine, theirs = self.shared_prefs(), state.get("prefs") if isinstance(state.get("prefs"), dict) else {}
+            self.set_meta("prefs", json.dumps({**theirs, **{k: mine[k] for k in left if k in mine}}, sort_keys=True))
+            kept = {r["key"]: dict(r) for r in self.db.execute("SELECT * FROM looks")}
+            for row in self.db.execute("SELECT key, rid FROM notes WHERE rid IS NOT NULL").fetchall():
+                look = remote.get(str(row["rid"]))
+                look = look if isinstance(look, dict) else {}
+                was = kept.pop(row["key"], None)
+                if was is None and not look:
+                    continue
+                sent = json.dumps(look, sort_keys=True, ensure_ascii=False)
+                data = sent
+                if was and was["data"] != was["sent"]:          # changed here since: those keys stay ours
+                    a, b = json.loads(was["data"]), json.loads(was["sent"])
+                    ours = {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
+                    merged = {**{k: v for k, v in look.items() if k not in ours}, **{k: a[k] for k in ours if k in a}}
+                    data = json.dumps(merged, sort_keys=True, ensure_ascii=False)
+                if not was or (was["data"], was["sent"]) != (data, sent):
+                    self.db.execute("INSERT OR REPLACE INTO looks (key, data, sent) VALUES (?, ?, ?)", (row["key"], data, sent))
+            for key in kept:                                    # the note is gone
+                if self.note(key) is None:
+                    self.db.execute("DELETE FROM looks WHERE key = ?", (key,))
+            ask = [r["rid"] for r in self.db.execute("SELECT rid FROM notes WHERE rid IS NOT NULL AND rid NOT IN (SELECT rid FROM made) LIMIT 2000")]
+        if ask:
+            made = api.created(ask)
+            with self.lock:
+                for rid, at in made.items():
+                    self.db.execute("INSERT OR REPLACE INTO made (rid, at) VALUES (?, ?)", (rid, at))
+                    self.db.execute("UPDATE notes SET created = ? WHERE rid = ? AND ? > 0", (at, rid, at))
 
     # ---- changes made here -----------------------------------------------------------------------------------
     def create(self, content="", category="", favorite=False):
@@ -366,7 +462,7 @@ class Store:
         note = {"title": self._title(row["content"]), "content": row["content"], "category": row["category"],
                 "favorite": row["favorite"], "modified": row["modified"]}
         if row["rid"] is None:
-            remote = api.create(note)
+            remote = api.create(note, key)
             self._sent(key, row, remote)
             return
         try:
@@ -515,6 +611,8 @@ class Store:
     def sync(self, api, report=None, locked=None):
         self._skip = set()
         self._late = None
+        if self.meta("own") == "0":
+            api.own = False                  # asked again once per sync, by sync_extras: not at each new note
         if not self.meta("settings_at") or time.time() - int(self.meta("settings_at") or 0) > 6 * 3600:
             try:
                 settings = api.settings()
@@ -527,5 +625,10 @@ class Store:
         self.push(api, report, locked)
         self.pull(api)
         self.push(api, report, locked)        # what changed here while reading, and the merges
+        try:
+            self.sync_extras(api)
+        except ApiError as error:             # the notes are in step: their colours wait for the next sync
+            if error.status in (0, 401):
+                raise
         if self._late is not None:
             raise self._late

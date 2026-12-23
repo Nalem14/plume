@@ -1,9 +1,12 @@
-// Notes: the sidebar (folders, tags), the list of the folder, then the open note, with Ornis beside it. The two
-// side columns step aside to write (Ctrl+Maj+E), and the sidebar on its own when the window is narrow.
+// Notes: the sidebar, then the page shown: the home (where one writes at once, and the notes as cards), an open note with the
+// list of its folder, its margin and Ornis beside it, the journal, or « Demander ». The side columns step aside to write
+// (Ctrl+Maj+E), and the sidebar on its own when the window is narrow.
 // Signed out or loading for the first time, it shows only that state. The window of Notes (Main.qml) and the
 // Notes module of Plume both show this view; they bring it up (raiseWanted) and close it their own way.
+import QtCore as Std
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Window
 import "components"
@@ -20,6 +23,26 @@ Item {
     // its own window (Plume sets it to false: its rail marks the module, and Ctrl+1… switch modules)
     property bool viewKeys: true
     property string selected: ""
+    // home | note | journal | ask; « À l'ouverture : dernière note » starts on that note, as before there was a home
+    property string page: ""
+    readonly property bool writing: page === "note"
+    function begin() {
+        if (page !== "" || !ready) return
+        if (desk.prefs.start === "last") {
+            const last = notes.resolve(app.prefs.last_note || "") || (notes.items.length ? notes.items[0].key : "")
+            if (last) { openNote(last); return }
+        }
+        page = "home"
+    }
+    onReadyChanged: begin()
+    Component.onCompleted: begin()
+    onSelectedChanged: if (selected) { page = "note"; if (selected.indexOf(":") < 0) app.setPref("last_note", selected) }
+    onPageChanged: { if (page !== "note" && selected) { editor.flush(); selected = "" } if (page !== "journal") journal.flush(); if (page !== "note" && ornisPanel.opened) ornisPanel.close() }
+    function goHome() { editor.flush(); if (notes.folder === "trash") notes.setFolder("all"); page = "home" }
+    function openJournal(day) { page = "journal"; journal.open(day || "") }
+    function show(p) { sidebarMenu.close(); if (p === "journal") openJournal(""); else if (p === "ask") askNotes(""); else goHome() }
+    // a folder, a tag, a view: its notes as cards; the bin keeps its list beside the text
+    function place() { page = notes.folder === "trash" ? "note" : "home" }
     property alias toast: toast
     property alias quickNoteOpen: quickNote.visible
     signal raiseWanted()
@@ -38,6 +61,8 @@ Item {
         sidebar.setSearch("")
         selected = key
     }
+    // from the home: the note opens beside the list it comes from
+    function openHere(key) { if (key) selected = key }
     function newNote() {
         if (notes.folder === "trash")
             notes.setFolder("all")
@@ -52,11 +77,7 @@ Item {
         selected = notes.createFrom(template)
         Qt.callLater(editor.focusText)
     }
-    function daily() {
-        editor.flush()
-        const key = notes.daily()
-        if (key) { openNote(key); Qt.callLater(() => { editor.focusText() }) }
-    }
+    function daily() { editor.flush(); openJournal("") }
     function toggleFocus() { app.setPref("focus_mode", !focusMode) }
     // Ctrl+F: in the note when it is being written, else among all the notes
     function find(withReplace) {
@@ -64,6 +85,7 @@ Item {
         else searchAll()
     }
     function searchAll() {
+        if (page === "journal" || page === "ask") goHome()
         if (focusMode) app.setPref("focus_mode", false)
         if (narrow) { sidebarMenu.open(); Qt.callLater(() => { if (sidebarLoader.item) sidebarLoader.item.focusSearch() }) }
         else sidebar.focusSearch()
@@ -78,7 +100,26 @@ Item {
                  text: "Note « " + (d.title || app.t.untitled) + " »" + (d.folder ? " (folder: " + d.folder + ")" : "")
                        + "\n\n" + (d.content || "").slice(0, 12000) }
     }
-    function askNotes(q) { askDialog.start(q) }
+    function askNotes(q, scope) { editor.flush(); page = "ask"; asks.start(q, scope) }
+    // what is said, photographed or drawn goes in the open note, or makes one
+    function voice() { voiceDialog.start(writing ? editor : null) }
+    function photo() { photoDialog.start(writing ? editor : null) }
+    function draw(ref) { drawDialog.start(writing ? editor : null, ref) }
+    function noted(key) { toast.show(app.t.noted, app.t.open, () => win.openNote(key)) }
+    // several notes at once, and what a note is given to
+    function tagNotes(keys) { editor.flush(); tagDialog.openFor(keys) }
+    function mergeNotes(keys) { editor.flush(); const n = keys.length, key = desk.merge(keys); if (key) toast.show(app.plural("merged", n), app.t.open, () => win.openNote(key)) }
+    property var summing: ({})                      // the summaries on their way: {request: keys}
+    function sumNotes(keys) {
+        editor.flush()
+        toast.show(app.t.ornis_reads.replace("%1", app.plural("notes_count", keys.length)))
+        summing[ornis.ask("summary", { text: desk.together(keys) })] = keys
+    }
+    function exportNotes(keys, folder) { editor.flush(); archive.keys = keys; archive.folder = folder; archive.open() }
+    function sendNote(key) { sendDialog.openFor(key) }
+    function makeCard(key, line) { cardDialog.start(key, line) }
+    function showDetails(key) { editor.flush(); detailsDialog.openFor(key) }
+    function readImage(key, ref) { notes.imageFile(key, ref) }
     function askOrnis(kind) { if (selected && editor.editable) ornisPanel.start(kind) }
     function openSettings() { settings.open() }
     // Delete: to « Récemment supprimées » with « Annuler »; from there, for good after a question
@@ -112,6 +153,9 @@ Item {
     Connections {
         target: notes
         function onFolderChanged() {
+            if (notes.query !== "" && (win.page === "journal" || win.page === "ask")) win.page = "home"
+            if (notes.folder === "trash" && win.page === "home") win.page = "note"
+            if (win.page !== "note") return
             if (notes.items.length && !notes.items.some(r => r.key === win.selected))
                 win.selected = notes.items[0].key
             else if (!notes.items.length && notes.folder !== "trash")
@@ -121,7 +165,7 @@ Item {
         function onStateChanged() { if (!win.viewKeys) aboutTimer.restart() }
         // the first note opens with the window, and after the open one left the list
         function onChanged() {
-            if (win.selected === "" && notes.items.length && notes.folder !== "trash")
+            if (win.page === "note" && win.selected === "" && notes.items.length && notes.folder !== "trash")
                 win.selected = notes.items[0].key
         }
         function onDone(what, ok, message) {
@@ -131,6 +175,19 @@ Item {
         }
     }
 
+    Connections {
+        target: ornis
+        function onAnswered(id, kind, value) {
+            const keys = win.summing[id]
+            if (!keys) return
+            delete win.summing[id]
+            const key = desk.summed(keys, String(value || ""))
+            if (key) win.openNote(key)
+        }
+        function onFailed(id, kind, message) { if (win.summing[id]) { delete win.summing[id]; problem.tell(message) } }
+    }
+    Connections { target: notes; function onImageReady(key, path) { photoDialog.editor = key === win.selected && editor.editable ? editor : null; photoDialog.take("file://" + (path[0] === "/" ? "" : "/") + path) } }
+
     Shortcut { sequence: "Ctrl+N"; enabled: win.shown; onActivated: win.newNote() }
     Shortcut { sequence: "Ctrl+F"; enabled: win.shown; onActivated: win.find(false) }
     Shortcut { sequence: "Ctrl+H"; enabled: win.shown && win.selected !== ""; onActivated: win.find(true) }
@@ -138,6 +195,7 @@ Item {
     Shortcut { sequence: "F3"; enabled: win.shown && editor.findOpen; onActivated: editor.findStep(false) }
     Shortcut { sequence: "Shift+F3"; enabled: win.shown && editor.findOpen; onActivated: editor.findStep(true) }
     Shortcut { sequence: "Escape"; enabled: win.shown && editor.findOpen; onActivated: editor.closeFind() }
+    Shortcut { sequences: ["Alt+Left", "Alt+Home"]; enabled: win.shown && win.page !== "home"; onActivated: win.goHome() }
     Shortcut { sequence: "Ctrl+,"; enabled: win.shown && win.viewKeys; onActivated: settings.open() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: win.shown; onActivated: quickNote.start() }
     Shortcut { sequence: "Ctrl+Shift+D"; enabled: win.shown; onActivated: win.daily() }
@@ -156,13 +214,16 @@ Item {
         visible: win.ready
 
         // the family band down the window's edge (in Plume, its rail marks the module instead)
-        Band { Layout.fillHeight: true; visible: win.viewKeys; color: win.c.famDocs }
+        Band { Layout.fillHeight: true; visible: win.viewKeys; color: win.c.famOrganize }
         Sidebar {
             id: sidebar
             Layout.fillHeight: true
             Layout.preferredWidth: win.wide ? 280 : 248
-            visible: !win.focusMode && !win.narrow
-            onToList: list.focusList()
+            visible: !(win.focusMode && win.writing) && !win.narrow
+            page: win.page
+            onPageRequested: p => win.show(p)
+            onPlaceChosen: win.place()
+            onToList: win.writing ? list.focusList() : homePage.focusCards()
             onSettingsRequested: settings.open()
         }
         Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 1; color: win.c.hairline; visible: sidebar.visible }
@@ -170,7 +231,8 @@ Item {
             id: list
             Layout.fillHeight: true
             Layout.preferredWidth: win.wide ? 330 : 280
-            visible: !win.focusMode
+            // a small window with the margin open: the list leaves its place to the text
+            visible: win.writing && !win.focusMode && !(editor.marginWanted === true && win.width < 1000 && win.selected !== "" && notes.folder !== "trash")
             // narrow: the sidebar is a menu at the top of the list
             compact: win.narrow
             onFolderMenuRequested: item => sidebarMenu.openAt(item)
@@ -188,8 +250,36 @@ Item {
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Home {
+                id: homePage
+                anchors.fill: parent
+                visible: win.page === "home"
+                compact: win.narrow
+                onPicked: key => win.openHere(key)
+                onNewNote: win.newNote()
+                onNewFrom: template => win.newFrom(template)
+                onJournalRequested: iso => win.openJournal(iso)
+                onVoiceRequested: win.voice()
+                onPhotoRequested: win.photo()
+                onDrawingRequested: win.draw("")
+                onTidyRequested: tidyDialog.start()
+                onDeleteRequested: keys => win.remove(keys)
+                onMoveRequested: keys => moveDialog.openFor(keys)
+                onTasksRequested: key => tasksDialog.openFor(key)
+                onShareRequested: key => shareDialog.openFor(key)
+                onFoldersRequested: sidebarMenu.openAt(homePage)
+                onNoted: key => win.noted(key)
+            }
+            Journal { id: journal; anchors.fill: parent; visible: win.page === "journal"; compact: win.narrow; onPicked: key => win.openNote(key); onFoldersRequested: sidebarMenu.openAt(journal) }
+            AskView { id: asks; anchors.fill: parent; visible: win.page === "ask"; compact: win.narrow; onOpenAt: (key, words) => { win.openNote(key); Qt.callLater(() => editor.showLine(words)) } onFoldersRequested: sidebarMenu.openAt(asks) }
             Editor {
                 id: editor
+                visible: win.writing
+                homeButton: true
+                onHomeRequested: win.goHome()
+                onVoiceRequested: win.voice()
+                onPhotoRequested: win.photo()
+                onDrawingRequested: ref => win.draw(ref)
                 focusMode: win.focusMode
                 onFocusToggled: win.toggleFocus()
                 onOpenRequested: key => win.openNote(key)
@@ -260,7 +350,10 @@ Item {
                 anchors.fill: parent
                 active: sidebarMenu.opened
                 sourceComponent: Sidebar {
-                    onToList: { sidebarMenu.close(); list.focusList() }
+                    page: win.page
+                    onPageRequested: p => win.show(p)
+                    onPlaceChosen: { sidebarMenu.close(); win.place() }
+                    onToList: { sidebarMenu.close(); if (win.writing) list.focusList(); else homePage.focusCards() }
                     onSettingsRequested: { sidebarMenu.close(); settings.open() }
                 }
             }
@@ -279,22 +372,41 @@ Item {
     ConflictDialog { id: conflictDialog; onOpenRequested: key => win.openNote(key) }
     ChoiceDialog { id: purgeDialog }
     ProblemDialog { id: problem }
-    AskDialog { id: askDialog }
+    VoiceDialog { id: voiceDialog; onNoted: key => win.noted(key) }
+    PhotoDialog { id: photoDialog; onNoted: key => win.noted(key) }
+    DrawDialog { id: drawDialog; onNoted: key => win.noted(key) }
+    TidyDialog { id: tidyDialog }
     TasksDialog { id: tasksDialog }
     MoveDialog { id: moveDialog }
     ShareDialog { id: shareDialog }
+    TagDialog { id: tagDialog; onAdded: { list.chosen = []; homePage.chosen = [] } }
+    SendDialog { id: sendDialog }
+    CardDialog { id: cardDialog }
+    DetailsDialog { id: detailsDialog }
+    FileDialog {
+        id: archive
+        property var keys: []
+        property string folder
+        fileMode: FileDialog.SaveFile
+        title: app.t.export_many.replace("…", "")
+        nameFilters: ["ZIP (*.zip)"]
+        defaultSuffix: "zip"
+        currentFolder: Std.StandardPaths.writableLocation(Std.StandardPaths.DocumentsLocation)
+        selectedFile: Std.StandardPaths.writableLocation(Std.StandardPaths.DocumentsLocation) + "/" + encodeURIComponent(desk.archiveName())
+        onAccepted: desk.export(keys, folder, selectedFile.toString())
+    }
     SettingsDialog { id: settings }
     // the keys are bound above and in NoteText.qml: change both together
     ShortcutSheet {
         id: shortcutSheet
         title: app.t.shortcuts_title
         groups: [
-            { title: app.t.kb_notes, keys: [["Ctrl+N", app.t.new_note], ["Ctrl+Maj+N", app.t.quick_note], ["Ctrl+Maj+D", app.t.daily_note],
+            { title: app.t.kb_notes, keys: [["Ctrl+N", app.t.new_note], ["Ctrl+Maj+N", app.t.quick_note], ["Ctrl+Maj+D", app.t.daily_note], ["Alt+←", app.t.back_home],
                 ["Ctrl+Maj+P", app.t.kb_pin], ["Suppr", app.t.kb_delete], ["Ctrl+Maj+E", app.t.focus_on], ["Ctrl+P", app.t.print.replace("…", "")],
                 ["Ctrl+Maj+F", app.t.kb_find_all], ["Ctrl+,", app.t.settings], ["Ctrl+/ · F1", app.t.kb_help]] },
-            { title: app.t.kb_writing, keys: [["Ctrl+B · Ctrl+I · Ctrl+Maj+X", app.t.kb_format], ["Ctrl+Maj+T · Ctrl+Maj+H · Ctrl+Maj+B", app.t.kb_blocks],
+            { title: app.t.kb_writing, keys: [["Ctrl+B · Ctrl+I · Ctrl+U · Ctrl+Maj+X", app.t.kb_format], ["Ctrl+Maj+T · Ctrl+Maj+H · Ctrl+Maj+B", app.t.kb_blocks],
                 ["Ctrl+Maj+L", app.t.checklist], ["Ctrl+Maj+7 · Ctrl+Maj+8", app.t.kb_lists], ["Tab · Maj+Tab", app.t.kb_indent], ["Alt+↑ · Alt+↓", app.t.kb_move_line],
-                ["Ctrl+K", app.t.kb_link], ["Ctrl+Maj+K", app.t.link_to], ["Ctrl+F", app.t.kb_find], ["Ctrl+H", app.t.replace]] }
+                ["Ctrl+K", app.t.kb_link], ["Ctrl+Maj+K", app.t.link_to], ["Ctrl+Maj+M", app.t.margin], ["Ctrl+Alt+M", app.t.comment], ["Ctrl+Alt+R", app.t.remind.replace("…", "")], ["Ctrl+F", app.t.kb_find], ["Ctrl+H", app.t.replace]] }
         ]
     }
     QuickNote { id: quickNote }

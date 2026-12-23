@@ -29,6 +29,7 @@ ODialog {
         found = []
         search.text = ""
         notes.loadShares(k)
+        if (!from.owner) publicLink.openFor(k)
         open()
         if (!received) search.forceActiveFocus()
     }
@@ -51,6 +52,13 @@ ODialog {
         lineHeight: 1.25
         font.family: "Schibsted Grotesk"; font.pixelSize: 14
         color: dialog.c.text
+    }
+    OButton {
+        visible: dialog.received && !dialog.from.editable
+        iconName: "chat"
+        text: app.t.ask_edit
+        enabled: notes.online
+        onClicked: { desk.askEdit(dialog.key); dialog.close() }
     }
     OButton {
         visible: dialog.received
@@ -183,6 +191,8 @@ ODialog {
             }
         }
     }
+
+    PublicLink { id: publicLink; visible: !dialog.received; Layout.fillWidth: true; Layout.topMargin: 4 }
 
     footer: [
         Item { Layout.fillWidth: true },

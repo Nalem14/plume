@@ -204,7 +204,7 @@ Rectangle {
                             id: ephRow
                             anchors.centerIn: parent
                             spacing: 6
-                            Icon { anchors.verticalCenter: parent.verticalCenter; name: "eyeOff"; size: 15
+                            Icon { anchors.verticalCenter: parent.verticalCenter; name: "ghost"; size: 16
                                    color: chat.ephemeral ? view.c.tintText : view.c.muted }
                             Text {
                                 textFormat: Text.PlainText
@@ -585,7 +585,7 @@ Rectangle {
                 id: planBarRow
                 anchors.fill: parent; anchors.margins: 8; anchors.leftMargin: 14
                 spacing: 10
-                Icon { name: "list"; size: 17; color: view.c.saffronInk }
+                Icon { name: "checklist"; size: 17; color: view.c.saffronInk }
                 Text {
                     textFormat: Text.PlainText
                     Layout.fillWidth: true

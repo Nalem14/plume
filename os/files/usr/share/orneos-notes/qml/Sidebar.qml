@@ -13,6 +13,9 @@ Rectangle {
     readonly property var counts: notes.counts
     signal toList()
     signal settingsRequested()
+    property string page: "note"               // what the window shows: home | note | journal | ask
+    signal pageRequested(string page)
+    signal placeChosen()                       // a folder, a tag or a view of the notes was clicked
     color: c.chrome
 
     function focusSearch() { search.forceActiveFocus(); search.selectAll() }
@@ -29,12 +32,13 @@ Rectangle {
         property bool hasChildren: false
         property bool isOpen: false
         property var folder: null
-        readonly property bool active: notes.folder === target && notes.query === ""
+        property string view: ""               // a page of the window instead of a place of the notes
+        readonly property bool active: view ? side.page === view : side.page !== "journal" && side.page !== "ask" && notes.folder === target && notes.query === ""
         Layout.fillWidth: true
         implicitHeight: 34
         hoverEnabled: true
         Accessible.name: text
-        onClicked: { search.text = ""; notes.setFolder(target) }
+        onClicked: { search.text = ""; if (view) side.pageRequested(view); else { notes.setFolder(target); side.placeChosen() } }
         background: Rectangle {
             radius: 7
             color: row.active ? side.c.card : (row.hovered || drop.containsDrag ? side.c.hover : "transparent")
@@ -44,7 +48,7 @@ Rectangle {
                 visible: row.active
                 anchors { left: parent.left; top: parent.top; bottom: parent.bottom; topMargin: 8; bottomMargin: 8 }
                 radius: 1.5
-                color: side.c.famDocs
+                color: side.c.famOrganize
             }
         }
         contentItem: RowLayout {
@@ -59,7 +63,7 @@ Rectangle {
                 }
                 TapHandler { enabled: row.hasChildren; onTapped: notes.toggleFolder(row.folder.path) }
             }
-            Icon { name: row.iconName; size: 18; color: row.active ? side.c.famDocs : side.c.muted }
+            Icon { name: row.iconName; size: 18; color: row.active ? side.c.famOrganize : side.c.muted }
             Text {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
@@ -131,11 +135,7 @@ Rectangle {
                 elide: Text.ElideRight
                 font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
                 font.capitalization: Font.AllUppercase; font.letterSpacing: 0.9
-                color: side.c.famDocs
-            }
-            OButton {
-                kind: "quiet"; implicitWidth: 32; height_: 32; iconName: "ornis"; tip: app.t.ornis_ask
-                onClicked: win.askNotes("")
+                color: side.c.famOrganize
             }
         }
 
@@ -172,17 +172,19 @@ Rectangle {
                     rowSpacing: 8; columnSpacing: 8
                     SmartCard {
                         Layout.fillWidth: true
-                        tint: side.c.famDocs; iconName: "note"; text: app.t.all_notes; count: side.counts.all || 0
-                        selected: notes.folder === "all" && notes.query === ""
-                        onClicked: { search.text = ""; notes.setFolder("all") }
+                        tint: side.c.famOrganize; iconName: "note"; text: app.t.all_notes; count: side.counts.all || 0
+                        selected: side.page !== "journal" && side.page !== "ask" && notes.folder === "all" && notes.query === ""
+                        onClicked: { search.text = ""; notes.setFolder("all"); side.placeChosen() }
                     }
                     SmartCard {
                         Layout.fillWidth: true
                         tint: side.c.famCommunicate; iconName: "people"; text: app.t.shared_notes; count: side.counts.shared || 0
-                        selected: notes.folder === "shared" && notes.query === ""
-                        onClicked: { search.text = ""; notes.setFolder("shared") }
+                        selected: side.page !== "journal" && side.page !== "ask" && notes.folder === "shared" && notes.query === ""
+                        onClicked: { search.text = ""; notes.setFolder("shared"); side.placeChosen() }
                     }
                 }
+                Row_ { view: "journal"; iconName: "book"; text: app.t.journal }
+                Row_ { view: "ask"; iconName: "ornis"; text: app.t.ornis_ask }
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -243,11 +245,11 @@ Rectangle {
                         AbstractButton {
                             id: chip
                             required property var modelData
-                            readonly property bool active: notes.folder === "tag:" + modelData.tag && notes.query === ""
+                            readonly property bool active: side.page !== "journal" && side.page !== "ask" && notes.folder === "tag:" + modelData.tag && notes.query === ""
                             implicitHeight: 26
                             implicitWidth: chipText.implicitWidth + 18
                             hoverEnabled: true
-                            onClicked: { search.text = ""; notes.setFolder(active ? "all" : "tag:" + modelData.tag) }
+                            onClicked: { search.text = ""; notes.setFolder(active ? "all" : "tag:" + modelData.tag); side.placeChosen() }
                             TapHandler { acceptedButtons: Qt.RightButton; onTapped: tagMenu.openFor(chip.modelData.tag, chip) }
                             background: Rectangle {
                                 radius: 13
@@ -303,6 +305,7 @@ Rectangle {
         }
         OMenuItem { text: app.t.folder_new_inside; iconName: "folderPlus"; onTriggered: folderDialog.ask("", "", folderMenu.folder.path) }
         OMenuItem { visible: folderMenu.folder && folderMenu.folder.path !== ""; text: app.t.folder_rename; iconName: "edit"; onTriggered: folderDialog.ask(folderMenu.folder.path, folderMenu.folder.name, "") }
+        OMenuItem { text: folderMenu.folder && folderMenu.folder.path !== "" ? app.t.export_folder : app.t.export_all; iconName: "export"; onTriggered: win.exportNotes([], folderMenu.folder.path) }
         OMenuItem {
             visible: folderMenu.folder && folderMenu.folder.path !== ""
             text: app.t.folder_delete; iconName: "trash"

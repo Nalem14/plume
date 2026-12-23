@@ -16,7 +16,7 @@ import links
 from notes_core import tables as md_tables
 from qtext import units, whole
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QSyntaxHighlighter, QTextCharFormat, QTextCursor, QTextFormat
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QSyntaxHighlighter, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat
 from PySide6.QtQuick import QQuickTextDocument
 
 HEADING = re.compile(r"^(\s{0,3})(#{1,6})(\s+)(.*)$")
@@ -29,14 +29,23 @@ FENCE = re.compile(r"^\s{0,3}(```|~~~)")
 TABLE = re.compile(r"^\s*\|")
 INLINE = [
     ("code", re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")),
-    ("bold", re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1")),
+    ("bold", re.compile(r"(\*\*)(?=\S)(.+?)(?<=\S)\1")),
+    ("under", re.compile(r"(?<!\w)(__)(?=\S)(.+?)(?<=\S)__(?!\w)")),      # what the cloud's editor writes for underlined
+    ("mark", re.compile(r"(==)(?=[^\s=])(.+?)(?<=[^\s=])==")),
     ("italic", re.compile(r"(?<![\w*])(\*)(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])|(?<![\w_])(_)(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w_])")),
     ("strike", re.compile(r"(~~)(?=\S)(.+?)(?<=\S)~~")),
 ]
 LINK = re.compile(r"(!?)\[([^\]]*)\]\(([^)\s]*)(?:\s+\"[^\"]*\")?\)")
 URL = re.compile(r"(?<![(\[])\bhttps?://[^\s<>()]+[^\s<>().,;:!?'\"]")
+COMMENT = re.compile(r"\[\^comment-[\w-]+\]")      # where a comment of the margin holds on: never shown
 TAG = re.compile(r"(?:(?<=\s)|^)#[^\W\d_][\w\-/]{0,40}", re.UNICODE)
-IN_CODE, SEEN = 1, 2
+MATH = re.compile(r"(?<![\\$\w])(\$\$?)(?=[^\s$])([^$]+?)(?<=[^\s$])\1(?![\w$])")
+FOOT = re.compile(r"\[\^(?!comment-)[^\]\s]+\]:?")
+# the blocks of the cloud's editor: « ::: warn » … « ::: », « <details> » with its <summary>
+CALLOUT = re.compile(r"^\s{0,3}:::\s*(\w*)\s*$")
+FOLD = re.compile(r"^\s*</?(?:details|summary)>|</summary>\s*$", re.I)
+BOXES = {"warn": "saffronTint", "warning": "saffronTint", "error": "dangerTint", "success": "okTint"}
+IN_CODE, SEEN, IN_BOX = 1, 2, 4
 
 
 def fold_chars(text):
@@ -118,18 +127,30 @@ class Highlighter(QSyntaxHighlighter):
         # block state: IN_CODE inside a ``` block, SEEN once a line with words came (the next ones are not the title)
         previous = max(0, self.previousBlockState())
         inside = bool(previous & IN_CODE)
+        box = previous & IN_BOX
         seen = bool(previous & SEEN)
         first = not seen and bool(text.strip())
         mono = "JetBrains Mono"
         if FENCE.match(text):
             self.setFormat(0, len(text), self.fmt("faint", family=mono, size=self.size - 2))
-            self.setCurrentBlockState((0 if inside else IN_CODE) | SEEN)
+            self.setCurrentBlockState((0 if inside else IN_CODE) | SEEN | box)
             return
         if inside:
             self.setFormat(0, len(text), self.fmt("body", family=mono, size=self.size - 1, background="codeBg"))
-            self.setCurrentBlockState(IN_CODE | SEEN)
+            self.setCurrentBlockState(IN_CODE | SEEN | box)
             return
-        self.setCurrentBlockState(SEEN if seen or first else 0)
+        m = CALLOUT.match(text)
+        if m and (m.group(1) or box):
+            self.setFormat(0, len(text), self.fmt("faint", family=mono, size=self.size - 4))
+            self.setCurrentBlockState(SEEN | (IN_BOX if m.group(1) else 0))
+            return
+        self.setCurrentBlockState((SEEN if seen or first else 0) | box)
+        folds = list(FOLD.finditer(text))
+        if folds:
+            self.setFormat(0, len(text), self.fmt("text", weight=QFont.Weight.Bold))
+            for m in folds:
+                self.hide(m.start(), len(m.group()))
+            return
         kind, *about = self.known.get(self.currentBlock().blockNumber(), ("text", (), 0))
         if kind == "row" and TABLE.match(text):
             # hidden, as high as its row: the first character alone gives the height
@@ -216,6 +237,10 @@ class Highlighter(QSyntaxHighlighter):
                     f.setFontItalic(True)
                 elif kind == "strike":
                     f.setFontStrikeOut(True)
+                elif kind == "under":
+                    f.setFontUnderline(True)
+                elif kind == "mark":
+                    f.setBackground(QColor(self.colors["saffronTint"]))
                 else:
                     f = self.fmt("body", family="JetBrains Mono", background="codeBg")
                     f.setProperty(QTextFormat.Property.FontPixelSize, max(10, self.size - 1))
@@ -225,6 +250,30 @@ class Highlighter(QSyntaxHighlighter):
                 taken[at:at + mark] = [True] * mark
             if kind == "code":
                 taken[a:b] = [True] * (b - a)
+        for m in COMMENT.finditer(text, start):
+            self.setFormat(m.start(), len(m.group()), self._nothing())
+            taken[m.start():m.end()] = [True] * len(m.group())
+            # the words it is about, underlined in the colour of the margin
+            words = re.search(r"(?:\S+\s+){0,2}\S+\s*$", text[start:m.start()])
+            for i in range(start + words.start() if words else m.start(), m.start()):
+                f = QTextCharFormat(self.format(i))
+                f.setFontUnderline(True)
+                f.setUnderlineStyle(QTextCharFormat.UnderlineStyle.SingleUnderline)
+                f.setUnderlineColor(QColor(self.colors["saffron"]))
+                self.setFormat(i, 1, f)
+        for m in MATH.finditer(text, start):
+            if any(taken[m.start():m.end()]):
+                continue
+            f = self.fmt("accent", family="JetBrains Mono")
+            f.setProperty(QTextFormat.Property.FontPixelSize, max(10, self.size - 1))
+            self.setFormat(m.start(), len(m.group()), f)
+            taken[m.start():m.end()] = [True] * len(m.group())
+        for m in FOOT.finditer(text, start):
+            if not any(taken[m.start():m.end()]):
+                f = self.fmt("accent", weight=QFont.Weight.DemiBold)
+                f.setProperty(QTextFormat.Property.FontPixelSize, max(10, self.size - 4))
+                self.setFormat(m.start(), len(m.group()), f)
+                taken[m.start():m.end()] = [True] * len(m.group())
         for kind, pattern in INLINE:
             for m in pattern.finditer(text, start):
                 if any(taken[m.start():m.end()]):
@@ -242,6 +291,10 @@ class Highlighter(QSyntaxHighlighter):
                         f.setFontWeight(QFont.Weight.Bold)
                     elif kind == "italic":
                         f.setFontItalic(True)
+                    elif kind == "under":
+                        f.setFontUnderline(True)
+                    elif kind == "mark":
+                        f.setBackground(QColor(self.colors["saffronTint"]))
                     else:
                         f.setFontStrikeOut(True)
                     self.setFormat(inner_start, inner_end - inner_start, f)
@@ -318,6 +371,7 @@ class EditorHelper(QObject):
     """One per editor: attach() it to the TextArea's textDocument. marks: where the window draws the boxes
     and dots ({pos, kind: "check" | "done" | "bullet", indent})."""
     marksChanged = Signal()
+    framesChanged = Signal()
     tablesChanged = Signal()
 
     def __init__(self, theme, parent=None):
@@ -331,7 +385,9 @@ class EditorHelper(QObject):
         self._highlighter = None
         self._doc = None
         self._marks = []
+        self._frames = []
         self._size = 16
+        self._rule = 0            # a ruled paper: the height of its lines (0: plain), so that the words sit on them
         theme.changed.connect(self._restyle)
 
     def _colors(self):
@@ -420,6 +476,19 @@ class EditorHelper(QObject):
             self._margins = {}
             self._highlighter.rehighlight()
             self._scan()
+
+    @Slot(str)
+    def setFamily(self, _family):
+        """Other letters: the room before the text of a list item is measured again."""
+        self._margins = {}
+        self._later.start()
+
+    @Slot(int)
+    def setRule(self, rule):
+        if rule != self._rule:
+            self._rule = rule
+            if self._doc is not None:
+                self._look()
 
     def _restyle(self):
         if self._highlighter:
@@ -537,18 +606,21 @@ class EditorHelper(QObject):
             margins[n] = margin
             now = block.blockFormat()
             turn = 0.0 if n in under else -margin
-            if abs(now.leftMargin() - margin) > 0.6 or abs(now.textIndent() - turn) > 0.6:
-                todo.append((block.position(), margin, turn))
+            row = n in self._highlighter.known and self._highlighter.known[n][0] == "row"
+            rule = 0 if row or n == 0 else self._rule                # a table has its own heights, the title its room
+            if abs(now.leftMargin() - margin) > 0.6 or abs(now.textIndent() - turn) > 0.6 or int(now.lineHeight()) != rule:
+                todo.append((block.position(), margin, turn, rule))
             block = block.next()
         if not todo:
             return
         cursor = QTextCursor(self._doc)
         cursor.joinPreviousEditBlock()
-        for position, margin, turn in todo:
+        for position, margin, turn, rule in todo:
             cursor.setPosition(position)
             f = cursor.blockFormat()
             f.setLeftMargin(margin)
             f.setTextIndent(turn)
+            f.setLineHeight(rule, (QTextBlockFormat.LineHeightTypes.FixedHeight if rule else QTextBlockFormat.LineHeightTypes.SingleHeight).value)
             cursor.setBlockFormat(f)
         cursor.endEditBlock()
 
@@ -571,7 +643,7 @@ class EditorHelper(QObject):
             self._doc = self._quick_doc.textDocument()
         except RuntimeError:
             return
-        marks, pos, inside = [], 0, False
+        marks, pos, inside, frames, frame = [], 0, False, [], None
         lines = units(self._doc.toPlainText()).split("\n")
         tables = self._read_tables(lines)
         drawn = {n for t in tables for n in range(t["first"], t["first"] + len(t["rows"]) + 1)}
@@ -586,6 +658,13 @@ class EditorHelper(QObject):
                     elif not link.group(1) and link.group(2) and links.is_link(link.group(3)):
                         marks.append({"pos": pos + link.start(), "kind": "link", "indent": 0,
                                       "icon": links.ICONS[links.parse(link.group(3))[0]], "url": whole(link.group(3))})
+                m = CALLOUT.match(line)
+                if m and m.group(1):
+                    frame = {"pos": pos, "end": pos + len(line), "tint": BOXES.get(m.group(1), "tint")}
+                    frames.append(frame)
+                elif frame:
+                    frame["end"] = pos + len(line)
+                    frame = None if m else frame
                 m = CHECK.match(line)
                 if m:
                     marks.append({"pos": pos + len(m.group(1)), "kind": "done" if m.group(3) in "xX" else "check",
@@ -595,6 +674,9 @@ class EditorHelper(QObject):
                     if m:
                         marks.append({"pos": pos + len(m.group(1)), "kind": "bullet", "indent": len(m.group(1))})
             pos += len(line) + 1
+        if frames != self._frames:
+            self._frames = frames
+            self.framesChanged.emit()
         if marks != self._marks:
             self._marks = marks
             self.marksChanged.emit()
@@ -606,6 +688,11 @@ class EditorHelper(QObject):
     @Property("QVariantList", notify=marksChanged)
     def marks(self):
         return self._marks
+
+    @Property("QVariantList", notify=framesChanged)
+    def frames(self):
+        """The callouts (::: info … :::): [{pos, end, tint}], drawn behind the text by the window."""
+        return self._frames
 
     @Property("QVariantList", notify=tablesChanged)
     def tables(self):

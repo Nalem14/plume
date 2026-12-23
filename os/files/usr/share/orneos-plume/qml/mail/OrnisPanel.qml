@@ -124,6 +124,7 @@ Rectangle {
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12
                 color: panel.c.muted
             }
+            BoostBadge { visible: !!ornis.quota.boost && (ornis.quota.percent || 0) >= 50; boost: ornis.quota.boost || null }
             OButton {
                 kind: "quiet"; height_: 26; implicitWidth: 26; iconName: "openExternal"; iconSize: 13
                 ToolTip.text: "Ornis"

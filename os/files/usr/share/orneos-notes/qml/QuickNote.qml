@@ -72,7 +72,7 @@ Window {
             Layout.fillHeight: true
             helper: quickHelper
             maxWidth: 2000
-            textSize: Math.max(14, (app.prefs.text_size || 16) - 1)
+            look: ({ size: 15, font: desk.prefs.font, paper: "plain" })
         }
     }
     Shortcut { sequence: "Escape"; onActivated: quick.close() }

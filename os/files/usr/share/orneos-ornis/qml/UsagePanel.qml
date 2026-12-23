@@ -15,6 +15,7 @@ ColumnLayout {
     readonly property var ai: u.ai || null
     readonly property int percent: u.percent !== undefined && u.percent !== null ? u.percent
                                    : (chat.quota.percent !== undefined ? chat.quota.percent : -1)
+    readonly property var boost: (chat.limitView || ({})).boost || null      // « ×2 » beside each limit
     readonly property var resets: (ai && ai.resets) ? ai.resets : null
     readonly property int resetCount: resets ? Number(resets.available || 0) : 0
     readonly property bool resetReady: !!(resets && resets.ready)
@@ -60,11 +61,24 @@ ColumnLayout {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 2
+            RowLayout {
+                spacing: 8
+                Text {
+                    textFormat: Text.PlainText
+                    text: app.t.usage_title
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 16; font.weight: Font.DemiBold
+                    color: panel.c.text
+                }
+                BoostBadge { boost: panel.boost }
+            }
             Text {
                 textFormat: Text.PlainText
-                text: app.t.usage_title
-                font.family: "Schibsted Grotesk"; font.pixelSize: 16; font.weight: Font.DemiBold
-                color: panel.c.text
+                visible: !!panel.boost && !!panel.boost.text
+                Layout.fillWidth: true
+                text: panel.boost ? panel.boost.text : ""
+                wrapMode: Text.Wrap
+                font.family: "Schibsted Grotesk"; font.pixelSize: 13
+                color: panel.c.muted
             }
             Text {
                 textFormat: Text.PlainText
@@ -113,13 +127,20 @@ ColumnLayout {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 10
-                    Text {
-                        textFormat: Text.PlainText
-                        Layout.preferredWidth: 150       // the bars start at the same place
-                        text: win.modelData.name
-                        elide: Text.ElideRight
-                        font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
-                        color: panel.c.text
+                    RowLayout {
+                        Layout.preferredWidth: panel.boost ? 180 : 150       // the bars start at the same place
+                        Layout.maximumWidth: Layout.preferredWidth
+                        spacing: 6
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.maximumWidth: panel.boost ? 134 : 150
+                            text: win.modelData.name
+                            elide: Text.ElideRight
+                            font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.DemiBold
+                            color: panel.c.text
+                        }
+                        BoostBadge { boost: panel.boost }
+                        Item { Layout.fillWidth: true }
                     }
                     Rectangle {
                         Layout.fillWidth: true

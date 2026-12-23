@@ -14,7 +14,8 @@ ENDS = re.compile(r"^\s*(?:#{1,6}\s|\||(?:```|~~~)|(?:([-*_])\s*)(?:\1\s*){2,}$)
 QUOTE = re.compile(r"^\s{0,3}>\s?")
 CROSS = [
     ("code", re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.S)),
-    ("bold", re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", re.S)),
+    ("bold", re.compile(r"(\*\*)(?=\S)(.+?)(?<=\S)\1", re.S)),
+    ("under", re.compile(r"(?<!\w)(__)(?=\S)(.+?)(?<=\S)__(?!\w)", re.S)),
     ("italic", re.compile(r"(?<![\w*])(\*)(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])|(?<![\w_])(_)(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w_])", re.S)),
     ("strike", re.compile(r"(~~)(?=\S)(.+?)(?<=\S)~~", re.S)),
 ]
@@ -95,7 +96,9 @@ def rich(raw, colors):
     text = re.sub(r"(?<![\w/\"])https?://[^\s<>()\x00]+[^\s<>().,;:!?'\"\x00]",
                   lambda m: keep(f'<a href="{html.escape(m.group(), quote=True)}" style="color:{colors["accent"]}">{html.escape(m.group())}</a>'), text)
     text = "<br>".join(html.escape(part, quote=False) for part in BREAK.split(text))
-    text = re.sub(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", r"<b>\2</b>", text)
+    text = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<b>\1</b>", text)
+    text = re.sub(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)", r"<u>\1</u>", text)
+    text = re.sub(r"==(?=[^\s=])(.+?)(?<=[^\s=])==", rf'<span style="background-color:{colors["saffronTint"]}">\1</span>', text)
     text = re.sub(r"(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])", r"<i>\1</i>", text)
     text = re.sub(r"(?<![\w_])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w_])", r"<i>\1</i>", text)
     text = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"<s>\1</s>", text)
@@ -105,7 +108,7 @@ def rich(raw, colors):
 def bare(raw):
     """Its words alone, to measure them."""
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", words(raw))
-    return re.sub(r"\*\*|__|~~|`", "", text)
+    return re.sub(r"\*\*|__|~~|==|`", "", text)
 
 
 def paragraphs(lines):
