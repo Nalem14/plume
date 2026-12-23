@@ -11,6 +11,7 @@ import "components"
 
 Rectangle {
     id: pane
+    property alias noteText: text                 // the NoteText (tests, screenshots)
     readonly property var c: theme.c
     property string key
     property var d: ({})
@@ -32,9 +33,9 @@ Rectangle {
 
     function reload() { d = key ? notes.detail(key) : ({}) }
     function flush() { text.flush() }
-    function focusText() { text.area.forceActiveFocus() }
+    function focusText() { if (text.cellField) text.cellField.forceActiveFocus(); else text.area.forceActiveFocus() }
     function focusStart() { text.area.cursorPosition = 0; focusText() }
-    readonly property bool textFocused: text.area.activeFocus
+    readonly property bool textFocused: text.area.activeFocus || (text.cellField !== null && text.cellField.activeFocus)
     onKeyChanged: {
         text.flush()
         reload()
@@ -189,6 +190,7 @@ Rectangle {
                             OMenuItem { visible: formatMenu.tableHere; text: app.t.table_add_column; iconName: "plus"; onTriggered: text.tableEdit("column") }
                             OMenuItem { visible: formatMenu.tableHere; text: app.t.table_delete_row; iconName: "trash"; onTriggered: text.tableEdit("deleteRow") }
                             OMenuItem { visible: formatMenu.tableHere; text: app.t.table_delete_column; iconName: "trash"; onTriggered: text.tableEdit("deleteColumn") }
+                            OMenuItem { visible: formatMenu.tableHere; text: app.t.table_delete; iconName: "trash"; onTriggered: text.tableEdit("deleteTable") }
                         }
                     }
                     OButton { kind: "quiet"; implicitWidth: 36; iconName: "checklist"; tip: app.t.checklist + "  (Ctrl+Maj+L)"; onClicked: { text.toggleChecklist(); pane.focusText() } }

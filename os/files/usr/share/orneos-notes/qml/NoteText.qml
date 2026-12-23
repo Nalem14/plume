@@ -1,7 +1,7 @@
 // The note's text: plain Markdown, drawn as one reads it (helper: notes_core.editor), with round boxes over the
 // checklist marks and dots over the bullets. What is typed is saved a moment later (and at once when another
-// note opens). Return continues a list (renumbered), Tab indents it; in a table, Tab goes to the next cell and the
-// columns line up. Ctrl+V of an image attaches it; text copied from a page or a mail keeps its formatting (as
+// note opens). Return continues a list (renumbered), Tab indents it; a table is drawn and written in cell by cell
+// (NoteTable.qml). Ctrl+V of an image attaches it; text copied from a page or a mail keeps its formatting (as
 // Markdown; Ctrl+Maj+V: plain). « # » proposes the tags already used; Alt+↑/↓ move lines; a box or a dot drags.
 import QtQuick
 import QtQuick.Controls
@@ -49,6 +49,7 @@ Flickable {
         loading = true
         area.text = content || ""
         before = content || ""
+        if (helper) helper.settle()
         loading = false
         dirty = false
         saveTimer.stop()
@@ -150,6 +151,7 @@ Flickable {
         return line.replace(/^(\s*)([-*+] \[[ xX]\] |[-*+] |\d+[.)] |> |#{1,6} )/, "$1")
     }
     function setBlock(kind) {
+        if (cellField) return                    // a cell holds words: no title, no list
         mapLines((line, i) => {
             const bare = stripMark(line)
             const indent = bare.match(/^\s*/)[0], body = bare.slice(indent.length)
@@ -172,6 +174,15 @@ Flickable {
     }
     function wrap(mark, closing) {
         closing = closing === undefined ? mark : closing
+        if (cellField) {
+            const f = cellField, a = f.selectionStart, b = f.selectionEnd, words = f.text.slice(a, b)
+            const on = f.text.slice(a - mark.length, a) === mark && f.text.slice(b, b + closing.length) === closing
+            f.text = on ? f.text.slice(0, a - mark.length) + words + f.text.slice(b + closing.length) : f.text.slice(0, a) + mark + words + closing + f.text.slice(b)
+            const from = on ? a - mark.length : a + mark.length
+            f.select(from, from + words.length)
+            f.forceActiveFocus()
+            return
+        }
         const s = area.selectionStart, e = area.selectionEnd
         const selected = area.text.slice(s, e)
         if (selected.startsWith(mark) && selected.endsWith(closing) && selected.length >= mark.length + closing.length) {
@@ -191,6 +202,13 @@ Flickable {
             area.select(s + mark.length, e + mark.length)
     }
     function insertLink() {
+        if (cellField) {
+            const f = cellField, a = f.selectionStart, words = f.selectedText || app.t.link_text
+            f.text = f.text.slice(0, a) + "[" + words + "](https://)" + f.text.slice(f.selectionEnd)
+            f.select(a + words.length + 3, a + words.length + 11)
+            f.forceActiveFocus()
+            return
+        }
         const s = area.selectionStart, e = area.selectionEnd
         const label = area.text.slice(s, e) || app.t.link_text
         replaceRange(s, e, "[" + label + "](https://)")
@@ -225,16 +243,23 @@ Flickable {
     }
     function isEntity(url) { return /^orneos:\/\/|\/apps\/notes\/(#\/)?note\/\d+|\/apps\/tasks\/#\/calendars\//.test(url) }
     function insertBlock(text) {
+        if (tableAt(area.cursorPosition) >= 0) { editTable = tableAt(area.cursorPosition); leaveTable(true) }     // never inside a table
         const at = area.cursorPosition
         const before = area.text.slice(lineStart(at), at).trim() !== "" ? "\n" : ""
         area.insert(lineEnd(at), before + text)
     }
     function insertTable() {
-        insertBlock("\n| " + app.t.table_col + " 1 | " + app.t.table_col + " 2 |\n|---|---|\n|  |  |\n")
+        const text = "\n| " + app.t.table_col + " 1 | " + app.t.table_col + " 2 |\n|---|---|\n|  |  |\n"
+        insertBlock(text)
+        // its first title, ready to be typed over
+        const at = area.text.indexOf(text.trim(), Math.max(0, area.cursorPosition - 2))
+        const table = tables.findIndex(t => t.pos === at)
+        if (table >= 0) editCell(table, 0, 0, true, true)
     }
     function insertAtCursor(text) {
         if (!text)
             return
+        if (tableAt(area.cursorPosition) >= 0) { editTable = tableAt(area.cursorPosition); leaveTable(true) }
         const at = area.cursorPosition
         const lead = at > 0 && area.text[at - 1] !== "\n" ? "\n" : ""
         area.insert(at, lead + text + "\n")
@@ -317,7 +342,8 @@ Flickable {
         let t = line.trim()
         if (t.startsWith("|")) t = t.slice(1)
         if (t.endsWith("|") && !t.endsWith("\\|")) t = t.slice(0, -1)
-        return t.split("|").map(c => c.trim())
+        // an escaped bar is a character of its cell
+        return t.replace(/\\\|/g, "\u0001").split("|").map(c => c.trim().replace(/\u0001/g, "\\|"))
     }
     function isRule(cellsOf) { return cellsOf.length > 0 && cellsOf.every(c => /^:?-{1,}:?$/.test(c)) }
     // the table rebuilt with its columns lined up; the cursor goes to cell (row, col) when given
@@ -350,8 +376,8 @@ Flickable {
         for (let i = 0; i < block.row; i++) at += block.lines[i].length + 1
         const line = block.lines[block.row], inLine = pos - at
         const before = line.slice(0, inLine)
-        const col = Math.max(0, (before.match(/\|/g) || []).length - (line.trim().startsWith("|") ? 1 : 0))
-        const cellStart = before.lastIndexOf("|") + 1
+        const col = Math.max(0, (before.replace(/\\\|/g, "  ").match(/\|/g) || []).length - (line.trim().startsWith("|") ? 1 : 0))
+        const cellStart = before.replace(/\\\|/g, "  ").lastIndexOf("|") + 1
         const raw = line.slice(cellStart, inLine)
         return { col: col, offset: raw.replace(/^\s+/, "").length }
     }
@@ -388,14 +414,123 @@ Flickable {
         const width = Math.max(...rows.map(r => r.length))
         const here = cellAt(block, area.cursorPosition)
         let row = block.row, col = Math.min(here.col, width - 1)
-        if (what === "row") { rows.splice(row + 1, 0, Array(width).fill("")); row++ }
+        // under the header, a row goes after the rule
+        if (what === "row") { if (row + 1 < rows.length && isRule(rows[row + 1])) row++; rows.splice(row + 1, 0, Array(width).fill("")); row++ }
         else if (what === "column") { rows.forEach(r => r.splice(col + 1, 0, isRule(r) ? "---" : "")); col++ }
-        else if (what === "deleteRow" && !isRule(rows[row]) && rows.length > 2) { rows.splice(row, 1); row = Math.min(row, rows.length - 1) }
+        else if (what === "deleteRow" && row > 0 && !isRule(rows[row]) && rows.length > 2) { rows.splice(row, 1); row = Math.min(row, rows.length - 1) }
         else if (what === "deleteColumn" && width > 1) { rows.forEach(r => r.splice(col, 1)); col = Math.max(0, col - 1) }
+        else if (what === "deleteTable") {
+            closeCell()
+            const end = block.start + block.lines.join("\n").length
+            replaceRange(block.start, Math.min(area.length, end + 1), "")
+            area.cursorPosition = Math.min(block.start, area.length)
+            area.forceActiveFocus()
+            return
+        }
         if (isRule(rows[row])) row = Math.max(0, row - 1)
+        closeCell()
         layoutTable(block, rows, row, col, 0)
+        if (what !== "deleteTable") Qt.callLater(flick.enterTable)
     }
     function inTable() { return isTable(lineAt(area.cursorPosition)) }
+
+    // ---- the tables drawn (NoteTable.qml): one cell at a time is written in --------------------------------------------
+    property var tables: []
+    property int editTable: -1
+    property int editRow: -1
+    property int editCol: -1
+    property bool editAtEnd: true
+    property bool editAll: false
+    property var cellField: null             // the field of that cell
+    property bool byArrow: false             // the cursor comes into a table with ↑ or ↓: its first column
+    Connections {
+        target: flick.helper
+        function onTablesChanged() {
+            flick.tables = flick.helper.tables
+            const t = flick.tables[flick.editTable]
+            if (flick.editTable >= 0 && (!t || flick.editRow >= t.rows.length || flick.editCol >= t.cols)) flick.closeCell()
+        }
+    }
+    function tableAt(pos) { return tables.findIndex(t => pos >= t.pos && pos <= t.end) }
+    function closeCell() { editTable = -1; editRow = -1; editCol = -1 }
+    // a cell as typed ↔ as written in the note: one line, its bars escaped, no space around
+    function written(text) { return text.trim().replace(/\|/g, "\\|").replace(/\n/g, "<br>") }
+    function typed(text) { return text.trim() }
+    function cellRange() {
+        const row = editTable >= 0 && tables[editTable] ? tables[editTable].rows[editRow] : null, d = row ? row.cells[editCol] : null
+        return d ? { from: row.pos + d.from, to: row.pos + d.to } : null
+    }
+    function writeCell(text) {
+        const at = cellRange()
+        if (!at || readOnly) return
+        const now = written(text)
+        if (area.text.slice(at.from, at.to) === now) return
+        replaceRange(at.from, at.to, now)
+        area.cursorPosition = at.from
+    }
+    function editCell(table, row, col, atEnd, all) {
+        const t = tables[table]
+        if (!t || readOnly || !t.rows[row]) return
+        // a row shorter than the others: its missing cells are made first
+        if (!t.rows[row].cells[col]) {
+            const block = tableBlock(t.rows[row].pos + 1)
+            if (!block) return
+            layoutTable(block, block.lines.map(cells))
+        }
+        editAtEnd = atEnd !== false
+        editAll = !!all
+        editTable = table; editRow = row; editCol = col
+        const at = cellRange()
+        if (at) { area.deselect(); area.cursorPosition = at.from }
+        if (cellField) cellField.forceActiveFocus()
+    }
+    // the cursor of the text is in a table drawn: the keyboard goes to its cell
+    function enterTable() {
+        const table = readOnly || area.selectionStart !== area.selectionEnd ? -1 : tableAt(area.cursorPosition)
+        if (table < 0) { byArrow = false; return }
+        const t = tables[table], pos = area.cursorPosition
+        let row = t.rows.findIndex(r => pos >= r.pos && pos <= r.end)
+        if (row < 0) row = 0                                       // on its rule
+        let col = t.rows[row].cells.findIndex(d => pos <= t.rows[row].pos + d.to)
+        if (col < 0) col = t.rows[row].cells.length - 1
+        editCell(table, row, byArrow ? 0 : col, !byArrow && pos !== t.pos)
+        byArrow = false
+    }
+    function leaveTable(down) {
+        const t = tables[editTable]
+        closeCell()
+        if (!t) { area.forceActiveFocus(); return }
+        if (down && t.end >= area.length) area.insert(area.length, "\n")       // nothing under it: a line to go on writing
+        if (!down && t.pos === 0) area.insert(0, "\n")
+        area.cursorPosition = down ? t.end + 1 : Math.max(0, t.pos - 1)
+        area.forceActiveFocus()
+    }
+    function addRow() {
+        const t = tables[editTable], at = t.end
+        area.insert(at, "\n|" + "  |".repeat(t.cols))
+    }
+    function cellStep(way, arrow) {
+        const table = editTable, t = tables[table]
+        if (!t) return
+        let row = editRow, col = editCol + way
+        if (col >= t.cols) { col = 0; row++ }
+        if (col < 0) { col = t.cols - 1; row-- }
+        if (row < 0) { leaveTable(false); return }
+        if (row >= t.rows.length) { if (arrow) { leaveTable(true); return } addRow() }
+        editCell(table, row, col, arrow ? way < 0 : true, !arrow)
+    }
+    function cellDown(add) {
+        const table = editTable, t = tables[table], row = editRow + 1, col = editCol
+        if (!t) return
+        if (row >= t.rows.length) { if (!add) { leaveTable(true); return } addRow() }
+        editCell(table, row, col, true)
+    }
+    function cellUp() { if (editRow > 0) editCell(editTable, editRow - 1, editCol, true); else leaveTable(false) }
+    function openRef(url) {
+        if (url.startsWith("image:")) { const ref = url.slice(6); if (/^https?:/.test(ref)) notes.openLink(ref); else notes.openAttachment(key, ref) }
+        else if (/^https?:|^mailto:|^orneos:/.test(url)) notes.openLink(url)
+        else notes.openAttachment(key, decodeURIComponent(url))
+    }
 
     // ---- checklists ---------------------------------------------------------------------------------------------
     function uncheckAll() {
@@ -572,7 +707,8 @@ Flickable {
             background: null
             Component.onCompleted: if (flick.helper) flick.helper.attach(area.textDocument, flick.textSize)
             onTextChanged: {
-                if (!flick.loading && !flick.readOnly) {
+                // only its look changed (a mark hidden, a row made higher): nothing to save
+                if (!flick.loading && !flick.readOnly && (flick.dirty || area.text !== flick.before)) {
                     flick.dirty = true
                     saveTimer.restart()
                 }
@@ -580,8 +716,17 @@ Flickable {
             }
             Timer { id: findTimer; interval: 150; onTriggered: flick.refind(false) }
             onCursorRectangleChanged: if (activeFocus) flick.ensureVisible(cursorRectangle)
-            onCursorPositionChanged: { if (flick.helper && activeFocus) flick.helper.setCursor(cursorPosition); Qt.callLater(flick.updateTags) }
-            onActiveFocusChanged: if (flick.helper) flick.helper.setCursor(activeFocus ? cursorPosition : -1)
+            onCursorPositionChanged: { if (flick.helper && activeFocus) flick.helper.setCursor(cursorPosition); if (activeFocus) Qt.callLater(area.settleCursor); Qt.callLater(flick.updateTags) }
+            onActiveFocusChanged: {
+                if (flick.helper) flick.helper.setCursor(activeFocus ? cursorPosition : -1)
+                if (activeFocus) Qt.callLater(area.settleCursor)
+            }
+            // the text has the keyboard: no cell is being written in, unless the cursor is in a table
+            function settleCursor() {
+                if (!area.activeFocus) return
+                if (flick.tableAt(cursorPosition) >= 0 && selectionStart === selectionEnd && !flick.readOnly) flick.enterTable()
+                else { flick.byArrow = false; if (flick.editTable >= 0) flick.closeCell() }
+            }
             onContentHeightChanged: layoutTick++
             onWidthChanged: layoutTick++
             Connections {
@@ -590,6 +735,7 @@ Flickable {
             }
             Connections {
                 target: flick.helper
+                function onTablesChanged() { Qt.callLater(() => area.layoutTick++) }
                 function onMarksChanged() { Qt.callLater(() => area.layoutTick++) }
             }
 
@@ -617,12 +763,12 @@ Flickable {
             Keys.onUpPressed: event => {
                 if (flick.tagChoices.length) { flick.tagPick = (flick.tagPick + flick.tagChoices.length - 1) % flick.tagChoices.length; event.accepted = true }
                 else if ((event.modifiers & Qt.AltModifier) && !flick.readOnly) { flick.moveLines(false); event.accepted = true }
-                else event.accepted = false
+                else { flick.byArrow = true; event.accepted = false }
             }
             Keys.onDownPressed: event => {
                 if (flick.tagChoices.length) { flick.tagPick = (flick.tagPick + 1) % flick.tagChoices.length; event.accepted = true }
                 else if ((event.modifiers & Qt.AltModifier) && !flick.readOnly) { flick.moveLines(true); event.accepted = true }
-                else event.accepted = false
+                else { flick.byArrow = true; event.accepted = false }
             }
             Keys.onEscapePressed: event => {
                 if (flick.tagChoices.length) { flick.tagChoices = []; event.accepted = true }
@@ -638,6 +784,17 @@ Flickable {
             }
             Keys.onPressed: event => {
                 const ctrl = event.modifiers & Qt.ControlModifier, shift = event.modifiers & Qt.ShiftModifier
+                // next to a table, a line of words is never glued to its last or first row
+                if (!flick.readOnly && selectionStart === selectionEnd && (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete)) {
+                    const at = cursorPosition, back = event.key === Qt.Key_Backspace
+                    const table = back ? (at > 0 && area.text[at - 1] === "\n" ? flick.tableAt(at - 1) : -1) : (area.text[at] === "\n" ? flick.tableAt(at + 1) : -1)
+                    if (table >= 0 && flick.lineAt(at).trim() !== "") {
+                        const t = flick.tables[table]
+                        flick.editCell(table, back ? t.rows.length - 1 : 0, back ? t.cols - 1 : 0, back)
+                        event.accepted = true
+                        return
+                    }
+                }
                 if (event.matches(StandardKey.Paste) && !flick.readOnly) {
                     const link = notes.pasteLinks(flick.key)
                     if (link) {
@@ -683,6 +840,10 @@ Flickable {
                     if (/^https?:|^mailto:|^orneos:/.test(link.url)) notes.openLink(link.url)
                     else notes.openImage(flick.key, decodeURIComponent(link.url))
                 }
+            }
+            Repeater {
+                model: flick.tables.length
+                NoteTable { note: flick }
             }
             // round boxes over "- [ ] " and dots over "- "
             Repeater {

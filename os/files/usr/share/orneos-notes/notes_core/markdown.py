@@ -2,6 +2,8 @@
 under it in the list, its #tags, checklist progress, the images it shows and the tasks it lists."""
 import re
 
+from notes_core import tables
+
 TITLE_MAX = 100
 _MARK = re.compile(r"^\s{0,3}(#{1,6}\s+|>\s*|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)")
 _INLINE = [
@@ -20,7 +22,11 @@ FENCE = re.compile(r"^\s{0,3}(```|~~~)")
 
 
 def plain(line):
-    """A line without its Markdown marks."""
+    """A line without its Markdown marks. A row of a table: its cells, one after the other; its rule (|---|): nothing."""
+    if line.lstrip().startswith("|"):
+        if tables.is_rule(line):
+            return ""
+        line = " · ".join(tables.words(line[a:b]).replace("\n", " ") for a, b in tables.cells(line) if b > a)
     line = _MARK.sub("", line, count=1)
     for pattern, repl in _INLINE:
         line = pattern.sub(repl, line)

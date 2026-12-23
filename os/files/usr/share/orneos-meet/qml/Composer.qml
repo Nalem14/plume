@@ -241,6 +241,21 @@ Rectangle {
         meet.setTyping(false)
     }
 
+    // something already in the cloud (PickerDialogs.qml): the message answered and « sans notifier » go with it
+    function pick(kind) {
+        const with_ = { thread: inThread ? meet.thread.id : 0, reply: reply && !editing ? reply.id : 0, silent: !inThread && silent }
+        meet.together.want(kind, with_)
+    }
+    Connections {
+        target: meet.together.picker
+        function onShared(token, thread) {
+            if (token !== meet.current || thread !== (composer.inThread ? meet.thread.id : 0)) return
+            if (!composer.editing) composer.reply = null
+            composer.silent = false
+            composer.focusText()
+        }
+    }
+
     // the draft of each conversation: its text and the message answered are kept on this computer; the files waiting,
     // a message being changed and « sans notifier », while the app runs
     property string draftToken: ""
@@ -646,6 +661,8 @@ Rectangle {
     MeetMenu {
         id: addMenu
         OMenuItem { text: app.t.share_file; iconName: "clip"; onTriggered: files.open() }
+        OMenuItem { text: app.t.pk_drive; iconName: "folder"; onTriggered: composer.pick("drive") }
+        OMenuItem { text: app.t.pk_note; iconName: "note"; onTriggered: composer.pick("note") }
         OMenuItem { text: app.t.tg_new; iconName: "document"; onTriggered: meet.together.want("document", { thread: composer.inThread ? meet.thread.id : 0 }) }
         OMenuItem { text: app.t.tg_location; iconName: "location"; visible: !composer.inThread; onTriggered: meet.together.want("location", {}) }
         OMenuItem { text: app.t.new_poll; iconName: "list"; visible: composer.pollsAllowed; onTriggered: pollDialog.start() }

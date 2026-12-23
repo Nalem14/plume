@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from PySide6.QtCore import Property, QCoreApplication, QDate, QDateTime, QObject, QTimer, QTimeZone, Signal, Slot
 
 import cloud
+from .picker import Picker
 
 KINDS = ("docx", "xlsx", "pptx", "whiteboard", "md")
 AWAY_AGE = 600                   # the absence of someone is read again after ten minutes
@@ -21,7 +22,7 @@ SETTINGS = {"read": ("read_status_privacy", "chat", "read-privacy", 0), "typing"
 
 
 class Together(QObject):
-    wanted = Signal(str, "QVariantMap")    # a dialog to open: document, date, absence, folder
+    wanted = Signal(str, "QVariantMap")    # a dialog to open: document, drive, note, date, absence, folder
     changed = Signal()                     # the kinds of documents, busy
     made = Signal(str, str)                # the document is shared: (name, its address)
     failed = Signal(str)
@@ -42,6 +43,7 @@ class Together(QObject):
         self._mine = {"loaded": False}
         self._folders = {"path": "/", "list": [], "loading": False}
         self._source = None
+        self._picker = Picker(self)
         library.roomChanged.connect(self._room_changed)
         self._shown = {}
         self.app.accountChanged.connect(self._account_changed)
@@ -64,6 +66,11 @@ class Together(QObject):
     @Slot(str, "QVariantMap")
     def want(self, kind, data):
         self.wanted.emit(kind, data)
+
+    @Property(QObject, constant=True)
+    def picker(self):
+        """The files of the Drive and the notes, to share here (picker.py)."""
+        return self._picker
 
     # ---- a new document ------------------------------------------------------------------------------------
     @Property("QVariantList", notify=changed)

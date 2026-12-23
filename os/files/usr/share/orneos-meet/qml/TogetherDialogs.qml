@@ -23,6 +23,7 @@ Item {
         target: meet.together
         function onWanted(kind, data) {
             if (kind === "document") document.start(data)
+            else if (kind === "drive" || kind === "note") pickers.start(kind, data)
             else if (kind === "date") date.start(data)
             else if (kind === "absence") absence.start()
             else if (kind === "away") { words.away = data; words.open() }
@@ -38,6 +39,8 @@ Item {
         function onMineChanged() { absence.fill() }
         function onChanged() { document.ready() }
     }
+
+    PickerDialogs { id: pickers }
 
     // ---- a new document
     ODialog {

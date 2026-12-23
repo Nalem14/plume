@@ -2,7 +2,9 @@
 Notes app keep): the first line as a title, headings in size, bold, italics, struck and code in their style,
 the marks themselves faded, links and #tags in Klein. Checklist and bullet marks are hidden: the window
 draws a round box or a dot over them (marks), like macOS. A link to a mail, a note or a task (links.py) is a
-chip: its title on a tint, the window's icon of the thing in the room its « [ » keeps.
+chip: its title on a tint, the window's icon of the thing in the room its « [ » keeps. A table is drawn by the window
+(NoteTable.qml) over its lines, whose text is hidden and which take the height of its rows (tables, fitTable). Bold or
+code that goes on over several lines, and the text of a list item under itself, are read from the whole note (_scan).
 
 A QSyntaxHighlighter on the TextArea's document: it only changes how characters look, never the text, so
 undo, copy and what is saved are exactly what was typed.
@@ -11,9 +13,10 @@ import re
 import unicodedata
 
 import links
+from notes_core import tables as md_tables
 from qtext import units, whole
-from PySide6.QtCore import Property, QObject, Signal, Slot
-from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextCursor, QTextFormat
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QSyntaxHighlighter, QTextCharFormat, QTextCursor, QTextFormat
 from PySide6.QtQuick import QQuickTextDocument
 
 HEADING = re.compile(r"^(\s{0,3})(#{1,6})(\s+)(.*)$")
@@ -49,6 +52,9 @@ class Highlighter(QSyntaxHighlighter):
         self.active = -1          # the block with the cursor: its marks show, faded
         self.find = ""            # what « Rechercher dans la note » looks for (folded): every match in saffron
         self.current = -1         # the match the cursor is on (its position in the document)
+        # what a line cannot tell alone, by line number (EditorHelper._look): ("row", height) of a table drawn by the
+        # window, or ("text", marks open over several lines, spaces to hide in front of a list item's next lines)
+        self.known = {}
 
     def hide(self, start, length, base=None):
         """Marks out of the way (« # », « ** », a link's address): on the cursor's line they show, faded;
@@ -124,6 +130,20 @@ class Highlighter(QSyntaxHighlighter):
             self.setCurrentBlockState(IN_CODE | SEEN)
             return
         self.setCurrentBlockState(SEEN if seen or first else 0)
+        kind, *about = self.known.get(self.currentBlock().blockNumber(), ("text", (), 0))
+        if kind == "row" and TABLE.match(text):
+            # hidden, as high as its row: the first character alone gives the height
+            self.setFormat(0, len(text), self._nothing())
+            if about[0] > 1:
+                f = self.fmt(transparent=True)
+                f.setProperty(QTextFormat.Property.FontPixelSize, about[0])
+                f.setFontFamilies(["Schibsted Grotesk"])
+                f.setFontLetterSpacingType(QFont.SpacingType.PercentageSpacing)
+                f.setFontLetterSpacing(1)
+                self.setFormat(0, 1, f)
+            return
+        self._cross = about[0] if kind == "text" else ()
+        lead = about[1] if kind == "text" else 0
         start = 0
         m = HEADING.match(text)
         if m:
@@ -168,10 +188,43 @@ class Highlighter(QSyntaxHighlighter):
                     self.setFormat(0, m.end(1), self.fmt("accentLine"))
                     self.setFormat(m.end(1), len(text) - m.end(1), self.fmt("muted", italic=True))
                     start = m.end(1)
+                elif lead:
+                    self.setFormat(0, lead, self._nothing())
+                    start = lead
         self._inline(text, start)
+
+    def _nothing(self):
+        f = QTextCharFormat()
+        f.setForeground(QColor(0, 0, 0, 0))
+        f.setProperty(QTextFormat.Property.FontPixelSize, 1)
+        f.setFontLetterSpacingType(QFont.SpacingType.PercentageSpacing)
+        f.setFontLetterSpacing(1)
+        return f
 
     def _inline(self, text, start):
         taken = [False] * len(text)
+        for kind, a, b, opens, closes in self._cross:
+            a = max(a, start)
+            if b > len(text) or a >= b:
+                continue
+            base = self.format(a)
+            for i in range(a, b):
+                f = QTextCharFormat(self.format(i))
+                if kind == "bold":
+                    f.setFontWeight(QFont.Weight.Bold)
+                elif kind == "italic":
+                    f.setFontItalic(True)
+                elif kind == "strike":
+                    f.setFontStrikeOut(True)
+                else:
+                    f = self.fmt("body", family="JetBrains Mono", background="codeBg")
+                    f.setProperty(QTextFormat.Property.FontPixelSize, max(10, self.size - 1))
+                self.setFormat(i, 1, f)
+            for at, mark in ((a, opens), (b - closes, closes)):
+                self.hide(at, mark, base)
+                taken[at:at + mark] = [True] * mark
+            if kind == "code":
+                taken[a:b] = [True] * (b - a)
         for kind, pattern in INLINE:
             for m in pattern.finditer(text, start):
                 if any(taken[m.start():m.end()]):
@@ -265,9 +318,15 @@ class EditorHelper(QObject):
     """One per editor: attach() it to the TextArea's textDocument. marks: where the window draws the boxes
     and dots ({pos, kind: "check" | "done" | "bullet", indent})."""
     marksChanged = Signal()
+    tablesChanged = Signal()
 
     def __init__(self, theme, parent=None):
         super().__init__(parent)
+        self._tables = []
+        self._heights = []        # of the rows of each table, as the window drew them
+        self._margins = {}        # what is before the text of a list item: how wide it is
+        self._later = QTimer(self, singleShot=True, interval=0)
+        self._later.timeout.connect(self._look)
         self._theme = theme
         self._highlighter = None
         self._doc = None
@@ -292,6 +351,7 @@ class EditorHelper(QObject):
         self._highlighter = Highlighter(doc, self._colors(), size)
         doc.contentsChanged.connect(self._scan)
         self._scan()
+        self.settle()
 
     @Slot(int)
     def setCursor(self, position):
@@ -357,12 +417,152 @@ class EditorHelper(QObject):
         if self._highlighter and size != self._size:
             self._size = size
             self._highlighter.size = size
+            self._margins = {}
             self._highlighter.rehighlight()
+            self._scan()
 
     def _restyle(self):
         if self._highlighter:
             self._highlighter.colors = self._colors()
             self._highlighter.rehighlight()
+            self._scan()
+
+    # ---- what takes the whole note: tables, marks over several lines, the text of a list item under itself ----------
+    @Slot()
+    def settle(self):
+        """A note just opened: drawn right at once, and nothing of it to undo."""
+        if self._doc is None:
+            return
+        self._later.stop()
+        self._look()
+        self._doc.clearUndoRedoStacks()
+
+    @Slot(int, "QVariantList")
+    def fitTable(self, index, heights):
+        """The rows of a table as high as the window needs them (its header first, without the rule)."""
+        heights = heights.toVariant() if hasattr(heights, "toVariant") else heights
+        heights = [int(-(-float(h) // 1)) for h in heights]
+        while len(self._heights) <= index:
+            self._heights.append([])
+        if self._heights[index] != heights:
+            self._heights[index] = heights
+            self._look()
+
+    def _line_size(self, height):
+        """The size of the character that makes a line this high."""
+        font = QFont("Schibsted Grotesk")
+        font.setPixelSize(200)
+        return max(1, int(-(-height * 200 // QFontMetricsF(font).height())))
+
+    def _read_tables(self, lines):
+        c = self._colors()
+        font, bold = QFont("Schibsted Grotesk"), QFont("Schibsted Grotesk")
+        for f in (font, bold):
+            f.setPixelSize(max(11, self._size - 1))
+        bold.setWeight(QFont.Weight.Bold)
+        plain_width, bold_width = QFontMetricsF(font), QFontMetricsF(bold)
+        starts, at = [], 0
+        for line in lines:
+            starts.append(at)
+            at += len(line) + 1
+        out = []
+        for table in md_tables.find(lines):
+            rows, cols = [], len(table["align"])
+            for n in range(table["first"], table["last"] + 1):
+                if n == table["rule"]:
+                    continue
+                line, row = lines[n], []
+                for a, b in md_tables.cells(line):
+                    raw = whole(line[a:b])
+                    row.append({"from": a, "to": b, "text": md_tables.words(raw), "rich": md_tables.rich(raw, c)})
+                cols = max(cols, len(row))
+                rows.append({"pos": starts[n], "end": starts[n] + len(line), "cells": row})
+            natural, longest = [0.0] * cols, [0.0] * cols
+            for i, row in enumerate(rows):
+                for k, cell in enumerate(row["cells"]):
+                    metrics = bold_width if i == 0 or "<b>" in cell["rich"] else plain_width
+                    for part in md_tables.bare(cell["text"]).split("\n"):
+                        natural[k] = max(natural[k], metrics.horizontalAdvance(part))
+                        for word in part.split():
+                            longest[k] = max(longest[k], metrics.horizontalAdvance(word))
+            out.append({"pos": starts[table["first"]], "end": starts[table["last"]] + len(lines[table["last"]]), "cols": cols, "rows": rows,
+                        "align": table["align"] + ["left"] * (cols - len(table["align"])), "natural": natural, "longest": longest,
+                        "first": table["first"], "rule": table["rule"]})
+        return out
+
+    def _look(self):
+        """Tells the highlighter what it could not see from a line alone, and redraws the lines concerned."""
+        if self._doc is None or self._highlighter is None:
+            return
+        lines = units(self._doc.toPlainText()).split("\n")
+        known, under = {}, md_tables.follows(lines)
+        for n, marks in md_tables.crossing(lines).items():
+            known[n] = ("text", tuple(marks), 0)
+        for n in under:
+            known[n] = ("text", known.get(n, ("", ()))[1], len(lines[n]) - len(lines[n].lstrip()))
+        for i, table in enumerate(self._tables):
+            heights = self._heights[i] if i < len(self._heights) else []
+            for k in range(len(table["rows"])):
+                height = heights[k] if k < len(heights) else self._size * 1.4 + 16
+                known[table["first"] + k + (1 if k else 0)] = ("row", self._line_size(height))
+            known[table["rule"]] = ("row", 1)
+        old, self._highlighter.known = self._highlighter.known, known
+        if known != old:
+            # a line added or removed above moved the numbers: old and new places alike
+            moved = len(lines) - getattr(self, "_count", len(lines))
+            places = {n for n in set(known) | set(old) if known.get(n) != old.get(n)}
+            if moved:
+                places |= {n + moved for n in old} | set(known)
+            for n in sorted(places):
+                block = self._doc.findBlockByNumber(n)
+                if block.isValid():
+                    self._highlighter.rehighlightBlock(block)
+        self._count = len(lines)
+        self._indent(lines, under)
+
+    def _indent(self, lines, under):
+        """The next lines of a list item start under its text, not under its mark. Kept out of what Ctrl+Z undoes."""
+        inside, block, todo = False, self._doc.begin(), []
+        margins = {}
+        for n, line in enumerate(lines):
+            margin = 0.0
+            if FENCE.match(line):
+                inside = not inside
+            elif not inside and not (n in self._highlighter.known and self._highlighter.known[n][0] == "row"):
+                m = CHECK.match(line) or BULLET.match(line) or NUMBER.match(line) or QUOTE.match(line)
+                if m and not RULE.match(line):
+                    margin = self._before(block, line[:m.end()])
+                elif n in under:
+                    margin = margins.get(under[n], 0.0)
+            margins[n] = margin
+            now = block.blockFormat()
+            turn = 0.0 if n in under else -margin
+            if abs(now.leftMargin() - margin) > 0.6 or abs(now.textIndent() - turn) > 0.6:
+                todo.append((block.position(), margin, turn))
+            block = block.next()
+        if not todo:
+            return
+        cursor = QTextCursor(self._doc)
+        cursor.joinPreviousEditBlock()
+        for position, margin, turn in todo:
+            cursor.setPosition(position)
+            f = cursor.blockFormat()
+            f.setLeftMargin(margin)
+            f.setTextIndent(turn)
+            cursor.setBlockFormat(f)
+        cursor.endEditBlock()
+
+    def _before(self, block, mark):
+        """How wide the mark of a list item is, as drawn (« - », its box, « 12. », the spaces before)."""
+        if mark not in self._margins:
+            self._doc.documentLayout().blockBoundingRect(block)        # laid out
+            line = block.layout().lineForTextPosition(0)
+            if not line.isValid():
+                return 0.0
+            at = line.cursorToX(len(mark))
+            start = line.cursorToX(0)
+            self._margins[mark] = float((at[0] if isinstance(at, tuple) else at) - (start[0] if isinstance(start, tuple) else start))
+        return self._margins[mark]
 
     def _scan(self):
         if self._doc is None:
@@ -372,10 +572,13 @@ class EditorHelper(QObject):
         except RuntimeError:
             return
         marks, pos, inside = [], 0, False
-        for line in units(self._doc.toPlainText()).split("\n"):
+        lines = units(self._doc.toPlainText()).split("\n")
+        tables = self._read_tables(lines)
+        drawn = {n for t in tables for n in range(t["first"], t["first"] + len(t["rows"]) + 1)}
+        for n, line in enumerate(lines):
             if FENCE.match(line):
                 inside = not inside
-            elif not inside:
+            elif not inside and n not in drawn:
                 for link in LINK.finditer(line):
                     if link.group(1) and not re.match(r"^[a-z][a-z0-9+.-]*:", link.group(3), re.I):
                         marks.append({"pos": pos + link.start(), "kind": "image", "indent": 0, "icon": "image",
@@ -395,7 +598,23 @@ class EditorHelper(QObject):
         if marks != self._marks:
             self._marks = marks
             self.marksChanged.emit()
+        if tables != self._tables:
+            self._tables = tables
+            self.tablesChanged.emit()
+        self._later.start()
 
     @Property("QVariantList", notify=marksChanged)
     def marks(self):
         return self._marks
+
+    @Property("QVariantList", notify=tablesChanged)
+    def tables(self):
+        """[{pos, end, cols, align, natural, longest (widths), rows: [{pos, end, cells: [{from, to (in the line), text, rich}]}]}]"""
+        return self._tables
+
+    @Slot(int, result=bool)
+    def boldAt(self, position):
+        """Is this character drawn in bold (the tests)."""
+        block = self._doc.findBlock(position)
+        at = position - block.position()
+        return any(r.start <= at < r.start + r.length and r.format.fontWeight() >= QFont.Weight.Bold for r in block.layout().formats())

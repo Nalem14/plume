@@ -540,9 +540,10 @@ class Talk:
             return self._req("POST", f"{BASE}/v1/chat/{token}/{message_id}/reminder", {"timestamp": int(timestamp)})
         return self._req("DELETE", f"{BASE}/v1/chat/{token}/{message_id}/reminder")
 
-    def share_file(self, token, path, reply_to=0, caption="", meta=None, reply_token=""):
+    def share_file(self, token, path, reply_to=0, caption="", meta=None, reply_token="", permissions=0):
         """Share a file of the cloud into the conversation (a share of type 10, like Talk). reply_token: a private
-        reply to a message of another conversation (Talk 25.0.10)."""
+        reply to a message of another conversation (Talk 25.0.10). permissions: 1 read, 2 write, 16 share again; 0, as the
+        cloud gives."""
         meta = dict({"messageType": "comment"}, **(meta or {}))
         if caption:
             meta["caption"] = caption
@@ -551,6 +552,8 @@ class Talk:
             if reply_token and reply_token != token:
                 meta["replyToToken"] = reply_token
         body = {"shareType": 10, "shareWith": token, "path": path, "talkMetaData": json.dumps(meta)}
+        if permissions:
+            body["permissions"] = permissions
         return self._req("POST", "/ocs/v2.php/apps/files_sharing/api/v1/shares", body)
 
     def shared_items(self, token, item_type="", limit=50, before=0):
@@ -755,6 +758,10 @@ class Talk:
         if status != 200 or not isinstance(data, list):
             return None
         return sorted({n.get("category") for n in data if isinstance(n, dict) and n.get("category")}, key=str.lower)
+
+    def notes_list(self):
+        """The notes of the account, without their text: [{id, title, category, modified, internalPath}]."""
+        return self._req("GET", "/index.php/apps/notes/api/v1/notes", query={"exclude": "content,etag,favorite"}, timeout=40)
 
     def create_note(self, title, content, category):
         body = {"title": title, "content": content, "category": category}
