@@ -26,6 +26,8 @@ Rectangle {
     property bool fullScreen: false
     property bool chatOpen: false          // the chat beside (MeetView): its messages are seen
     property bool peopleOpen: false
+    property bool transcriptOpen: false
+    readonly property var notes: calls.notes.live      // the notes of the call (callnotes.py)
     property string pinnedKey: ""
     property int unseenChat: 0             // messages of the call's conversation while its chat is closed
     onChatOpenChanged: if (chatOpen) unseenChat = 0
@@ -413,6 +415,18 @@ Rectangle {
                 color: Qt.rgba(0.49, 0.58, 1, 0.22)
                 Text { id: brText; textFormat: Text.PlainText; anchors.centerIn: parent; text: app.t.kind_breakout; font.pixelSize: 11; font.weight: Font.DemiBold; color: "#C3CEFF" }
             }
+            // notes are being taken: seen by everyone
+            Rectangle {
+                objectName: "notesPill"
+                visible: !!stage.notes.id
+                implicitWidth: notesText.implicitWidth + 16; implicitHeight: 22; radius: 11
+                color: Qt.rgba(0.49, 0.58, 1, 0.22)
+                Text { id: notesText; textFormat: Text.PlainText; anchors.centerIn: parent; text: app.t.cn_pill; font.pixelSize: 11; font.weight: Font.DemiBold; color: "#C3CEFF" }
+                HoverHandler { id: notesHover }
+                ToolTip.visible: notesHover.hovered; ToolTip.delay: 300; ToolTip.text: app.t.cn_taken_by.replace("%1", stage.notes.byName || "")
+                Accessible.role: Accessible.StaticText
+                Accessible.name: ToolTip.text
+            }
             // the call is recorded (or about to be): seen by everyone in it
             Rectangle {
                 id: recPill
@@ -522,6 +536,14 @@ Rectangle {
                 tip: stage.s.screen ? app.t.stop_sharing : app.t.share_screen
                 onClicked: calls.toggleScreen()
             }
+            // the shared highlighter: only while a screen is shared, by us or by someone else
+            Round {
+                objectName: "inkButton"
+                visible: !!stage.s.canInk
+                iconName: "highlighter"; lit: !!stage.s.ink
+                tip: (stage.s.ink ? app.t.ink_off : app.t.ink_on + " (Ctrl+Maj+D)\n" + app.t.ink_hint)
+                onClicked: calls.toggleInk()
+            }
             Round {
                 iconName: "hand"; lit: !!stage.s.hand
                 tip: (stage.s.hand ? app.t.lower_hand : app.t.raise_hand) + " (Ctrl+Maj+H)"
@@ -533,6 +555,22 @@ Rectangle {
                 tip: app.t.react
                 onClicked: reactions.popupAbove(reactButton)
             }
+            // the notes: turned on by anyone (who pays), off by them or a moderator; its transcript beside
+            Round {
+                objectName: "notesButton"
+                visible: !stage.notes.id || !!stage.notes.mayStop
+                enabled: calls.phase === "in_call" && !calls.notes.busy
+                iconName: "note"; lit: !!stage.notes.id
+                tip: stage.notes.id ? app.t.cn_off : app.t.cn_on
+                onClicked: calls.notes.set(!stage.notes.id)
+            }
+            Round {
+                objectName: "transcriptButton"
+                visible: !!stage.notes.id || calls.notes.lines.length > 0
+                iconName: "quote"; lit: stage.transcriptOpen
+                tip: app.t.cn_transcript
+                onClicked: { stage.transcriptOpen = !stage.transcriptOpen; if (stage.transcriptOpen) stage.peopleOpen = false }
+            }
             Rectangle { implicitWidth: 1; implicitHeight: 28; color: stage.glassLine }
             Round {
                 iconName: app.prefs.layout === "speaker" ? "speaker" : "grid"
@@ -543,7 +581,7 @@ Rectangle {
                 iconName: "people"; lit: stage.peopleOpen
                 tip: app.t.call_people
                 badge: (stage.s.people || []).filter(p => p.hand).length
-                onClicked: stage.peopleOpen = !stage.peopleOpen
+                onClicked: { stage.peopleOpen = !stage.peopleOpen; if (stage.peopleOpen) stage.transcriptOpen = false }
             }
             Round {
                 iconName: "chat"; lit: stage.chatOpen
@@ -629,6 +667,120 @@ Rectangle {
         }
         Accessible.role: Accessible.AlertMessage
         Accessible.name: text
+    }
+
+    // ---- « Acceptez-vous que votre voix soit transcrite ? »: nothing of it leaves before « Accepter » ------------------
+    Rectangle {
+        id: askNotes
+        objectName: "askNotes"
+        visible: !stage.preview && !!stage.notes.id && stage.notes.agreed === ""
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: soundAlert.visible ? soundAlert.y + soundAlert.height + 10 : 70
+        width: Math.min(stage.width - 32, 620)
+        height: askCol.implicitHeight + 28; radius: 16
+        color: "#12203A"
+        border.width: 1; border.color: Qt.rgba(0.6, 0.67, 1, 0.45)
+        Accessible.role: Accessible.AlertMessage
+        Accessible.name: askText.text
+        component Choice: AbstractButton {
+            id: choice
+            property bool main: false
+            implicitHeight: 34
+            implicitWidth: choiceText.implicitWidth + 28
+            hoverEnabled: true
+            Accessible.name: text
+            background: Rectangle { radius: 10; color: choice.main ? (choice.hovered ? "#3D5BD6" : "#2A47B8") : (choice.hovered ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08))
+                border.width: choice.visualFocus ? 2 : 0; border.color: "#F0A202" }
+            contentItem: Text { id: choiceText; textFormat: Text.PlainText; text: choice.text; font.pixelSize: 13; font.weight: Font.DemiBold; color: "white"
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+        }
+        ColumnLayout {
+            id: askCol
+            x: 16; y: 14
+            width: parent.width - 32
+            spacing: 10
+            RowLayout {
+                spacing: 10
+                Icon { name: "note"; size: 18; color: "#C3CEFF"; Layout.alignment: Qt.AlignTop; Layout.topMargin: 1 }
+                Text { id: askText; textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.cn_ask.replace("%1", stage.notes.byName || ""); wrapMode: Text.WordWrap
+                    font.pixelSize: 13; lineHeight: 1.25; color: stage.ink }
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Choice { objectName: "notesNo"; text: app.t.cn_no; onClicked: calls.notes.answer(false) }
+                Choice { objectName: "notesYes"; main: true; text: app.t.cn_yes; onClicked: calls.notes.answer(true) }
+            }
+        }
+    }
+
+    // ---- subtitles: the words of the others as they are written down -----------------------------------------
+    Rectangle {
+        objectName: "captionBox"
+        readonly property var line: calls.notes.caption
+        visible: !stage.preview && !!line.text && !stage.transcriptOpen      // the panel says the same
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: bar.top; anchors.bottomMargin: 14
+        width: Math.min(stage.width - 40, Math.max(capText.implicitWidth, capName.implicitWidth) + 36, 760)
+        height: capCol.implicitHeight + 22; radius: 14
+        color: Qt.rgba(0.02, 0.05, 0.1, 0.88)
+        Column {
+            id: capCol
+            x: 18; y: 11
+            width: parent.width - 36
+            spacing: 2
+            Text { id: capName; textFormat: Text.PlainText; width: Math.min(implicitWidth, parent.width); elide: Text.ElideRight; text: parent.parent.line.name || ""; font.pixelSize: 12; font.weight: Font.DemiBold; color: "#C3CEFF" }
+            Text { id: capText; textFormat: Text.PlainText; width: parent.width; text: parent.parent.line.text || ""; wrapMode: Text.WordWrap; maximumLineCount: 4; elide: Text.ElideRight; font.pixelSize: 17; lineHeight: 1.2; color: "white" }
+        }
+    }
+
+    // ---- the transcript as it is written ---------------------------------------------------------------------
+    Rectangle {
+        objectName: "transcriptPanel"
+        visible: stage.transcriptOpen && !stage.preview
+        anchors.right: parent.right; anchors.rightMargin: 14
+        y: 70
+        width: Math.min(360, stage.width - 28)
+        height: bar.y - y - 14
+        radius: 18
+        color: Qt.rgba(0.06, 0.11, 0.2, 0.96)
+        border.width: 1; border.color: stage.glassLine
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 14
+            spacing: 10
+            RowLayout {
+                Layout.fillWidth: true
+                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.cn_transcript; font.pixelSize: 14; font.weight: Font.DemiBold; color: stage.ink }
+                AbstractButton {
+                    implicitWidth: 28; implicitHeight: 28
+                    hoverEnabled: true
+                    Accessible.name: app.t.close
+                    onClicked: stage.transcriptOpen = false
+                    background: Rectangle { radius: 14; color: parent.hovered ? Qt.rgba(1, 1, 1, 0.1) : "transparent" }
+                    contentItem: Item { Icon { anchors.centerIn: parent; name: "close"; size: 14; color: stage.inkMuted } }
+                }
+            }
+            ListView {
+                id: transcriptList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 12
+                model: calls.notes.lines
+                property bool stick: true
+                onMovementEnded: stick = atYEnd
+                onCountChanged: if (stick) Qt.callLater(positionViewAtEnd)
+                delegate: Item {
+                    required property var modelData
+                    width: ListView.view.width
+                    height: said.implicitHeight
+                    TranscriptLine { id: said; width: parent.width; line: parent.modelData; ink: stage.ink; body: "#C9D3E4"; muted: stage.inkMuted }
+                }
+                Text { textFormat: Text.PlainText; visible: transcriptList.count === 0; width: parent.width; text: app.t.cn_nothing_yet; wrapMode: Text.WordWrap; font.pixelSize: 13; lineHeight: 1.25; color: stage.inkMuted }
+            }
+            Text { textFormat: Text.PlainText; visible: !!stage.notes.id; Layout.fillWidth: true; text: app.t.cn_taken_by.replace("%1", stage.notes.byName || ""); wrapMode: Text.WordWrap; font.pixelSize: 12; color: stage.inkMuted }
+        }
     }
 
     // ---- who is in the call ----------------------------------------------------------------------------------
@@ -778,6 +930,41 @@ Rectangle {
             iconName: "sparkle"
             enabled: stage.s.hasVideo !== false && !calls.blurLoading
             onTriggered: calls.setBlur(!stage.s.blur)
+        }
+        // the notes under way: our voice in them or not, subtitles
+        OMenuItem {
+            width: devices.implicitWidth - 12
+            visible: !!stage.notes.id
+            text: stage.notes.agreed === "yes" ? app.t.cn_not_mine : app.t.cn_mine
+            iconName: stage.notes.agreed === "yes" ? "micOff" : "mic"
+            onTriggered: calls.notes.answer(stage.notes.agreed !== "yes")
+        }
+        OMenuItem {
+            width: devices.implicitWidth - 12
+            visible: !!stage.notes.id
+            text: app.prefs.subtitles ? app.t.cn_subs_off : app.t.cn_subs_on
+            iconName: "quote"
+            onTriggered: app.setPref("subtitles", !app.prefs.subtitles)
+        }
+        // made in the conversation, for everyone of the call: a board to draw on, a document to write together
+        OMenuItem {
+            width: devices.implicitWidth - 12
+            text: app.t.tg_board
+            iconName: "whiteboard"
+            onTriggered: meet.together.want("document", { only: "whiteboard" })
+        }
+        OMenuItem {
+            width: devices.implicitWidth - 12
+            text: app.t.tg_new
+            iconName: "document"
+            onTriggered: meet.together.want("document", {})
+        }
+        OMenuItem {
+            width: devices.implicitWidth - 12
+            visible: !!meet.room.moderator && meet.room.type !== 1 && meet.together.canList
+            text: app.t.tg_people
+            iconName: "download"
+            onTriggered: meet.together.want("people", { token: calls.token })
         }
         // the recording (moderators, when the cloud has a recording server): video or sound, cancel while it starts, stop
         OMenuItem {

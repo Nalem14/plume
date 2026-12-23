@@ -33,6 +33,19 @@ Item {
     signal closeWanted()
     signal fullScreenWanted(bool on)
 
+    // the notes of the calls of the open conversation, over its chat ("token/12": one of them)
+    property string notesOf: ""
+    readonly property bool notesShown: notesOf !== "" && notesOf === meet.current && !callShown
+    function openNotes(token, id) {
+        if (meet.current !== token) meet.open(token)
+        notesOf = token
+        if (id) calls.notes.openOne(token, id); else calls.notes.openList(token)
+    }
+    Connections {
+        target: calls.notes
+        function onTold(text) { toast.show(text) }        // never a window to close in the middle of a call
+        function onEnded(token, id) { if (meet.current === token) win.openNotes(token, id) }
+    }
     // "token" or "token#id" (a link to one message: the conversation opens on it)
     function openRoom(token) {
         if (!token) return
@@ -52,7 +65,8 @@ Item {
         function onToast(message) { toast.show(message) }
         function onRaiseRequested() { win.raiseWanted() }
         function onActionRequested(action, value) {
-            if (action === "room") win.openRoom(value)
+            if (action === "room") { win.notesOf = ""; win.openRoom(value) }
+            else if (action === "notes") { const [token, id] = value.split("/"); win.openNotes(token, parseInt(id) || 0) }
             else if (action === "call") win.startCall(value)
             else if (action === "answer" || action === "answer_video") { incoming.close(); win.startCall(value, action === "answer_video", true) }
             else if (action === "to") meet.openWith(value)
@@ -70,7 +84,8 @@ Item {
         }
         function onMeetingReady(token) { win.startCall(token, true) }
         function onSendToWanted(message, place) { sendTo.start(message, place) }
-        function onRoomChanged() { if (meet.thread.token && meet.thread.token !== meet.current) meet.closeThread() }
+        function onRoomChanged() { if (win.notesOf && win.notesOf !== meet.current) win.notesOf = ""
+                                   if (meet.thread.token && meet.thread.token !== meet.current) meet.closeThread() }
     }
     Connections {
         target: calls
@@ -95,6 +110,7 @@ Item {
     Shortcut { sequence: "Ctrl+Shift+,"; enabled: win.shown && meet.current !== ""; onActivated: win.roomSettings("") }
     Shortcut { sequence: "Ctrl+D"; enabled: win.shown && calls.active; onActivated: calls.toggleAudio() }
     Shortcut { sequence: "Ctrl+E"; enabled: win.shown && calls.active; onActivated: calls.toggleVideo() }
+    Shortcut { sequence: "Ctrl+Shift+D"; enabled: win.shown && calls.active && !!calls.state.canInk; onActivated: calls.toggleInk() }
     Shortcut { sequence: "Ctrl+Shift+H"; enabled: win.shown && calls.active; onActivated: calls.toggleHand() }
     function openShortcuts() { shortcutSheet.open() }
     Shortcut { sequences: ["Ctrl+/", "F1"]; enabled: win.shown; onActivated: win.openShortcuts() }
@@ -266,6 +282,13 @@ Item {
                 onScheduledEdit: m => schedule.change(m)
                 onBreakoutWanted: breakout.open()
                 onRoomSettingsWanted: win.roomSettings("")
+                onNotesWanted: win.openNotes(meet.current, 0)
+            }
+            NotesPane {
+                anchors.fill: parent
+                anchors.topMargin: callBar.visible ? 68 : 0
+                visible: win.notesShown
+                onCloseWanted: win.notesOf = ""
             }
         }
 
@@ -297,6 +320,13 @@ Item {
     ScheduleDialog { id: schedule; objectName: "scheduleDialog"; encode: text => chat.encode(text); onScheduled: text => chat.scheduled(text) }
     BreakoutDialog { id: breakout }
     SettingsDialog { id: settings; objectName: "meetSettings" }
+    TogetherDialogs {
+        id: together
+        objectName: "togetherDialogs"
+        onExtendWanted: newConversation.start(meet.participants.filter(p => !p.self && p.actorType === "users").map(p => ({ id: p.actorId, source: "users", name: p.name, avatar: p.avatar })))
+        onTold: (text, action, run) => toast.show(text, action, run, 10)
+        onProblem: text => problem.tell(text)
+    }
     // the settings of the open conversation: built the first time they are asked for
     function roomSettings(page) {
         conversationSettings.active = true
@@ -313,7 +343,7 @@ Item {
                 ["Ctrl+F", app.t.search_in_conversation], ["Ctrl+I", app.t.details], ["Ctrl+Maj+,", app.t.kb_room_settings], ["Ctrl+,", app.t.settings], ["Ctrl+/ · F1", app.t.kb_help]]) },
             { title: app.t.kb_home, keys: [["N", app.t.kb_now], ["P", app.t.kb_plan], ["C", app.t.new_conversation]] },
             { title: app.t.kb_write, keys: [["Ctrl+B · Ctrl+I", app.t.kb_format], ["Ctrl+Maj+X · Ctrl+Maj+C", app.t.kb_strike_code], ["↑", app.t.kb_edit_last], ["Ctrl+Espace", app.t.kb_voice]] },
-            { title: app.t.kb_call, keys: [["Ctrl+D", app.t.kb_mic], ["Ctrl+E", app.t.kb_camera], ["Espace", app.t.kb_talk], ["Ctrl+Maj+H", app.t.kb_hand]] }
+            { title: app.t.kb_call, keys: [["Ctrl+D", app.t.kb_mic], ["Ctrl+E", app.t.kb_camera], ["Espace", app.t.kb_talk], ["Ctrl+Maj+H", app.t.kb_hand], ["Ctrl+Maj+D", app.t.kb_ink]] }
         ]
     }
     ODialog {
@@ -322,7 +352,8 @@ Item {
         function tell(text) { message = text; open() }
         title: app.t.problem_title
         Text { textFormat: Text.PlainText;
-            width: 360
+            Layout.fillWidth: true
+            Layout.preferredWidth: 360
             text: problem.message
             wrapMode: Text.Wrap
             color: win.c.text

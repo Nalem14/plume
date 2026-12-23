@@ -14,6 +14,9 @@ Item {
         property var person: ({})
         readonly property bool mod: !!meet.room.moderator
         function openFor(p, item) { person = p; popupAt(item) }
+        // where they are, it is this time
+        subheading: personMenu.opened && person.timezone ? app.t.tg_local.replace("%1", meet.together.clockIn(person.timezone)) : ""
+        heading: person.name || ""
         OMenuItem { text: app.t.write_privately; iconName: "chat"; visible: personMenu.person.actorType === "users"
                     onTriggered: meet.openWith(personMenu.person.actorId) }
         OMenuItem { text: app.t.rs_make_owner; iconName: "star"

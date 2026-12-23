@@ -23,8 +23,9 @@ FIELDS = ("URL", "CONFERENCE", "X-GOOGLE-CONFERENCE", "X-MICROSOFT-ONLINEMEETING
           "X-MICROSOFT-SKYPETEAMSMEETINGURL", "LOCATION", "DESCRIPTION")
 LINK = re.compile(r"https://[^\s<>\"'\\]+", re.I)
 # a call of our cloud: Meet joins it on the computer (meet.orneos.eu/<code> is the short form of /call/<code>)
-OURS = re.compile(r"^https://(?:(?:app\.orneos\.eu|cloud\.bucaille-thommy\.fr)(?:/index\.php)?/call/|meet\.orneos\.eu/)"
+OURS = re.compile(r"^https://(?:(?:app\.orneos\.eu|cloud\.bucaille-thommy\.fr)(?:/index\.php)?/call/|meet\.orneos\.eu/(?:c/)?)"
                   r"([a-z0-9]{4,30})(?:[/?#]|$)", re.I)
+NOTES = re.compile(r"/notes(?:/\d+)?/?$")
 JOIN = {"fr": "Rejoindre", "en": "Join", "de": "Beitreten"}
 
 
@@ -57,7 +58,7 @@ def talk_token(url):
 def join(url):
     """An Orneos Meet link joins in the Meet app when it is there (Orneos OS, Plume). False: open it elsewhere."""
     token = talk_token(url)
-    if not token:
+    if not token or NOTES.search(str(url)):      # the notes of a call are read, not joined
         return False
     try:
         import system  # noqa: PLC0415 - only the apps of the system have it

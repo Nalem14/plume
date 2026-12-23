@@ -33,6 +33,8 @@ class Call {
         this.users = new Map()                        // session -> {userId, name, inCall, audio, video, speaking, hand, …}
         this.retries = new Map()                      // session -> interval asking again for an offer
         this.view = new Grid(config.stage || document.getElementById('stage'), this)
+        this.ink = new Ink(this)                      // the highlighter over a shared screen
+        this.voice = new Voice(this)                  // our voice for the notes of the call
         this.host = config.host || document.body      // where « preview » is told (Meet web: its call view)
         // who is already in the room (Meet web: the conversation was open, its signaling already there)
         Object.keys(config.sessions || {}).forEach((s) => {
@@ -112,6 +114,7 @@ class Call {
         this.callAt = Date.now()
         this.startHealth()
         this.publish()
+        if (this.screen) this.publishScreen()         // back after a cut: our screen was still shared
         this.users.forEach((user, session) => {
             if (user.inCall) this.subscribe(session, user)
         })
@@ -123,7 +126,9 @@ class Call {
         if (this.inCall && this.lastSnap && Date.now() - this.callAt > 5000) this.report('end', this.lastSnap)
         clearInterval(this.healthTimer)
         this.inCall = false
+        this.voice.set(false)
         this.left = true
+        this.ink.clear()
         this.retries.forEach((timer) => clearInterval(timer))
         this.retries.clear()
         this.peers.forEach((peer) => this.closePeer(peer))
@@ -419,6 +424,7 @@ class Call {
                 if (a > peak) peak = a
             }
             const level = Math.sqrt(sum / data.length)
+            this.voice.tick(level)
             this.level = level
             // digital silence: not a sample above zero for 4 s while the microphone is on (a real microphone, even in a
             // quiet room, always gives a little noise). Said once it starts, and when it stops.
@@ -595,6 +601,17 @@ class Call {
             return
         }
         this.screen.getVideoTracks()[0].onended = () => this.stopScreen()
+        this.screenTries = 0
+        await this.publishScreen()
+        this.emit({ type: 'screen', on: true })
+        this.render()
+    }
+
+    // our screen to the SFU; again (a new peer, the same picture) when its connection fails: the person chose it once,
+    // the system is not asked twice. Given up after four failures in a row.
+    async publishScreen() {
+        this.stopPublisher('screenPublisher')
+        if (!this.screen || !this.inCall) return
         const own = this.signaling.sessionId
         const pc = new RTCPeerConnection({ iceServers: this.ice, bundlePolicy: 'max-bundle' })
         const sid = String(Date.now())
@@ -604,14 +621,23 @@ class Call {
         pc.onicecandidate = (e) => {
             if (e.candidate) this.signaling.sendTo(own, this.candidate(own, 'screen', sid, e.candidate))
         }
+        this.watchIce(pub, own)
         const offer = await pc.createOffer()
         await pc.setLocalDescription(offer)
+        if (this.screenPublisher !== pub) return
         this.signaling.sendTo(own, {
             to: own, type: 'offer', roomType: 'screen', sid,
             payload: { type: 'offer', sdp: offer.sdp, nick: this.nick },
         })
-        this.emit({ type: 'screen', on: true })
-        this.render()
+        pub.retry = setTimeout(() => {
+            if (this.screenPublisher === pub && pc.connectionState !== 'connected') this.screenAgain()
+        }, RETRY_MS)
+    }
+
+    screenAgain() {
+        if (++this.screenTries <= 4) { this.publishScreen(); return }
+        this.stopScreen()
+        this.emit({ type: 'error', code: 'screen_failed' })
     }
 
     // the others cannot know a screen is shared: we ask the SFU to send them its offer (Talk does the same)
@@ -625,6 +651,7 @@ class Call {
         this.screen = null
         this.toAll('unshareScreen', {})
         this.stopPublisher('screenPublisher')
+        this.ink.forgetScreen(this.signaling.sessionId)
         this.emit({ type: 'screen', on: false })
         this.render()
     }
@@ -649,6 +676,7 @@ class Call {
         const from = message.from
         const roomType = message.roomType || 'video'
         const key = from + '|' + roomType
+        if (roomType === 'screen' && this.users.has(from)) this.users.get(from).screenOver = false
         const old = this.peers.get(key)
         if (old) {
             if (old.sid === message.sid && old.pc.signalingState !== 'closed') {
@@ -707,18 +735,29 @@ class Call {
         peer.pc.oniceconnectionstatechange = () => {
             const state = peer.pc.iceConnectionState
             peer.state = state
+            if (peer === this.screenPublisher && (state === 'connected' || state === 'completed')) this.screenTries = 0
             if (state === 'failed') {
                 if (peer === this.publisher) this.publish(true)
-                else if (peer === this.screenPublisher) { this.stopScreen(); this.emit({ type: 'error', code: 'screen_failed' }) }
+                else if (peer === this.screenPublisher) this.screenAgain()
+                else if (peer.pc.signalingState === 'closed') return
                 else {
                     this.closePeer(peer)
                     this.peers.delete(peer.session + '|' + peer.roomType)
                     const user = this.users.get(session)
                     if (user && peer.roomType === 'video') this.subscribe(session, user)
+                    if (user && peer.roomType === 'screen') this.askScreen(session)
                 }
             }
             this.render()
         }
+    }
+
+    // their screen stopped reaching us while it is still shared: asked again, a few times
+    askScreen(session, tries = 4) {
+        const user = this.users.get(session)
+        if (!this.inCall || !user || !user.inCall || user.screenOver || this.peers.has(session + '|screen') || !tries) return
+        this.signaling.requestOffer(session, 'screen')
+        setTimeout(() => this.askScreen(session, tries - 1), RETRY_MS)
     }
 
     closePeer(peer) {
@@ -751,7 +790,13 @@ class Call {
             if (target && c) target.pc.addIceCandidate(c).catch(() => {})
             break
         }
+        case 'orneos-ink': this.ink.receive(from, message); break
+        // the notes of the call: turned on or off (asked of the cloud again), words just written down
+        case 'orneos-notes':
+        case 'orneos-caption': this.emit({ type: 'note', session: from, name: this.nameOf(from), data: message }); break
         case 'unshareScreen': {
+            if (this.users.has(from)) this.users.get(from).screenOver = true
+            this.ink.forgetScreen(from)
             const peer = this.peers.get(from + '|screen')
             if (peer) {
                 this.closePeer(peer)
@@ -820,7 +865,8 @@ class Call {
                 this.peers.forEach((peer) => this.closePeer(peer))
                 this.peers.clear()
                 this.stopPublisher('publisher')
-                this.stopScreen()                 // shared again by hand: the system asks which screen anyway
+                this.stopPublisher('screenPublisher')     // the screen itself goes on: sent again by enterCall()
+                this.screenTries = 0
                 this.render()
                 this.emit({ type: 'rejoined', session: this.signaling.sessionId })
                 return
@@ -906,6 +952,7 @@ class Call {
     }
 
     dropPeers(session) {
+        this.ink.forget(session)
         ;['video', 'screen'].forEach((roomType) => {
             const peer = this.peers.get(session + '|' + roomType)
             if (peer) {
@@ -943,9 +990,14 @@ class Call {
         this.renderQueued = true
         Promise.resolve().then(() => {
             this.renderQueued = false
+            if (this.ink.on && !this.sharedScreens()) this.ink.set(false)     // nothing left to draw on
             this.view.update()
             this.emit({ type: 'state', state: this.snapshot() })
         })
+    }
+
+    sharedScreens() {
+        return !!this.screen || [...this.peers.values()].some((p) => p.roomType === 'screen')
     }
 
     snapshot() {
@@ -965,7 +1017,7 @@ class Call {
         return {
             session: own, inCall: this.inCall, audio: this.audioOn, video: this.videoOn,
             hasAudio: this.hasAudio(), hasVideo: this.hasVideo(), speaking: this.speaking, hand: this.hand,
-            screen: !!this.screen, published: !!(this.publisher && this.publisher.pc.connectionState === 'connected'),
+            screen: !!this.screen, ink: this.ink.on, canInk: this.inCall && this.sharedScreens(), published: !!(this.publisher && this.publisher.pc.connectionState === 'connected'),
             preview: !this.signaling, blur: !!Blur.active || this.wantBlur, backdrop: this.backdrop, reconnecting: !!this.reconnecting,
             people,
         }
@@ -978,6 +1030,9 @@ class Call {
         case 'audio': this.setAudio(!!data.on); break
         case 'video': this.setVideo(!!data.on); break
         case 'screen': this.shareScreen(!!data.on); break
+        case 'ink': this.ink.set(!!data.on && this.sharedScreens()); break
+        case 'notes': data.last ? this.voice.last() : this.voice.set(!!data.on); break
+        case 'tell': if (this.signaling && data.data) this.signaling.sendToRoom(data.data); break
         case 'hand': this.setHand(!!data.on); break
         case 'reaction': this.react(data.reaction); break
         case 'leave': this.leave(); break

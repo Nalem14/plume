@@ -9,8 +9,9 @@ import os
 import time
 import urllib.parse
 from datetime import date, datetime
+from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QSize, Signal, Slot
+from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QSize, QUrl, Signal, Slot
 
 import alerts
 import cloud
@@ -32,6 +33,7 @@ PREFS = {
     "speaker_label": "",
     "join_audio": True,          # how a call starts
     "join_video": True,
+    "subtitles": False,          # during a call with notes: the words of the others over the picture
     "enter_sends": True,         # Entrée sends, Maj+Entrée goes to the line (else Ctrl+Entrée sends)
     "notify": True,              # new messages as notifications (when the window is not in front)
     "sounds": True,              # the ring and the join / leave sounds
@@ -188,6 +190,10 @@ class App(QObject):
     @Slot(str)
     def openUrl(self, url):
         token = meeting.talk_token(url)
+        notes = re.search(r"/notes(?:/(\d+))?/?$", str(url)) if token else None
+        if notes:                                  # the notes of a call: their page here too
+            self.actionRequested.emit("notes", f"{token}/{notes.group(1) or 0}")
+            return
         if token:                                  # another conversation of our cloud: here, not in the browser
             self.actionRequested.emit("room", token + _message_of(url))
             return
@@ -216,6 +222,15 @@ class App(QObject):
         path = folder / f"{name}.md"
         path.write_text(markdown.strip() + "\n", encoding="utf-8")
         return system.launch("notes", "--files", str(path))
+
+    @Slot(str, str, result=bool)
+    def saveText(self, target, text):
+        """A text file where the person said (the transcript of a call)."""
+        try:
+            Path(QUrl(target).toLocalFile() if target.startswith("file:") else target).write_text(text + "\n", encoding="utf-8")
+            return True
+        except OSError:
+            return False
 
     @Slot("QVariantList", str, result=bool)
     def toTasks(self, items, link):

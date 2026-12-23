@@ -67,7 +67,7 @@ class Ornis(QObject):
     @Slot(str, "QVariantMap", result=int)
     def ask(self, kind, data):
         """kind: summary | minutes | tasks | replies | ask {room, lines: ["Name (HH:MM): text"], question, me}
-        | translate {text} | sendto {target, text, author, room, today} (a JSON object). tasks and replies answer JSON (as text)."""
+        | translate {text} | explain {room, lines, text} | sendto {target, text, author, room, today} (a JSON object). tasks and replies answer JSON (as text)."""
         data = {k: (v.toVariant() if hasattr(v, "toVariant") else v) for k, v in dict(data).items()}
         self._next += 1
         request = self._next
@@ -129,6 +129,10 @@ class Ornis(QObject):
                     f"In {lang}, sum them up for them in a few bullet points: what was said or decided, who asks "
                     "them something (with their name), and what is still open. Short, light Markdown, no headings.\n\n"
                     + lines)
+        if kind == "explain":
+            return (f"Here are messages of the conversation « {room} », then one of them. In {lang}, explain that last "
+                    "message to the person in a few short sentences: what it means and what it asks, from the context only."
+                    f"\n\n{lines}\n\nThe message: " + str(data.get("text") or "")[:LIMIT])
         if kind == "sendto":
             goal = SENDTO.get(data.get("target"), SENDTO["task"])
             return (f"Here is a message from « {data.get('author', '')} » in the conversation « {room} ». The person wants "

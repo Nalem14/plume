@@ -14,6 +14,7 @@ import system
 
 from meet_core import micaccess, vision
 from meet_core.call import Call
+from meet_core.callnotes import CallNotes
 
 
 class Calls(QObject):
@@ -46,6 +47,7 @@ class Calls(QObject):
         self._blur_loading = False
         self._switch_to = ""            # breakout rooms: the room the call moves to once this one is left
         self._vision.connect(self._vision_ready, Qt.ConnectionType.QueuedConnection)
+        self._notes = CallNotes(self)
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self.tick)
@@ -59,6 +61,10 @@ class Calls(QObject):
         theme.changed.connect(lambda: self._call and self._call.send("theme", "dark" if theme.dark else "light"))
 
     # ---- for the QML -------------------------------------------------------------------------------------
+    @Property(QObject, constant=True)
+    def notes(self):
+        return self._notes
+
     @Property(bool, notify=changed)
     def active(self):
         return self._call is not None
@@ -188,6 +194,7 @@ class Calls(QObject):
                     avatars=avatars, devices={k: self.app.pref(k) for k in ("mic", "camera", "speaker", "mic_label",
                                                                               "camera_label", "speaker_label")},
                     blur=self.app.pref("blur") == "blur", vision=vision.paths(), parent=self)
+        call.last_words = self._notes.last_words
         call.stateChanged.connect(self._state_changed)
         call.event.connect(self._event)
         call.failed.connect(self._failed)
@@ -231,6 +238,8 @@ class Calls(QObject):
         for signal in (call.stateChanged, call.event, call.failed, call.ended):
             signal.disconnect()
         call.ended.connect(call.deleteLater)
+        call.last_words = None
+        self._notes.reset()
         if call.phase in ("preview", "idle", "ended"):
             call.send("leave")
             call.deleteLater()
@@ -327,6 +336,7 @@ class Calls(QObject):
         self.qualityChanged.emit()
         call = self._call
         self._last = call
+        self._notes.leaving(self._token)
         self._call, self._token, self._started = None, "", 0
         self._forget_access()
         self.library.in_call = ""
@@ -346,12 +356,15 @@ class Calls(QObject):
             self._started = time.time()
             self._timer.start()
             self._stats_timer.start()
+            self._notes.load()
         self.stateChanged.emit()
 
     def _event(self, data):
         if data.get("type") == "level":
             self._level = float(data.get("level") or 0)
             self.levelChanged.emit()
+            return
+        if self._notes.heard(data):
             return
         if data.get("type") == "error" and data.get("code") == "blur_slow":
             self.app.setPref("blur", "")              # not again on this computer, until asked
@@ -435,6 +448,12 @@ class Calls(QObject):
     @Slot()
     def toggleScreen(self):
         self.send("screen", not self.state.get("screen", False))
+
+    @Slot()
+    def toggleInk(self):
+        """The shared highlighter over a shared screen (engine › ink.js)."""
+        if self.state.get("canInk"):
+            self.send("ink", not self.state.get("ink", False))
 
     @Slot()
     def toggleHand(self):

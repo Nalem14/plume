@@ -223,6 +223,7 @@ def _file(p):
         "size": int(p.get("size") or 0), "path": p.get("path", ""), "link": p.get("link", ""),
         "preview": p.get("preview-available") == "yes", "width": int(p.get("width") or 0),
         "height": int(p.get("height") or 0), "blurhash": p.get("blurhash", ""),
+        "writable": bool(int(p.get("permissions") or 0) & 2),
     }
 
 

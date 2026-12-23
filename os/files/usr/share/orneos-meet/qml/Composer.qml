@@ -646,6 +646,8 @@ Rectangle {
     MeetMenu {
         id: addMenu
         OMenuItem { text: app.t.share_file; iconName: "clip"; onTriggered: files.open() }
+        OMenuItem { text: app.t.tg_new; iconName: "document"; onTriggered: meet.together.want("document", { thread: composer.inThread ? meet.thread.id : 0 }) }
+        OMenuItem { text: app.t.tg_location; iconName: "location"; visible: !composer.inThread; onTriggered: meet.together.want("location", {}) }
         OMenuItem { text: app.t.new_poll; iconName: "list"; visible: composer.pollsAllowed; onTriggered: pollDialog.start() }
         OMenuItem { text: app.t.send_later; iconName: "clock"; visible: !composer.inThread; onTriggered: composer.laterWanted(composer.editing ? "" : field.text.trim()) }
         OMenuItem { text: app.t.suggest_replies; iconName: "ornis"; visible: !composer.inThread; enabled: !composer.suggesting; onTriggered: composer.suggestWanted() }

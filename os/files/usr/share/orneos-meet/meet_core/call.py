@@ -73,6 +73,7 @@ class Call(QObject):
         self.detail = ""                # the last failure as the server told it (for the logs, never shown)
         self._phase = "idle"            # idle | preview | preparing | ready | joining | in_call | leaving | ended
         self.recording_consent = False  # the person agreed to the recording (the check before the call, when asked)
+        self.last_words = None          # last_words(then, everyone): the notes of the call (callnotes.py), before we leave
         self.bridge = None
         self.channel = None
         self._done.connect(lambda cb, result: cb(result), Qt.ConnectionType.QueuedConnection)
@@ -297,8 +298,14 @@ class Call(QObject):
             return
         was_in = self._phase in ("in_call", "joining")
         self._set_phase("leaving")
+        if was_in and self.last_words is not None:   # the sentence under way goes to the notes before the microphone closes
+            self.last_words(lambda: self._leave(True, for_all), for_all)
+            self.send("leave")
+            return
         self.send("leave")
+        self._leave(was_in, for_all)
 
+    def _leave(self, was_in, for_all):
         def work():
             if was_in:
                 self.talk.leave_call(self.token, for_all)

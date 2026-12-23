@@ -34,6 +34,7 @@ import links
 import system
 from qmlvalue import JsCache, js_property
 from meet_core import api, richtext
+from meet_core.together import Together
 from meet_core.pool import Pool
 from meet_core.presence import Presence
 from meet_core.store import Store
@@ -468,8 +469,14 @@ class Library(QObject):
         self._idle_timer.start()
         self.presence.roomsChanged.connect(self._pushed)
         self.presence.typingChanged.connect(self.typingChanged)
+        self._together = Together(self)
         app.accountChanged.connect(self._account_changed)
         self._account_changed()
+
+    @Property(QObject, constant=True)
+    def together(self):
+        """Documents, dates, absences, position, the settings of the account (together.py)."""
+        return self._together
 
     # ---- plumbing ----------------------------------------------------------------------------------------
     def _bg(self, work, then=None, pool=None):
@@ -1290,7 +1297,7 @@ class Library(QObject):
                 "name": p.get("displayName") or p.get("actorId") or "", "inCall": in_call,
                 "moderator": ptype in (api.OWNER, api.MODERATOR, api.GUEST_MODERATOR), "owner": ptype == api.OWNER,
                 "guest": ptype in (api.GUEST, api.GUEST_MODERATOR), "status": p.get("status") or "",
-                "statusMessage": p.get("statusMessage") or "",
+                "statusMessage": p.get("statusMessage") or "", "timezone": p.get("timezone") or "",
                 "self": actor_type == "users" and self._talk is not None and p.get("actorId") == self._talk.user,
                 "avatar": f"image://meet/user/{urllib.parse.quote(p.get('actorId') or '')}" if actor_type == "users" else "",
                 "group": actor_type in ("groups", "circles"),
@@ -1305,7 +1312,7 @@ class Library(QObject):
             out.append({
                 "attendee": 0, "actorType": "bots", "actorId": b["actorId"], "name": b["name"], "inCall": 0,
                 "moderator": False, "owner": False, "guest": False, "status": "online" if b["online"] else "offline",
-                "statusMessage": "", "self": False, "avatar": "", "group": False, "email": False, "address": "",
+                "statusMessage": "", "timezone": "", "self": False, "avatar": "", "group": False, "email": False, "address": "",
                 "permissions": 0, "custom": False,
                 "bot": True, "face": b["face"], "mayWake": b["mayWake"],
             })
@@ -2999,8 +3006,13 @@ class Library(QObject):
     @Slot("QVariantMap")
     def openFile(self, file):
         """A shared file: fetched once into the cache, opened with this computer's app for it (the cloud's page
-        when it cannot be fetched: a folder, offline)."""
+        when it cannot be fetched: a folder, offline). A whiteboard, and a document everyone may write in, open in the
+        cloud: a copy here would keep what one writes to oneself."""
         file = {k: (v.toVariant() if hasattr(v, "toVariant") else v) for k, v in dict(file).items()}
+        ext = str(file.get("name") or "").rpartition(".")[2].lower()
+        if file.get("id") and (ext == "whiteboard" or file.get("writable") and ext in ("docx", "xlsx", "pptx", "md")):
+            cloud.open_url(cloud.cloud_link(f"/f/{file['id']}"))
+            return
         self.fetchFile(file, lambda path: system.open_url(QUrl.fromLocalFile(path).toString()) if path
                        else cloud.open_url(cloud.cloud_link(f"/f/{file.get('id')}")))
 

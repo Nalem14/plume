@@ -282,12 +282,15 @@ class Talk:
 
     def _upload(self, path, local, fields=None, field="file"):
         """A multipart POST of one file (field `file` unless told): a picture, a CSV."""
-        boundary = "orneos" + os.urandom(12).hex()
         name = os.path.basename(local)
         with open(local, "rb") as f:
             content = f.read()
         mime = "text/csv" if name.lower().endswith(".csv") else \
             "image/png" if name.lower().endswith(".png") else "image/jpeg"
+        return self._multipart(path, field, name, mime, content, fields, 60)
+
+    def _multipart(self, path, field, name, mime, content, fields, timeout):
+        boundary = "orneos" + os.urandom(12).hex()
         parts = []
         for key, value in (fields or {}).items():
             parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
@@ -295,7 +298,7 @@ class Talk:
                      f'Content-Type: {mime}\r\n\r\n'.encode() + content + b"\r\n")
         parts.append(f"--{boundary}--\r\n".encode())
         status, raw = self._call(self.server + path, "POST", b"".join(parts),
-                                 {"Content-Type": f"multipart/form-data; boundary={boundary}"}, timeout=60)
+                                 {"Content-Type": f"multipart/form-data; boundary={boundary}"}, timeout=timeout)
         parsed = cloud._parse(raw)
         ocs = parsed.get("ocs") if isinstance(parsed, dict) else None
         return status, ocs.get("data") if isinstance(ocs, dict) else parsed
@@ -637,6 +640,62 @@ class Talk:
     def set_meet_pref(self, key, value):
         return self._req("PUT", f"/index.php/apps/meet/api/preferences/{urllib.parse.quote(key)}", {"value": value})
 
+    # ---- work in the conversation (together.py) ----------------------------------------------------------------------
+    def message_at(self, token, timestamp):
+        """The first message shown from a moment on: {id}, 0 when there is none (our cloud app)."""
+        return self._req("GET", f"/index.php/apps/meet/api/message-at/{token}", query={"timestamp": int(timestamp)})
+
+    def templates(self):
+        """The documents the cloud can make: [{app, label, extension}]."""
+        return self._req("GET", "/ocs/v2.php/apps/files/api/v1/templates")
+
+    def template_create(self, path):
+        return self._req("POST", "/ocs/v2.php/apps/files/api/v1/templates/create", {"filePath": path}, timeout=60)
+
+    def share_permissions(self, share_id, permissions):
+        return self._req("PUT", f"/ocs/v2.php/apps/files_sharing/api/v1/shares/{share_id}", {"permissions": permissions})
+
+    def share_object(self, token, kind, object_id, meta):
+        """A rich object in the conversation (a position)."""
+        return self._req("POST", f"{BASE}/v1/chat/{token}/share", {"objectType": kind, "objectId": object_id, "metaData": meta})
+
+    AWAY = "/ocs/v2.php/apps/dav/api/v1/outOfOffice/"
+
+    def absence(self, uid):
+        """Someone away now: {startDate, endDate, shortMessage, message, replacementUserId…}; 404 when they are not."""
+        return self._req("GET", self.AWAY + urllib.parse.quote(uid, safe="") + "/now")
+
+    def my_absence(self):
+        return self._req("GET", self.AWAY + urllib.parse.quote(self.user, safe=""))
+
+    def set_absence(self, first, last, short, message, other):
+        return self._req("POST", self.AWAY + urllib.parse.quote(self.user, safe=""), {
+            "firstDay": first, "lastDay": last, "status": short, "message": message, "replacementUserId": other or None})
+
+    def clear_absence(self):
+        return self._req("DELETE", self.AWAY + urllib.parse.quote(self.user, safe=""))
+
+    def set_setting(self, key, value):
+        """A setting of the account in Talk (read receipts, typing, attachments folder…)."""
+        return self._req("POST", f"{BASE}/v1/settings/user", {"key": key, "value": value})
+
+    def told(self, section, key, value):
+        """A setting just changed: known here without reading the capabilities again."""
+        part = self._config.setdefault(section, {})
+        if isinstance(part, dict):
+            part[key] = value
+        if self.on_features is not None and self._features is not None:
+            self.on_features(self.known())
+
+    def fresh(self):
+        """What the cloud can do and the settings, read again now."""
+        self._read_at = None
+        return self.features()
+
+    def call_people(self, token, target):
+        """The people of the call under way, as a CSV on this computer (moderators): the status."""
+        return self.download(f"{self.server}{BASE}/v4/call/{token}/download?format=csv", target)
+
     # ---- « Envoyer vers… » (as Meet web's meet-sendto.js): Tâches and Agenda (CalDAV), Notes, Kanban (Deck) --------
     def calendars(self):
         """The calendars the account can write to: [{href, uri, name, events, tasks}], « personal » first; None offline."""
@@ -734,6 +793,35 @@ class Talk:
         return self._req("POST", f"/index.php/apps/meet/api/call-report/{urllib.parse.quote(token)}", {"report": report})
 
     # ---- the list in sections (Meet web's Service\Sections: the same for the web and Plume) ----------------------
+    # ---- the notes of a call (the cloud's app meet, NotesController) -----------------------------------------
+    def _notes(self, token, rest=""):
+        return f"/index.php/apps/meet/api/notes/{urllib.parse.quote(token)}{rest}"
+
+    def notes_all(self, token):
+        return self._req("GET", self._notes(token))
+
+    def notes_live(self, token):
+        return self._req("GET", self._notes(token, "/live"))
+
+    def notes_one(self, token, notes_id):
+        return self._req("GET", self._notes(token, f"/{int(notes_id)}"))
+
+    def notes_start(self, token):
+        return self._req("POST", self._notes(token), {})
+
+    def notes_stop(self, token):
+        return self._req("POST", self._notes(token, "/stop"), {})
+
+    def notes_write(self, token, notes_id):
+        return self._req("POST", self._notes(token, f"/{int(notes_id)}/write"), {})
+
+    def notes_delete(self, token, notes_id):
+        return self._req("DELETE", self._notes(token, f"/{int(notes_id)}"))
+
+    def notes_voice(self, token, sound, mime, ago, length=0):
+        """A piece of our voice (bytes), begun `ago` ms ago, `length` ms of speech: {text, said}."""
+        return self._multipart(self._notes(token, "/voice"), "audio", "voice", mime, sound, {"ago": int(ago), "length": int(length)}, 90)
+
     def sidebar(self):
         """{sections: [{id, name, collapsed}], rooms: {token: sectionId}, bots: [token], prefs: {...}}; 404 without Meet web."""
         return self._req("GET", "/index.php/apps/meet/api/sidebar")

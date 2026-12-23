@@ -89,6 +89,7 @@ def build(qt):
             app.actionRequested.emit("room", token)
     library.ringing.connect(ring)
     library.ringStopped.connect(sounds.stop_ring)
+    library.together.ringTried.connect(sounds.tryRing)
     library.missedCall.connect(missed)
     calls.changed.connect(call_changed)
     calls.event.connect(call_event)

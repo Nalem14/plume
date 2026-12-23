@@ -121,6 +121,7 @@ if sys.platform == "darwin":
             "NSHumanReadableCopyright": "Orneos",
             # Meet: the camera and the microphone of a call (macOS asks once, with these words)
             "NSCameraUsageDescription": "Meet utilise la caméra pendant vos appels vidéo, et Ornis quand vous prenez une photo à lui envoyer.",
+            "NSLocationWhenInUseUsageDescription": "Meet demande votre position seulement quand vous choisissez de la partager dans une conversation.",
             "NSMicrophoneUsageDescription": "Meet utilise le micro pendant vos appels.",
             # mailto: and webcal: (Plume can be the default mail app), orneos:// (links between mails, notes, tasks),
             # otpauth:// (a site's two-factor code, set up in Mots de passe)

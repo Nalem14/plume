@@ -147,6 +147,16 @@ Rectangle {
                     font.pixelSize: 12; color: info.c.muted; elide: Text.ElideRight
                 }
                 Text {
+                    readonly property var other: info.room.type === 1 ? meet.participants.find(p => !p.self && p.actorType === "users") : null
+                    Layout.fillWidth: true
+                    visible: text !== ""
+                    textFormat: Text.PlainText
+                    text: { minute.count; const at = other && other.timezone ? meet.together.clockIn(other.timezone) : ""; return at ? app.t.tg_local.replace("%1", at) : "" }
+                    horizontalAlignment: Text.AlignHCenter
+                    font.pixelSize: 12; color: info.c.muted
+                    Timer { id: minute; property int count: 0; interval: 20000; repeat: true; running: info.visible && parent.text !== ""; onTriggered: count++ }
+                }
+                Text {
                     id: description
                     Layout.fillWidth: true
                     Layout.topMargin: 4
@@ -240,17 +250,18 @@ Rectangle {
                         placeholderText: app.t.rs_find_person
                     }
                     AbstractButton {
-                        visible: !!(info.room.moderator && info.room.type !== 1)
+                        // a conversation of two becomes a group: a new one, with them already in it
+                        visible: info.room.type === 1 || !!info.room.moderator
                         Layout.fillWidth: true
                         implicitHeight: 44
                         hoverEnabled: true
-                        onClicked: addPeople.start()
+                        onClicked: info.room.type === 1 ? meet.together.want("extend", {}) : addPeople.start()
                         background: Rectangle { radius: 8; color: parent.hovered ? info.c.hover : "transparent" }
                         contentItem: RowLayout {
                             spacing: 10
                             Rectangle { Layout.leftMargin: 4; implicitWidth: 32; implicitHeight: 32; radius: 16; color: info.c.tint
                                 Icon { anchors.centerIn: parent; name: "plus"; size: 16; color: info.c.tintText } }
-                            Text { textFormat: Text.PlainText; text: app.t.add_people; font.pixelSize: 14; color: info.c.action }
+                            Text { textFormat: Text.PlainText; text: info.room.type === 1 ? app.t.tg_extend.replace("%1", info.room.name || "") : app.t.add_people; font.pixelSize: 14; color: info.c.action }
                         }
                     }
                     Repeater {

@@ -12,6 +12,11 @@ AbstractButton {
     property bool mine: false
     readonly property bool image: (file.preview || !!file.local) && String(file.mime).startsWith("image/")
     readonly property bool video: (!!file.local || !!file.id) && (String(file.mime || "").startsWith("video/") || /\.(mp4|mov|webm|mkv)$/i.test(file.name || ""))
+    readonly property string kindIcon: {
+        const mime = String(file.mime || ""), name = String(file.name || "")
+        return /pdf/.test(mime) ? "pdf" : /\.whiteboard$/i.test(name) ? "whiteboard" : /spreadsheet|excel|csv/.test(mime) ? "sheet"
+             : /presentation|powerpoint/.test(mime) ? "slides" : /word|opendocument\.text|rtf|^text\//.test(mime) ? "document" : "clip"
+    }
     signal opened()
     signal saveWanted()
     hoverEnabled: true
@@ -56,7 +61,7 @@ AbstractButton {
             Rectangle {
                 implicitWidth: 32; implicitHeight: 32; radius: 8
                 color: card.mine ? Qt.alpha("white", 0.2) : card.c.tint
-                Icon { anchors.centerIn: parent; name: String(card.file.mime).indexOf("pdf") >= 0 ? "pdf" : "clip"; size: 16
+                Icon { anchors.centerIn: parent; name: card.kindIcon; size: 16
                        color: card.mine ? card.c.actionText : card.c.tintText }
             }
             ColumnLayout {

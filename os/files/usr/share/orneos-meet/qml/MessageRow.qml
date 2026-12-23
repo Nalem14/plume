@@ -76,6 +76,7 @@ Item {
     // a translation by Ornis, under the bubble
     property int translateRequest: -1
     property string translation: ""
+    property bool explained: false          // …or what the message means
     Connections {
         target: ornis
         enabled: row.translateRequest >= 0
@@ -113,7 +114,10 @@ Item {
                 text: row.m.day
                 font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
                 font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
-                color: row.c.faint
+                color: dayTap.containsMouse ? row.c.text : row.c.faint
+                // a click takes the chat to another date
+                MouseArea { id: dayTap; anchors.fill: parent; anchors.margins: -6; enabled: !row.inThread; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: meet.together.want("date", { from: row.m.time || 0 }) }
             }
             Rectangle { visible: row.channel; Layout.fillWidth: true; implicitHeight: 1; color: row.c.hairline }
             Item { visible: !row.channel; Layout.fillWidth: true }
@@ -737,7 +741,7 @@ Item {
                         x: 12; y: 8
                         spacing: 6
                         Icon { name: "ornis"; size: 13; color: row.c.tintText }
-                        Text { textFormat: Text.PlainText; text: row.translation === "" ? app.t.ornis_working : app.t.translation; font.pixelSize: 11; font.weight: Font.DemiBold; color: row.c.tintText }
+                        Text { textFormat: Text.PlainText; text: row.translation === "" ? app.t.ornis_working : row.explained ? app.t.tg_explained : app.t.translation; font.pixelSize: 11; font.weight: Font.DemiBold; color: row.c.tintText }
                     }
                     Text {
                         id: translated
@@ -939,7 +943,10 @@ Item {
         OMenuItem { text: app.t.save_as; iconName: "download"; visible: row.m.files.length === 1 || !!row.menuFile
                     onTriggered: row.saveFile(row.menuFile || row.m.files[0]) }
         OMenuItem { text: app.t.translate; iconName: "globe"; visible: row.m.plain !== "" && !row.mine
-                    onTriggered: { row.translation = ""; row.translateRequest = ornis.ask("translate", { text: row.m.plain }) } }
+                    onTriggered: { row.translation = ""; row.explained = false; row.translateRequest = ornis.ask("translate", { text: row.m.plain }) } }
+        OMenuItem { text: app.t.tg_explain; iconName: "ornis"; visible: row.m.plain !== "" && !row.mine
+                    onTriggered: { row.translation = ""; row.explained = true
+                                   row.translateRequest = ornis.ask("explain", { room: meet.room.name || "", lines: meet.recentLines(20), text: row.m.plain }) } }
         OMenuItem { text: app.t.copy_link_message; iconName: "link"; onTriggered: { app.copy(meet.room.link + "#message_" + row.m.id); app.toast(app.t.link_copied) } }
         OMenuItem { text: row.m.pinned ? app.t.unpin : app.t.pin; iconName: "pushpin"
                     visible: !row.inThread && (!!meet.room.moderator || meet.room.type === 1)

@@ -8,7 +8,7 @@ kept in the cache: nothing to ship, the same sounds as on the other devices. Pla
 import threading
 import time
 
-from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal, Slot
 
 import cloud
 import system
@@ -59,6 +59,15 @@ class Sounds(QObject):
         if not token or token == self._ringing:
             self.ring("")
 
+    @Slot()
+    def tryRing(self):
+        """« Essayer la sonnerie »: three seconds of it, even with the sounds off, never over a real ring."""
+        if self._ringing:
+            return
+        self._ringing = "try"
+        self._play("ring", loop=True)
+        QTimer.singleShot(3000, lambda: self.stop_ring("try"))
+
     def play(self, name):
         """A short sound: « join » or « leave »."""
         if time.time() - self._last_short < 1.5 or self._ringing:
@@ -68,7 +77,7 @@ class Sounds(QObject):
 
     # ---- playing ------------------------------------------------------------------------------------------
     def _play(self, name, loop):
-        if not self._on():
+        if not self._available or not (self._on() or self._ringing == "try"):
             return
         path = DIR / FILES[name]
         if not path.exists():

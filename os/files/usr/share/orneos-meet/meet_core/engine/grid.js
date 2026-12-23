@@ -72,6 +72,7 @@ class Grid {
                 this.tiles.set(item.key, tile)
             }
             this.fill(tile, item)
+            if (item.screen) this.call.ink.attach(tile, item)
         })
         this.tiles.forEach((tile, key) => {
             if (!seen.has(key)) {
@@ -203,9 +204,20 @@ class Grid {
         const root = this.root
         const others = items.filter((i) => !i.self || i.screen)
         const main = this.mainItem(items)
+        const speaker = (this.layout === 'speaker' || !!main) && items.length > 1
+        const focus = speaker ? main || items.find((i) => i.key === this.lastSpeaker) || others[0] || items[0] : null
         root.classList.toggle('speaker', this.layout === 'speaker' || !!main)
-        if ((this.layout === 'speaker' || main) && items.length > 1) {
-            const focus = main || items.find((i) => i.key === this.lastSpeaker) || others[0] || items[0]
+        // the same people in the same room: nothing is moved (each word spoken comes through here; taking the tiles out and
+        // back in restarts their pictures, and cuts a stroke being drawn)
+        const css = getComputedStyle(root)
+        const plan = [focus ? focus.key : '', this.call.inCall, root.clientWidth, root.clientHeight, css.padding, css.columnGap]
+            .concat(items.map((i) => i.key)).join('\n')
+        if (plan === this.plan && items.every((i) => root.contains(this.tiles.get(i.key)))) {
+            this.alone(items.length === 1 && this.call.inCall && !speaker)
+            return
+        }
+        this.plan = plan
+        if (speaker) {
             root.innerHTML = ''
             const big = this.tiles.get(focus.key)
             big.classList.add('main')
@@ -232,7 +244,6 @@ class Grid {
         const n = items.length
         // the room the tiles have: the stage less its padding (under the QML head and bar) and the gaps, read from
         // the CSS so the rows never grow taller than the stage (they would cover one another)
-        const css = getComputedStyle(root)
         const gap = parseFloat(css.columnGap) || 0
         const w = root.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
         const h = root.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)

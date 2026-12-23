@@ -61,6 +61,9 @@ Rectangle {
     property int repliesRequest: -1
     property bool waitingReplies: false     // « Suggérer des réponses » asked: Ornis shows it works, above the field
     property var dismissed: ({})
+    signal notesWanted()                    // the notes of its calls (NotesPane)
+    // a call whose notes were taken: its minutes come by themselves, not offered again
+    Connections { target: calls.notes; function onEnded(token) { pane._callRoom = ""; pane.callEnded = "" } }
     property string repliesRoom: ""         // the conversation they were asked for
     // the minutes offered once a call is over: a real one (not « Prêt à rejoindre ? » let be), in its conversation
     property string callEnded: ""
@@ -394,6 +397,39 @@ Rectangle {
                     tip: pane.room.moderator ? app.t.unpin : app.t.hide_pin
                     onClicked: pane.room.moderator ? meet.pin(pane.extras.pinned.id, false) : meet.hidePin(pane.extras.pinned.id)
                 }
+            }
+        }
+
+        // the other one is away: until when, their words, who to write to instead
+        Rectangle {
+            id: awayStrip
+            objectName: "awayStrip"
+            readonly property var away: meet.together.away
+            visible: !!away.text
+            Layout.fillWidth: true
+            Layout.leftMargin: pane.compact ? 8 : 16; Layout.rightMargin: pane.compact ? 8 : 16; Layout.topMargin: 10
+            implicitHeight: awayFlow.implicitHeight + 16
+            radius: 10
+            color: pane.c.saffronTint
+            Flow {
+                id: awayFlow
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 12; rightMargin: 8 }
+                spacing: 8
+                Row {
+                    height: 28
+                    spacing: 8
+                    Icon { anchors.verticalCenter: parent.verticalCenter; name: "calendar"; size: 15; color: pane.c.saffronInk }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, awayFlow.width - 24)
+                        textFormat: Text.PlainText
+                        text: (awayStrip.away.text || "") + (awayStrip.away.short ? " — " + awayStrip.away.short : "")
+                        elide: Text.ElideRight
+                        font.pixelSize: 13; font.weight: Font.DemiBold; color: pane.c.text
+                    }
+                }
+                OButton { visible: !!awayStrip.away.message; kind: "quiet"; height_: 28; text: app.t.tg_away_read; onClicked: meet.together.want("away", awayStrip.away) }
+                OButton { visible: !!awayStrip.away.other; height_: 28; iconName: "chat"; text: app.t.tg_away_write.replace("%1", awayStrip.away.otherName || ""); onClicked: meet.openWith(awayStrip.away.other) }
             }
         }
 
@@ -1179,6 +1215,7 @@ Rectangle {
         OMenuItem { text: app.t.summarize; iconName: "ornis"; onTriggered: pane.askOrnis("summary") }
         OMenuItem { text: app.t.write_minutes; iconName: "note"; onTriggered: pane.askOrnis("minutes") }
         OMenuItem { text: app.t.find_tasks; iconName: "checklist"; onTriggered: pane.askOrnis("tasks") }
+        OMenuItem { text: app.t.cn_title; iconName: "note"; onTriggered: pane.notesWanted() }
         OMenuItem { text: app.t.ask_conversation; iconName: "chat"; onTriggered: pane.openAsk() }
         OMenuItem { text: app.t.suggest_replies; iconName: "sparkle"; enabled: pane.room.canPost !== false; onTriggered: pane.suggest() }
     }
@@ -1210,6 +1247,8 @@ Rectangle {
         OMenuItem { text: app.t.plan_this_meeting; iconName: "calendar"; visible: pane.room.type !== 6; onTriggered: pane.planWanted() }
         OMenuItem { text: app.t.send_later; iconName: "clock"; visible: pane.room.canPost !== false; onTriggered: pane.laterWanted("") }
         OMenuItem { text: app.t.breakout_rooms; iconName: "grid"; visible: !!pane.room.moderator && pane.room.type !== 1 && pane.room.type !== 6 || (pane.room.breakoutMode || 0) > 0 || !!pane.room.breakout; onTriggered: pane.breakoutWanted() }
+        OMenuItem { text: app.t.tg_date; iconName: "calendar"; onTriggered: meet.together.want("date", {}) }
+        OMenuItem { text: app.t.tg_extend.replace("%1", pane.room.name || ""); iconName: "people"; visible: pane.room.type === 1; onTriggered: meet.together.want("extend", {}) }
         OMenuItem { text: app.t.threads; iconName: "chat"; visible: (pane.extras.threads || []).length > 0; onTriggered: { if (pane.channel && !pane.compact) pane.tab = "threads"; else threadsMenu.popupAt(moreButton, true) } }
         OMenuItem { text: app.t.mark_unread; iconName: "inbox"; onTriggered: meet.markUnread() }
         OMenuItem { text: app.t.copy_link; iconName: "link"; onTriggered: { app.copy(pane.room.link); app.toast(app.t.link_copied) } }

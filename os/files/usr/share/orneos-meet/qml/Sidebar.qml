@@ -720,6 +720,7 @@ Rectangle {
             OMenuItem { text: side.statusLabel("invisible", account.mine.status); dot: side.statusColor("invisible"); onTriggered: meet.setMyStatus("invisible") }
             OMenuItem { text: account.mine.message ? (account.mine.icon ? account.mine.icon + " " : "") + account.mine.message : app.t.status_message
                         iconName: "edit"; onTriggered: statusDialog.start() }
+            OMenuItem { text: app.t.tg_absence; iconName: "calendar"; onTriggered: meet.together.want("absence", {}) }
             OMenuItem { text: app.t.open_in_cloud; iconName: "cloud"; onTriggered: app.openCloud("/apps/spreed/") }
         }
     }

@@ -13,8 +13,8 @@ ODialog {
     readonly property var c: theme.c
     property var chosen: []
 
-    function start() {
-        chosen = []
+    function start(people) {
+        chosen = people || []
         search.text = ""
         name.text = ""
         publicLink.checked = false
