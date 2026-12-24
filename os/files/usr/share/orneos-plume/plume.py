@@ -209,6 +209,34 @@ def watch_window(app):
     return timer
 
 
+def update_first(updater, plume, theme):
+    """A version downloaded before Plume was closed goes in before the window opens (updater.py): the small window
+    of the update, or nothing when Plume starts in the tray. True: it is in, this Plume leaves its place."""
+    if not updater.install_at_launch(plume.background):
+        return False
+    engine = None
+    if not plume.background:
+        engine = QQmlApplicationEngine()
+        for name, obj in (("plume", plume), ("app", plume), ("theme", theme), ("updater", updater)):
+            engine.rootContext().setContextProperty(name, obj)
+        engine.load(QUrl.fromLocalFile(str(HERE / "qml" / "UpdateSplash.qml")))
+    loop = QEventLoop()
+    refused = []
+
+    def moved():
+        if updater.state == "restarting":    # the application's quit() does nothing before its exec(): this loop ends here
+            QTimer.singleShot(400, loop.quit)
+        elif updater.state != "installing":
+            refused.append(True)
+            loop.quit()
+    updater.changed.connect(moved)
+    loop.exec()
+    updater.changed.disconnect(moved)
+    if engine is not None:
+        shiboken6.delete(engine)
+    return not refused
+
+
 def main():
     args = sys.argv[1:]
     report = next((a.split("=", 1)[1] for a in args if a.startswith("--self-test=")), None)
@@ -251,6 +279,11 @@ def main():
     plume = Plume(store, list(MODULES) + ([] if edition else available()), edition)
     plume.background = "--background" in args
     plume.keep_running = own
+    updater = Updater(VERSION, store.get("update_channel", "stable"))
+    updater.changed.connect(lambda: store.set("update_channel", updater.channel))
+    # opened for something (a mailto: link, a file, a reminder): that first, the update waits
+    if report is None and not edition and not set(args) - {"--background"} and update_first(updater, plume, theme):
+        return 0
     sync = Sync(plume, store)
     agenda = Agenda(store, sync, plume)
     people = People(store, sync)
@@ -275,8 +308,6 @@ def main():
     apps = Apps(plume)
     # signing in: Orneos Connect on Orneos OS, the cloud's page in the browser elsewhere (account.py)
     signin = SignIn(plume.t, own=own)
-    updater = Updater(VERSION, store.get("update_channel", "stable"))
-    updater.changed.connect(lambda: store.set("update_channel", updater.channel))
     tray = None
     if own:
         from tray import Tray  # noqa: PLC0415 - Qt Widgets, only where Plume has a tray
@@ -388,6 +419,15 @@ def main():
         return 1
     if report is not None:
         return self_test(engine, suite, report)
+    if own:
+        window = engine.rootObjects()[0]
+
+        def away():
+            """Plume in the tray, no window of its own open (a message being written), nothing begun or running in it:
+            the moment an update can go in unseen."""
+            return (not any(w.isVisible() for w in app.topLevelWindows()) and not suite.busy()
+                    and not window.property("begun"))
+        updater.away = away
     system.integrate_appimage()
     if system.MACOS:
         app.open_with(plume.handle_args)

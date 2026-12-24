@@ -97,11 +97,28 @@ sauvegardes). Le manifeste `private/clients/plume.json` est servi par `/updates/
 (`checkIfStale`) et sur « Rechercher les mises à jour » (Réglages › Compte, `checkNow` : « Recherche en cours… », « Plume
 est à jour », le téléchargement en %, ou l'échec). Il n'accepte qu'un fichier dont le SHA-256 et la signature
 correspondent : les binaires ne sont pas signés par Apple ni par Microsoft, cette signature est la seule garantie.
+**Une seule mise à jour, sans avoir à y penser** (24/12). La version téléchargée est gardée avec sa signature
+(`updates/pending.json`, relue et revérifiée) et s'installe au premier de ces moments :
+- au clic sur la pastille ;
+- dans la zone de notification, après 10 min sans fenêtre ouverte et sans rien en cours (`away` dans `plume.py`,
+  `Suite.busy` : appel, réponse d'Ornis, bot, Code, routine, commande, terminal ; `begun` dans `Main.qml` : formulaire
+  ouvert), sans rien montrer, et Plume revient dans la zone de notification (`--background`, `/BACKGROUND`) ;
+- à la fermeture de Plume ;
+- au lancement, avant la fenêtre (`install_at_launch`, `update_first`) : c'est ce qui sert quand l'ordinateur a été éteint.
+  Pas quand Plume est ouvert pour un lien ou un fichier.
+
+Une version en attente n'arrête pas les vérifications : une plus récente la remplace sans toucher à la pastille. Juste
+avant d'installer (clic, zone de notification, lancement), Plume redemande au site : si une version vient de sortir, c'est
+elle qui s'installe, sauf si elle doit prendre plus de 25 s environ ou si le site ne répond pas en 5 s (celle déjà là
+s'installe alors). Une version retirée du site ne s'installe plus. Une installation automatique qui échoue est tentée
+deux fois, puis seule la pastille la propose. ⚠️ Au lancement, `QCoreApplication.quit()` ne fait rien (Qt n'est pas encore
+dans `exec()`) : c'est la boucle d'`update_first` qui rend la main. Tests : `updatertest.py`, `updatestarttest.py`.
+
 Une version prête s'annonce par une barre fine en haut de la fenêtre avec, à droite, la pastille verte « Mettre à
 jour » qui pulse (`Main.qml`, `updatePill`). Au clic, les fenêtres de Plume disparaissent et `UpdateSplash.qml` (fenêtre
 `updateSplash`, ciel « Nuit », logo dans un anneau qui tourne) dit « Mise à jour de Plume » puis « Plume redémarre… »
 jusqu'à la fermeture ; un échec rouvre les fenêtres et la pastille. Selon le paquet :
-- Windows, macOS et AppImage : Plume se remplace lui-même (pastille, sinon à la fermeture) ; sous Windows, l'installeur
+- Windows, macOS et AppImage : Plume se remplace lui-même ; sous Windows, l'installeur
   montre sa fenêtre de progression (`/SILENT`) quand on l'a demandé, rien à la fermeture (`/VERYSILENT`), et jamais
   pendant l'arrêt de Windows. ⚠️ Il met l'ancienne version de côté (`_internal.old`, `Plume.exe.old`) et la remet si
   l'installation échoue : n'efface jamais `_internal` avant la copie (jusqu'à la 1.33.0, un fichier encore tenu laissait

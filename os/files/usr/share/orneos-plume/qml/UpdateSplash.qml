@@ -10,7 +10,7 @@ Window {
     objectName: "updateSplash"             // updater.py hides every window but this one
     readonly property var c: theme.c
     readonly property bool restarting: updater.state === "restarting"
-    visible: updater.state === "installing" || restarting
+    visible: updater.seen && (updater.state === "installing" || restarting)
     flags: Qt.SplashScreen | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
     color: "transparent"
     width: 320; height: 340
@@ -122,7 +122,10 @@ Window {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 textFormat: Text.PlainText
-                text: plume.t.update_installing_short.replace("%1", updater.version)
+                // published again since the download: the newest comes first
+                text: updater.fetching && !splash.restarting
+                      ? plume.t.update_fetching.replace("%1", Math.round(updater.progress * 100))
+                      : plume.t.update_installing_short.replace("%1", updater.version)
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13
                 color: splash.c.onNightMuted
                 wrapMode: Text.Wrap

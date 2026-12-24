@@ -76,6 +76,24 @@ Check 'after an install cut short: it installs' ((Setup $New 'cut.log') -eq 0)
 Check 'nothing left of it' (-not (Test-Path "$app\_internal\half.txt") -and -not (Test-Path "$app\_internal.old"))
 Check 'Plume starts again' (Starts)
 
+# the update that goes in unseen (updater.py): Plume starts again in the tray only; asked for, with its window
+function Relaunched($switches) {
+    $p = Start-Process -FilePath $New -PassThru -ArgumentList (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER') + $switches)
+    if (-not $p.WaitForExit(300000)) { $p.Kill(); return 'the installer hangs' }
+    $line = ''
+    for ($i = 0; $i -lt 20 -and -not $line; $i++) {
+        Start-Sleep 1
+        $line = (Get-CimInstance Win32_Process -Filter "Name='Plume.exe'" | Select-Object -First 1).CommandLine
+    }
+    Get-Process Plume -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep 2
+    return "$line"
+}
+$line = Relaunched @('/RELAUNCH', '/BACKGROUND')
+Check "unseen: Plume starts again in the tray ($line)" ($line -like '*Plume.exe*--background*')
+$line = Relaunched @('/RELAUNCH')
+Check "asked for: Plume starts again with its window ($line)" ($line -like '*Plume.exe*' -and $line -notlike '*--background*')
+
 if ($script:bad) { Get-Content "$env:TEMP\held-new.log", "$env:TEMP\running.log" -Tail 40 -ErrorAction SilentlyContinue }
 Write-Host "updatetest: all the checks ran, $($script:bad) failed"
 exit $script:bad

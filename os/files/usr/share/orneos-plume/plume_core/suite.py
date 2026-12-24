@@ -188,6 +188,21 @@ class Suite(QObject):
         """The app holds its module in its own window: bring that window up."""
         module.hand_over(kind, [])
 
+    def busy(self):
+        """Something runs that a restart would cut: a call, an answer of Ornis, a bot, Code, a routine, a command, a
+        terminal. An update waits for it (updater.look)."""
+        built = self._bundles.get("meet")
+        if built is not None and built.context["calls"].active:
+            return True
+        built = self._bundles.get("ornis")
+        if built is None:
+            return False
+        from ornis_process import RUNNING  # noqa: PLC0415 - with Ornis's module
+        chat, code, cron, bots = (built.context[k] for k in ("chat", "code", "cron", "bots"))
+        agents = (code, *bots._workers)
+        return bool(RUNNING or chat.busy or any(a.busy or any(bg.get("busy") for bg in list(a._bg_bots.values())) for a in agents)
+                    or any(a._terminals._live for a in agents) or cron._ui_run or cron._bg_runs or cron._worker_runs or cron._iso_runs)
+
     def give_back(self):
         """Plume quits: the agents it took over (the reminders of Tâches on Orneos OS) start again."""
         for kind, server in self._servers.items():

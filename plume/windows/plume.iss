@@ -1,6 +1,7 @@
 ; Plume for Windows: the PyInstaller folder (plume.spec) in an Inno Setup installer.
 ; Per user (%LOCALAPPDATA%\Programs\Plume), never an administrator prompt: Plume's updater runs this same installer
-; silently (/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER, plus /RELAUNCH to start Plume again).
+; silently (/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER, plus /RELAUNCH to start Plume again, and /BACKGROUND
+; to start it in the tray only).
 ; Usage: iscc /DVersion=1.0.0 /DBundle=<dist\Plume> /DStage=<stage dir> /O<out dir> plume\windows\plume.iss
 ; ⚠️ Never change AppId once a version is published: Windows would see another app.
 
@@ -88,20 +89,32 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 Filename: "{app}\Plume.exe"; Description: "{cm:LaunchProgram,Plume}"; Flags: nowait postinstall skipifsilent
 ; « Restart to update »: the silent installer starts Plume again
-Filename: "{app}\Plume.exe"; Flags: nowait; Check: Relaunch
+Filename: "{app}\Plume.exe"; Parameters: "{code:Arguments}"; Flags: nowait; Check: Relaunch
 
 [Code]
 var
   SetAside, Installed: Boolean;
 
-function Relaunch: Boolean;
+function Asked(const Switch: String): Boolean;
 var
   I: Integer;
 begin
   Result := False;
   for I := 1 to ParamCount do
-    if CompareText(ParamStr(I), '/RELAUNCH') = 0 then
+    if CompareText(ParamStr(I), Switch) = 0 then
       Result := True;
+end;
+
+function Relaunch: Boolean;
+begin
+  Result := Asked('/RELAUNCH');
+end;
+
+function Arguments(Param: String): String;
+begin
+  Result := '';
+  if Asked('/BACKGROUND') then
+    Result := '--background';
 end;
 
 function Running: Boolean;
@@ -200,5 +213,5 @@ begin
     Exit;
   PutBack;
   if Relaunch then
-    Exec(ExpandConstant('{app}\Plume.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+    Exec(ExpandConstant('{app}\Plume.exe'), Arguments(''), '', SW_SHOWNORMAL, ewNoWait, Code);
 end;

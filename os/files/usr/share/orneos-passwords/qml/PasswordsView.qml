@@ -16,6 +16,7 @@ Item {
     readonly property bool watching: shown && Qt.application.state === Qt.ApplicationActive
     onWatchingChanged: vault.setWatching(watching)
     property string mode: "view"            // view | edit | new
+    readonly property bool editing: mode !== "view"      // Plume's updates wait for it
     property var draft: ({})                // what a new entry starts with (a scanned code, a generated password)
     readonly property bool ready: app.connected && !lock.locked && (vault.state === "ready")
     // shortcuts only while the view is the one shown (Plume keeps its other modules in the same window)

@@ -104,6 +104,15 @@ ApplicationWindow {
     font.family: "Schibsted Grotesk"
     font.pixelSize: 14
 
+    // a form left open or half filled (an event, a contact, a password): an update does not go in behind it (plume.py)
+    readonly property bool begun: {
+        const overlay = win.Overlay.overlay
+        if (overlay)
+            for (let i = 0; i < overlay.children.length; i++)
+                if (overlay.children[i].visible) return true
+        return !!passwordsHost.view && passwordsHost.view.editing === true
+    }
+
     property bool wasMaximized: plume.windowMaximized
     onVisibilityChanged: {
         if (visibility === Window.Maximized) wasMaximized = true
