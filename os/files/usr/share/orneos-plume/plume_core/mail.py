@@ -442,21 +442,53 @@ class Mail(QObject):
             if cache_owner is not None:
                 self._account = {}
             self._folder_id = 0
+        owner = [server.rstrip("/"), user]
+        if self._account.get("owner", owner) != owner:      # kept for another account of Orneos
+            self._account = {}
+        # Never signed in with a guess: the name in the cloud is not always the mailbox (« admin » for bthommy@), and the
+        # mail server bans an address that insists. The cloud says it first; the guess is for a cloud that does not answer.
+        known = bool(self._account.get("login"))
         if not self._account.get("address"):
             self._account = {"address": user if "@" in user else f"{user}@orneos.eu", "login": "", "name": "",
                              "identities": [], "signature": ""}
-        threading.Thread(target=self._fetch_identities, args=(account,), daemon=True).start()
-        self._try_saved_password()
+        if not known:
+            self._set_state("loading")
+        threading.Thread(target=self._fetch_identities, args=(account, known), daemon=True).start()
+        if known:
+            self._try_saved_password()
 
-    def _fetch_identities(self, account):
-        """Address, name, signature and aliases from the cloud's Mail app (the same as in the browser)."""
+    def _fetch_identities(self, account, known=True):
+        """Address, name, signature and aliases from the cloud's Mail app (the same as in the browser).
+        known: the mailbox is being opened already; else it is opened with what the cloud says."""
+        def without():
+            if not known and account == self._plume.account():
+                self._try_saved_password()
         try:
-            rows = cloud.mail_accounts(*account)
-        except Exception:
-            rows = []
+            info = self._cloud_mailbox(account)
+        except Exception as error:  # noqa: BLE001 - an answer of another shape must not leave the mailbox closed
+            print("plume: mail account not read:", type(error).__name__, error, file=sys.stderr)
+            info = None
+        if info is None:
+            self._run.emit(without)
+            return
+
+        def apply():
+            if account != self._plume.account():
+                return
+            changed_address = info["address"].lower() != self._account.get("address", "").lower()
+            self._account = info
+            self._store.set("mail_account", info)
+            self._emit_changed()
+            if changed_address or not known:
+                self._try_saved_password()
+        self._run.emit(apply)
+
+    def _cloud_mailbox(self, account):
+        """What the cloud knows of the Orneos mailbox, None when it does not answer or has none."""
+        rows = cloud.mail_accounts(*account)
         main = next((r for r in rows if "orneos" in str(r.get("imapHost", ""))), rows[0] if rows else None)
         if not main:
-            return
+            return None
         identities = [{"email": main.get("emailAddress", ""), "name": main.get("name", ""),
                        "signature": mime.signature_html(main.get("signature")), "accountId": main.get("id"), "aliasId": 0}]
         status, body = cloud.rest(*account, f"/apps/mail/api/accounts/{main.get('id')}/aliases")
@@ -466,21 +498,11 @@ class Mail(QObject):
                                    "signature": mime.signature_html(alias.get("signature") or main.get("signature")),
                                    "accountId": main.get("id"), "aliasId": alias.get("id") or 0,
                                    "inherits": not alias.get("signature")})
-        info = {"address": main.get("emailAddress", "") or self._account.get("address", ""),
+        return {"owner": [account[0].rstrip("/"), account[1]],
+                "address": main.get("emailAddress", "") or self._account.get("address", ""),
                 "login": main.get("imapUser") or main.get("emailAddress", ""), "name": main.get("name", ""),
                 "identities": identities, "signature": main.get("signature") or "",
                 "signatureAbove": bool(main.get("signatureAboveQuote"))}
-
-        def apply():
-            if account != self._plume.account():
-                return
-            changed_address = info["address"].lower() != self._account.get("address", "").lower()
-            self._account = info
-            self._store.set("mail_account", info)
-            self._emit_changed()
-            if changed_address:
-                self._try_saved_password()
-        self._run.emit(apply)
 
     def _login(self):
         return self._account.get("login") or self._account.get("address", "")
