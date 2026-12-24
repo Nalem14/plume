@@ -70,13 +70,13 @@ Win {
         Layout.fillWidth: true; spacing: 12
         Icon { Layout.leftMargin: 5; name: "globe"; size: 20; color: theme.c.muted }
         Column { Layout.fillWidth: true; Say { width: parent.width; text: app.words.publicLink; font.weight: Font.Medium } Say { width: parent.width; text: app.words.publicLead; wrapMode: Text.Wrap; font.pixelSize: 13; color: theme.c.muted } }
-        OSwitch { enabled: !w.busy; checked: !!w.s.public; Accessible.name: app.words.publicLink; onToggled: w.run("publish", [w.d.href, checked]) }
+        OSwitch { enabled: !w.busy; checked: !!w.s["public"]; Accessible.name: app.words.publicLink; onToggled: w.run("publish", [w.d.href, checked]) }
     }
     RowLayout {
-        visible: !!w.s.mine && !!w.s.public
+        visible: !!w.s.mine && !!w.s["public"]
         Layout.fillWidth: true; spacing: 8
-        OTextField { Layout.fillWidth: true; readOnly: true; text: w.s.public || ""; font.pixelSize: 13; Accessible.name: app.words.publicLink; onActiveFocusChanged: if (activeFocus) selectAll() }
-        OButton { iconName: "copy"; text: app.words.copy; onClicked: tasks.act("copyText", [w.s.public]) }
+        OTextField { Layout.fillWidth: true; readOnly: true; text: w.s["public"] || ""; font.pixelSize: 13; Accessible.name: app.words.publicLink; onActiveFocusChanged: if (activeFocus) selectAll() }
+        OButton { iconName: "copy"; text: app.words.copy; onClicked: tasks.act("copyText", [w.s["public"]]) }
     }
     footer: [
         Thinking { visible: w.busy; text: "" },

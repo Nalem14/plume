@@ -62,6 +62,10 @@ sh tools/plume-ci.sh plume-v1.0.1        # la version de plume_core/__init__.py 
 sh tools/plume-ci.sh plume-test-essai    # un essai de HEAD (fichiers commités seulement)
 ```
 
+`plume-ci.sh` compile d'abord tous les écrans avec le Qt des Mac Intel (6.9.3, plus ancien que partout ailleurs) :
+`sh os/tests/qt69/run.sh`, dix secondes. `public`, `long`… y sont des mots réservés : `objet["public"]`, jamais `objet.public`.
+Une suite complète sur ce Qt : `BENCH=orneos-qt69 sh os/tests/tasks/run.sh` (ou `notes`).
+
 Chaque paquet passe `--self-test` : les vues des modules, Chromium (QtWebEngine), le trousseau et les polices.
 Les fichiers vont ensuite dans une *release* brouillon.
 

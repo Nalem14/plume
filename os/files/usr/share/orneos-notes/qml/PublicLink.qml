@@ -31,7 +31,7 @@ ColumnLayout {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 1
-            Text { textFormat: Text.PlainText; text: app.t.public; font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.DemiBold; color: box.c.text }
+            Text { textFormat: Text.PlainText; text: app.t["public"]; font.family: "Schibsted Grotesk"; font.pixelSize: 15; font.weight: Font.DemiBold; color: box.c.text }
             Text {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
@@ -40,7 +40,7 @@ ColumnLayout {
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: box.c.muted
             }
         }
-        OSwitch { id: power; Accessible.name: app.t.public; checked: box.on; enabled: notes.online && !box.busy; onToggled: { box.busy = true; box.asking = false; desk.setPublic(box.key, checked) } }
+        OSwitch { id: power; Accessible.name: app.t["public"]; checked: box.on; enabled: notes.online && !box.busy; onToggled: { box.busy = true; box.asking = false; desk.setPublic(box.key, checked) } }
     }
     RowLayout {
         visible: box.on
@@ -60,7 +60,7 @@ ColumnLayout {
                 text: String(box.link.url || "").replace(/^https:\/\//, "")
                 font.family: "JetBrains Mono"; font.pixelSize: 13
                 color: box.c.text
-                Accessible.name: app.t.public
+                Accessible.name: app.t["public"]
                 onActiveFocusChanged: if (activeFocus) selectAll()
             }
         }

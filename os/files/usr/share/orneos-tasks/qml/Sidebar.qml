@@ -115,7 +115,7 @@ Rectangle {
                         text: modelData.board ? app.say("kanbanName", { n: modelData.name }) : modelData.name
                         n: modelData.n; on: modelData.on
                         faces: modelData.faces
-                        marks: (modelData.public ? ["globe"] : []).concat(modelData.readonly && !modelData.board ? ["lock"] : [], modelData.board ? ["kanban"] : [])
+                        marks: (modelData["public"] ? ["globe"] : []).concat(modelData.readonly && !modelData.board ? ["lock"] : [], modelData.board ? ["kanban"] : [])
                         target: modelData.readonly ? "" : "list:" + modelData.href
                         lineAbove: side.aboveList === modelData.href && !side.below
                         lineBelow: side.aboveList === modelData.href && side.below

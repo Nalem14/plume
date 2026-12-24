@@ -33,8 +33,8 @@ Canvas {
         if (!marks) return
         const u = c / 100
         for (let i = 0; i < 60; ++i) {
-            const long = i % 5 === 0, t = i * Math.PI / 30, from = 82 * u, to = (long ? 73 : 78) * u
-            ctx.lineWidth = Math.max(1, u); ctx.strokeStyle = Qt.rgba(1, 1, 1, long ? 0.6 : 0.35)
+            const major = i % 5 === 0, t = i * Math.PI / 30, from = 82 * u, to = (major ? 73 : 78) * u
+            ctx.lineWidth = Math.max(1, u); ctx.strokeStyle = Qt.rgba(1, 1, 1, major ? 0.6 : 0.35)
             ctx.beginPath(); ctx.moveTo(from * Math.sin(t), -from * Math.cos(t)); ctx.lineTo(to * Math.sin(t), -to * Math.cos(t)); ctx.stroke()
         }
     }
