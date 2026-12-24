@@ -13,9 +13,13 @@ Rectangle {
     readonly property var c: theme.c
     readonly property var loc: Qt.locale(plume.locale)
     property int currentId: 0
+    signal undoOffered(string text, var undo)
+    signal choiceOffered(string text, string yes, var run, string no, var refuse)
     property alias composer: composer
     property alias reader: reader
     property alias cleanup: cleanup
+    property alias prep: prep
+    property alias personCard: personCard
     // a narrow window: the folders fold into a column of icons, the list gets slimmer
     readonly property bool compact: width < 1120
     color: c.bg
@@ -41,6 +45,7 @@ Rectangle {
         }
         const extra = composerFactory.createObject(view)
         extra.closing.connect(() => Qt.callLater(() => extra.destroy()))
+        extra.activeChanged.connect(() => { if (extra.active) view.apart = extra; else if (view.apart === extra) view.apart = null })
         extra.openWith(f)
         return extra
     }
@@ -59,6 +64,20 @@ Rectangle {
         f.attachments = paths
         f.fresh = false                     // the files were chosen: kept as a draft if it is closed so
         view.openComposer(f)
+    }
+    // a line of « À répondre » (OrnisBoard): its message on screen; whenOpen: then what was asked of it
+    property var afterOpen: null
+    function onScreen(mid) { return !!mid && OrnisMail.bare(mail.current.mid).toLowerCase() === mid.toLowerCase() && !mail.current.loading && !mail.current.partial }
+    function showLine(line) {
+        const row = mail.rowOf(line.id)
+        if (row >= 0) { list.currentIndex = row; openId(line.id) }
+        else mail.openByMessageId("<" + line.mid + ">")
+    }
+    function whenOpen(line, run) {
+        afterOpen = null
+        if (!onScreen(line.mid)) showLine(line)
+        if (onScreen(line.mid)) run()
+        else afterOpen = { mid: line.mid, run: run }
     }
     function openId(id) {
         currentId = id
@@ -200,7 +219,8 @@ Rectangle {
             selectionMenu(reader, reader.width - 260, 56)
         else if (currentId)
             messageMenu.openFor({ messageId: currentId, seen: true, flagged: !!mail.current.flagged, tags: mail.current.tags || [],
-                                  box: mail.current.box || "orneos", role: mail.current.role || "" }, reader, reader.width - 260, 56)
+                                  box: mail.current.box || "orneos", role: mail.current.role || "",
+                                  sender: mail.current.from || {} }, reader, reader.width - 260, 56)
     }
     // lines dropped onto a folder: moved there (a folder of their own mailbox only)
     function dropOn(folder, drop) {
@@ -240,27 +260,30 @@ Rectangle {
         return box ? box.status : "ready"
     }
 
-    Shortcut { enabled: plume.module === "mail" && mail.state === "ready"; sequences: ["Ctrl+N", "C"]; onActivated: view.compose("new") }
-    Shortcut { enabled: plume.module === "mail" && (view.currentId > 0 || view.selection.length > 0); sequences: ["E", "A"]; onActivated: view.act(view.currentId, "archive") }   // A as in the browser
-    Shortcut { enabled: plume.module === "mail" && (view.currentId > 0 || view.selection.length > 0); sequences: view.mac ? [StandardKey.Delete, "Backspace"] : [StandardKey.Delete]; onActivated: view.act(view.currentId, "trash") }
-    Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "R"; onActivated: view.compose("reply") }
-    Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "Shift+R"; onActivated: view.compose("all") }
-    Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "F"; onActivated: view.compose("forward") }
+    // not from the window of a message being written: both would answer Échap, that is to say neither
+    readonly property bool keys: plume.module === "mail" && !(composer.visible && composer.active) && !(apart && apart.visible)
+    property var apart: null             // another composer, while one writes in it
+    Shortcut { enabled: view.keys && mail.state === "ready"; sequences: ["Ctrl+N", "C"]; onActivated: view.compose("new") }
+    Shortcut { enabled: view.keys && (view.currentId > 0 || view.selection.length > 0); sequences: ["E", "A"]; onActivated: view.act(view.currentId, "archive") }   // A as in the browser
+    Shortcut { enabled: view.keys && (view.currentId > 0 || view.selection.length > 0); sequences: view.mac ? [StandardKey.Delete, "Backspace"] : [StandardKey.Delete]; onActivated: view.act(view.currentId, "trash") }
+    Shortcut { enabled: view.keys && view.currentId > 0; sequence: "R"; onActivated: view.compose("reply") }
+    Shortcut { enabled: view.keys && view.currentId > 0; sequence: "Shift+R"; onActivated: view.compose("all") }
+    Shortcut { enabled: view.keys && view.currentId > 0; sequence: "F"; onActivated: view.compose("forward") }
     // (a selection has its own S and Échap below: two at once would cancel each other)
-    Shortcut { enabled: plume.module === "mail" && view.currentId > 0 && view.selection.length === 0; sequence: "S"; onActivated: mail.setFlagged(view.currentId, !mail.current.flagged) }
-    Shortcut { enabled: plume.module === "mail" && view.selection.length > 0; sequence: "S"; onActivated: mail.setFlaggedMany(view.selection, !mail.selectionInfo(view.selection).flagged) }
-    Shortcut { enabled: plume.module === "mail" && view.currentId > 0 && view.selection.length === 0 && !filter.activeFocus; sequence: "Escape"; onActivated: reader.finding ? reader.shutFind() : view.toggle(view.currentId, -1) }
-    Shortcut { enabled: plume.module === "mail" && view.selection.length > 0 && !filter.activeFocus; sequence: "Escape"; onActivated: view.selection = [] }
-    Shortcut { enabled: plume.module === "mail"; sequence: "Ctrl+F"; onActivated: filter.forceActiveFocus() }
-    Shortcut { enabled: plume.module === "mail" && mail.state === "ready"; sequence: "F5"; onActivated: mail.refresh() }
+    Shortcut { enabled: view.keys && view.currentId > 0 && view.selection.length === 0; sequence: "S"; onActivated: mail.setFlagged(view.currentId, !mail.current.flagged) }
+    Shortcut { enabled: view.keys && view.selection.length > 0; sequence: "S"; onActivated: mail.setFlaggedMany(view.selection, !mail.selectionInfo(view.selection).flagged) }
+    Shortcut { enabled: view.keys && view.currentId > 0 && view.selection.length === 0 && !filter.activeFocus; sequence: "Escape"; onActivated: reader.picking ? reader.dropPassage() : reader.finding ? reader.shutFind() : view.toggle(view.currentId, -1) }
+    Shortcut { enabled: view.keys && view.selection.length > 0 && !filter.activeFocus; sequence: "Escape"; onActivated: view.selection = [] }
+    Shortcut { enabled: view.keys; sequence: "Ctrl+F"; onActivated: filter.forceActiveFocus() }
+    Shortcut { enabled: view.keys && mail.state === "ready"; sequence: "F5"; onActivated: mail.refresh() }
     readonly property bool mac: Qt.platform.os === "osx" || Qt.platform.os === "macos"      // its « Suppr » is Backspace
-    Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequences: ["Ctrl++", "Ctrl+="]; onActivated: reader.zoomBy(1) }
-    Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "Ctrl+-"; onActivated: reader.zoomBy(-1) }
-    Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "Ctrl+0"; onActivated: reader.zoomBy(0) }
-    Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: "Ctrl+Shift+F"; onActivated: reader.openFind() }
+    Shortcut { enabled: view.keys && view.currentId > 0; sequences: ["Ctrl++", "Ctrl+="]; onActivated: reader.zoomBy(1) }
+    Shortcut { enabled: view.keys && view.currentId > 0; sequence: "Ctrl+-"; onActivated: reader.zoomBy(-1) }
+    Shortcut { enabled: view.keys && view.currentId > 0; sequence: "Ctrl+0"; onActivated: reader.zoomBy(0) }
+    Shortcut { enabled: view.keys && view.currentId > 0; sequence: "Ctrl+Shift+F"; onActivated: reader.openFind() }
     // U: read or unread; J / K: next and previous line; /: search; V: move to a folder; Ctrl+P: print
     Shortcut {
-        enabled: plume.module === "mail" && !filter.activeFocus && (view.currentId > 0 || view.selection.length > 0)
+        enabled: view.keys && !filter.activeFocus && (view.currentId > 0 || view.selection.length > 0)
         sequence: "U"
         onActivated: {
             if (view.selection.length)
@@ -272,18 +295,18 @@ Rectangle {
             }
         }
     }
-    Shortcut { enabled: plume.module === "mail" && !filter.activeFocus && list.count > 0; sequence: "J"; onActivated: view.step(1) }
-    Shortcut { enabled: plume.module === "mail" && !filter.activeFocus && list.count > 0; sequence: "K"; onActivated: view.step(-1) }
-    Shortcut { enabled: plume.module === "mail" && !filter.activeFocus; sequence: "/"; onActivated: filter.forceActiveFocus() }
-    Shortcut { enabled: plume.module === "mail" && !filter.activeFocus && (view.currentId > 0 || view.selection.length > 0); sequences: ["V", "M"]; onActivated: view.moveMenu() }
-    Shortcut { enabled: plume.module === "mail" && view.currentId > 0; sequence: StandardKey.Print; onActivated: reader.printMessage() }
+    Shortcut { enabled: view.keys && !filter.activeFocus && list.count > 0; sequence: "J"; onActivated: view.step(1) }
+    Shortcut { enabled: view.keys && !filter.activeFocus && list.count > 0; sequence: "K"; onActivated: view.step(-1) }
+    Shortcut { enabled: view.keys && !filter.activeFocus; sequence: "/"; onActivated: filter.forceActiveFocus() }
+    Shortcut { enabled: view.keys && !filter.activeFocus && (view.currentId > 0 || view.selection.length > 0); sequences: ["V", "M"]; onActivated: view.moveMenu() }
+    Shortcut { enabled: view.keys && view.currentId > 0; sequence: StandardKey.Print; onActivated: reader.printMessage() }
     // 1 … 5 put a tag on the opened message (or the selection), or take it off (like Thunderbird)
     Repeater {
         model: 5
         Item {
             required property int index
             Shortcut {
-                enabled: plume.module === "mail" && (view.currentId > 0 || view.selection.length > 0) && !filter.activeFocus
+                enabled: view.keys && (view.currentId > 0 || view.selection.length > 0) && !filter.activeFocus
                 sequence: String(index + 1)
                 onActivated: {
                     if (view.selection.length)
@@ -315,7 +338,14 @@ Rectangle {
                 view.currentId = mail.idAt(row)
             }
         }
-        function onCurrentChanged() { if (!mail.current.messageId) view.currentId = 0 }
+        function onCurrentChanged() {
+            if (!mail.current.messageId) { view.currentId = 0; return }
+            const next = view.afterOpen
+            if (!next) return
+            // another message was opened meanwhile, or it could not be read: nothing is done behind the person's back
+            if (OrnisMail.bare(mail.current.mid).toLowerCase() !== next.mid.toLowerCase() || mail.current.failed) view.afterOpen = null
+            else if (view.onScreen(next.mid)) { view.afterOpen = null; Qt.callLater(next.run) }
+        }
         // a message asked by its Message-ID (a task of Tâches): shown, its line chosen
         function onReveal(id) {
             filter.text = ""
@@ -697,8 +727,18 @@ Rectangle {
                         placeholderText: plume.t.search_short
                         onTextChanged: debounce.restart()
                         onCleared: { debounce.stop(); mail.search("") }
+                        // a question to Ornis rather than a search
+                        readonly property bool asks: plume.connected && OrnisMail.rules.isQuestion(text)
+                        onAccepted: if (asks && /\?\s*$/.test(text)) view.askMail(text)
                         Keys.onDownPressed: { list.forceActiveFocus(); if (!view.currentId) { list.currentIndex = -1; view.step(1) } }
                         Timer { id: debounce; interval: 220; onTriggered: mail.search(filter.text) }
+                    }
+                    OButton {
+                        objectName: "askButton"
+                        visible: plume.connected
+                        kind: "quiet"; height_: 34; implicitWidth: 34; iconName: "ornis"; iconSize: 17
+                        tip: OrnisMail.t("askTitle")
+                        onClicked: view.askMail(filter.text)
                     }
                     Rectangle {
                         implicitWidth: segs.implicitWidth + 4; implicitHeight: 34; radius: 9
@@ -731,6 +771,29 @@ Rectangle {
                                 }
                             }
                         }
+                    }
+                }
+                AbstractButton {
+                    id: askRow
+                    objectName: "askRow"
+                    visible: filter.asks
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.topMargin: -4; Layout.bottomMargin: 8
+                    implicitHeight: 52
+                    hoverEnabled: true
+                    Accessible.name: OrnisMail.t("askRow") + " " + filter.text
+                    onClicked: view.askMail(filter.text)
+                    background: Rectangle { radius: 10; color: askRow.hovered ? view.c.hover : view.c.tint; border.width: askRow.visualFocus ? 2 : 0; border.color: view.c.accent }
+                    contentItem: RowLayout {
+                        spacing: 10
+                        Icon { Layout.leftMargin: 12; name: "ornis"; size: 18; color: view.c.accent }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: OrnisMail.t("askRow"); elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: view.c.text }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: OrnisMail.quoted(filter.text.trim()); elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: view.c.muted }
+                        }
+                        Icon { Layout.rightMargin: 12; name: "chevronRight"; size: 13; color: view.c.muted }
                     }
                 }
                 // while searching: here or everywhere; before typing, the filters the field understands
@@ -826,7 +889,8 @@ Rectangle {
                     }
                     // another folder: its own list, not the last one's search
                     readonly property int folderId: mail.folderId
-                    onFolderIdChanged: { currentIndex = -1; view.anchorRow = -1; if (filter.text) { filter.text = ""; debounce.stop() } }
+                    transform: Translate { id: listLift }
+                    onFolderIdChanged: { currentIndex = -1; Qt.callLater(positionViewAtBeginning); view.anchorRow = -1; if (filter.text) { filter.text = ""; debounce.stop() } }
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier)) {
                             view.selectAll()
@@ -864,12 +928,13 @@ Rectangle {
                     ParallelAnimation {
                         id: arrival
                         NumberAnimation { target: list; property: "opacity"; from: 0.35; to: 1; duration: 200; easing.type: Easing.OutQuad }
-                        NumberAnimation { target: list; property: "contentY"; from: list.originY + 10; to: list.originY; duration: 240; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: listLift; property: "y"; from: 10; to: 0; duration: 240; easing.type: Easing.OutCubic }
                     }
                     delegate: AbstractButton {
                         id: row
                         required property int messageId
                         required property string fromName
+                        required property string fromEmail
                         required property string initials
                         required property int tint
                         required property string subject
@@ -916,7 +981,8 @@ Rectangle {
                                     view.selectionMenu(row, point.position.x, point.position.y, row.messageId)
                                 else
                                     messageMenu.openFor({ messageId: row.messageId, seen: row.seen, flagged: row.flagged,
-                                                          tags: row.tags, box: row.box, role: row.where },
+                                                          tags: row.tags, box: row.box, role: row.where,
+                                                          sender: { name: row.fromName, email: row.fromEmail } },
                                                         row, point.position.x, point.position.y)
                             }
                         }
@@ -1126,6 +1192,27 @@ Rectangle {
                             }
                         }
                     }
+                    // who waits for me, who has not answered: scrolls with the messages, nothing when there is nothing to say
+                    header: OrnisBoard {
+                        width: ListView.view.width
+                        z: 4
+                        dateOf: view.when
+                        shown: OrnisWaiting.on && ["priority", "inbox", "allinbox"].indexOf(mail.folderRole) >= 0
+                               && filter.text.trim() === "" && !mail.unreadOnly && view.selection.length === 0
+                        box: mail.folderRole === "inbox" ? (mail.folders.find(f => f.id === mail.folderId) || {}).box || "" : ""
+                        // the top was on screen: it stays there while the board comes or grows; further down, nothing moves
+                        property real was: 0
+                        onHeightChanged: { if (list.contentY <= 8 - was) Qt.callLater(list.positionViewAtBeginning); was = height }
+                        onOpenRequested: line => view.showLine(line)
+                        onAnswerRequested: line => view.whenOpen(line, () => reader.prepareAnswer())
+                        onPresetRequested: (line, known) => view.whenOpen(line, () => reader.answer({ ornis: { reading: known.reading, picks: known.reading.presets[0].picks, tone: known.tone } }))
+                        onAttachRequested: (line, files) => view.whenOpen(line, () => reader.answer({ files: files, words: line.file }))
+                        onFollowRequested: line => view.whenOpen(line, () => reader.followUpRequested())
+                        onPrepareRequested: (event, people) => prep.show(event, people)
+                        onLeaveRequested: letter => confirm.ask(plume.t.unsub_title.replace("%1", letter.name), "", [{ id: "cancel", text: plume.t.cancel }, { id: "go", text: plume.t.unsubscribe, kind: "primary" }],
+                                                                () => mail.cleanupUnsubscribe(letter.email))
+                        onSettled: (text, undo) => view.undoOffered(text, undo)
+                    }
                     footer: Item {
                         width: ListView.view.width
                         height: mail.hasMore ? 60 : 12
@@ -1191,6 +1278,15 @@ Rectangle {
                 onActionRequested: role => view.act(view.currentId, role)
                 onCloseRequested: view.toggle(view.currentId, -1)
                 onSnoozeRequested: anchor => snoozeMenu.openFor([view.currentId], anchor, 0, anchor.height + 6)
+                onPersonRequested: (person, item, px, py) => personCard.show(person, mail.current.box, item, px, py)
+                onFileRequested: (id, wanted) => {
+                    // a message of the conversation: its documents are on the page only
+                    const files = id === reader.m.messageId ? reader.files.filter(f => wanted.indexOf(f.index) >= 0) : wanted.map(i => ({ index: i, name: mail.attachmentName(id, i), size: 0, type: "" }))
+                    view.fileAway(id, files, mail.origin(id))
+                }
+                onPassagePicked: (kind, words, id) => view.fromPassage(kind, words, id)
+                onMessageRequested: m => view.showMessage(m)
+                onUndoOffered: (text, undo) => view.undoOffered(text, undo)
                 onSlotsRequested: {
                     if (!mail.current.messageId || mail.current.loading)
                         return
@@ -1200,9 +1296,16 @@ Rectangle {
                 onFollowUpRequested: {
                     if (!mail.current.messageId || mail.current.loading)
                         return
+                    const text = mail.current.text || ""
                     const c = view.openComposer(mail.compose("all", view.currentId))
                     if (c && c.writer)
-                        c.writer.beginWith("draft", plume.t.follow_now, plume.t.follow_instruction)
+                        c.writer.follow(text)
+                }
+                // prepared by Ornis from what it read: a draft to correct, or what to tell it, or a document to join
+                onAnswerRequested: how => {
+                    if (!mail.current.messageId || mail.current.loading)
+                        return
+                    view.openComposer(Object.assign({}, mail.compose(how.all ? "all" : "reply"), { prepared: how }))
                 }
                 onReplyWithText: text => {
                     const f = mail.compose("reply")
@@ -1284,9 +1387,63 @@ Rectangle {
         }
     }
 
-    Composer { id: composer }
+    Composer { id: composer; onSent: (text, about) => again.sent(text, about) }
+    // a text sent for the third time: a template?
+    OrnisAgain {
+        id: again
+        onOffered: (text, yes, run, no, refuse) => view.choiceOffered(text, yes, run, no, refuse)
+        onTemplateRequested: (name, fields) => renamePrompt.ask(plume.t.template_save_title, plume.t.template_save_text, plume.t.template_name_ph, name, plume.t.save, given => mail.saveTemplate(given, fields))
+    }
+    // a question to one's own messages
+    OrnisAsk {
+        id: askDialog
+        onOpenRequested: (m, quote) => { if (quote) reader.showWords(m.mid, quote); view.showMessage(m) }
+    }
+    function askMail(typed) { askDialog.show(typed || "") }
     CleanupDialog { id: cleanup }
-    Component { id: composerFactory; Composer {} }
+    // someone at a glance, a meeting to prepare, a document filed, a note or a card from a passage
+    PersonCard {
+        id: personCard
+        onWriteRequested: email => plume.compose("mailto:" + email)
+        onSearchRequested: email => { mail.setEverywhere(true); filter.text = "from:" + email }
+        onContactRequested: (name, email, id) => id ? plume.openItem("contact", String(id)) : reader.addContact(name, email)
+        onMessageRequested: m => view.showMessage(m)
+        onLineRequested: line => view.showLine(line)
+        onAnswerRequested: line => view.whenOpen(line, () => reader.prepareAnswer())
+        onFollowRequested: line => view.whenOpen(line, () => reader.followUpRequested())
+        onFileRequested: doc => view.fileAway(doc.id, [doc], doc)
+        onToneRequested: (box, key, label) => toneSheet.show_(box, key, label)
+        onPrepareRequested: (event, people) => prep.show(event, people)
+    }
+    ToneSheet { id: toneSheet }
+    MeetingPrep {
+        id: prep
+        onMessageRequested: m => view.showMessage(m)
+        onFileRequested: doc => view.fileAway(doc.id, [doc], doc)
+        onNoteRequested: (title, text) => noteDialog.show(title, text, null)
+    }
+    FileAway { id: filing }
+    NoteDialog { id: noteDialog }
+    CardDialog { id: cardDialog }
+    function showMessage(m) {
+        if (plume.module !== "mail") plume.setModule("mail")
+        if (m.mid) mail.openByMessageId("<" + m.mid + ">")
+        else openId(m.id)
+    }
+    // about: {from, box, mid, subject}; a deadline read by Ornis in that message, still to come, can be remembered
+    function fileAway(id, atts, about) {
+        const known = OrnisMail.readingOf[String(about.mid || "").toLowerCase()], today = Qt.formatDate(new Date(), "yyyy-MM-dd")
+        const f = known ? known.reading.facts.find(x => (x.type === "payment" || x.type === "task") && x.start && x.start.slice(0, 10) >= today) : null
+        filing.show(id, atts, Object.assign({}, about, { due: f ? { title: f.title + (f.amount && f.title.indexOf(f.amount) < 0 ? " (" + f.amount + ")" : ""), start: f.start } : null }))
+    }
+    function fromPassage(kind, words, id) {
+        const about = mail.origin(id), title = OrnisMail.rules.passageTitle(words)
+        if (kind === "reply") view.openComposer(mail.composePassage(id, words))
+        else if (kind === "task") plume.addTaskFromPassage(title, "", about.subject, about.mid, words)
+        else if (kind === "note") noteDialog.show(title, words, { url: plume.mailLink(about.mid), title: about.subject })
+        else cardDialog.show(title, words, { url: plume.mailLink(about.mid), title: about.subject, sender: OrnisMail.who(about.from) })
+    }
+    Component { id: composerFactory; Composer { onSent: (text, about) => again.sent(text, about) } }
     WhenPicker { id: when }
     // « Me le rappeler »: the usual moments, or a day and a time
     OMenu {

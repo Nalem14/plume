@@ -49,6 +49,7 @@ from plume_core.mail import Mail  # noqa: E402
 from plume_core.news import News  # noqa: E402
 from plume_core.promo import Promo  # noqa: E402
 from plume_core.ornis import Ornis  # noqa: E402
+from plume_core.mailornis import MailOrnis  # noqa: E402
 from plume_core.people import People  # noqa: E402
 from plume_core.richtext import RichText  # noqa: E402
 from spell import Spell, Speller  # noqa: E402
@@ -166,6 +167,16 @@ def self_test(engine, suite, report):
     results["keychain"] = system._keyring() is not None or not (system.WINDOWS or system.MACOS)
     results["fonts"] = any(system.fonts_dir().glob("*.ttf"))
     results["images of an MCP server"] = pipe_test()
+    # the words of a PDF (the bank details of an invoice, in Courrier): its own program, Qt's reader is in the package
+    from PySide6.QtGui import QPainter, QPdfWriter  # noqa: PLC0415
+    import ornis_pdf_text  # noqa: PLC0415
+    page = QPdfWriter(str(Path(report).with_suffix(".pdf")))
+    painter = QPainter(page)
+    painter.drawText(200, 200, "Plume 412,60")
+    painter.end()
+    made = Path(report).with_suffix(".pdf")
+    results["words of a PDF"] = "412,60" in ornis_pdf_text.words(made.read_bytes())
+    made.unlink(missing_ok=True)
     # the computer's idle time (Meet stays in the open conversation while someone is there, like Slack)
     idle = system.idle_seconds()
     results["idle time " + ("unknown" if idle is None else f"{idle:.0f} s")] = (
@@ -302,6 +313,7 @@ def main():
     spell_names()
     sync.contactsChanged.connect(spell_names)
     ornis = Ornis(plume, store)
+    mailornis = MailOrnis(plume, store, mail, agenda, ornis)
     suite = Suite(app, plume, [] if edition else None)
     news = News(plume, edition)
     promo = Promo(plume, edition)
@@ -410,7 +422,7 @@ def main():
     qmlvalue.use(engine)
     # `app` too: the shared components (design/qml-kit) read their texts from it, as in the other apps
     for name, obj in (("plume", plume), ("app", plume), ("theme", theme), ("agenda", agenda), ("people", people), ("mail", mail),
-                      ("rich", rich), ("spell", spell), ("ornis", ornis), ("suite", suite), ("signin", signin), ("updater", updater),
+                      ("rich", rich), ("spell", spell), ("ornis", ornis), ("mailornis", mailornis), ("suite", suite), ("signin", signin), ("updater", updater),
                       ("news", news), ("promo", promo), ("apps", apps)):
         engine.rootContext().setContextProperty(name, obj)
     suite.set_engine(engine)

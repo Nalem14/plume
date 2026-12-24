@@ -18,7 +18,9 @@ CACHE = system.CACHE
 # plume.db keeps a copy (the desktop widgets read it there) and is filled again from this file.
 SETTINGS = system.CONFIG / "plume-settings.json"
 DURABLE = {"mail_boxes", "mail_label_orneos", "trusted_senders", "unsubscribed", "mail_notify", "ornis_auto_summary",
-           "mail_threads", "mail_folded", "module", "homes",
+           "mail_threads", "mail_folded", "ornis_aids", "ornis_aids_sent", "ornis_never", "ornis_never_sent",
+           "mail_tones",                # what the person corrected of how they write (mailornis.py), external boxes' only here
+           "module", "homes",
            "mail_account"}      # the address and login: without them a cleaned cache made Plume guess the login (24/12)
 DURABLE_PREFIXES = ("pref_", "window")
 

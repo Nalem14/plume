@@ -607,6 +607,11 @@ class People(QObject):
                 return r["name"]
         return ""
 
+    @Slot(str, result=str)
+    def knownAs(self, email):
+        """Their name to speak of them: in my contacts, else the one of our messages ("": none)"""
+        return self.nameOf(email) or self._usage().get((email or "").strip().lower(), (0.0, ""))[1] or ""
+
     @Slot(str, result="QVariantList")
     def suggest(self, text):
         """Addresses for an attendee or recipient field: contacts and people written to or heard from whose name

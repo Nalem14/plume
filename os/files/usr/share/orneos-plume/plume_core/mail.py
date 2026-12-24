@@ -1610,7 +1610,7 @@ class Mail(QObject):
         if not self._store.get("mail_notify", True) or not fresh or alerts.quiet_now():
             return
 
-        def show():
+        def usual():
             if QGuiApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
                 return
             for h in fresh[:3]:
@@ -1618,7 +1618,24 @@ class Mail(QObject):
             if len(fresh) > 3:
                 self._tell(self._plume.t["mail_more_new"].replace("%1", str(len(fresh) - 3)))
             alerts.chime("mail")
+
+        def show():
+            if QGuiApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
+                return
+            self.notice(fresh, usual) if self.notice else usual()
         self._run.emit(show)
+
+    notice = None       # mailornis.py: with the aid « notify », Ornis says what each message asks (else the usual one)
+
+    def notify_lines(self, lines):
+        """What Ornis said of new messages: [{mid, name, line}], the ones worth a notification"""
+        if not lines or QGuiApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
+            return
+        for x in lines[:3]:
+            self._tell(x["name"], x["line"], x["mid"])
+        if len(lines) > 3:
+            self._tell(self._plume.t["mail_more_new"].replace("%1", str(len(lines) - 3)))
+        alerts.chime("mail")
 
     def _forget_folders(self):
         self._folders_made = None
@@ -1930,18 +1947,21 @@ class Mail(QObject):
         """Where the servers look: the folder shown; « everywhere », the main folders of every mailbox; the unified
         inbox, every inbox."""
         if self._everywhere:
-            rows = self._store.query("SELECT id, box FROM mail_folders WHERE noselect = 0 AND role IN "
-                                     "('inbox', 'sent', 'archive', 'drafts', '')")
-            # Gmail's « All Mail » holds everything already: no need to read its labels one by one
-            gmail = {r["box"] for r in self._store.query("SELECT box FROM mail_folders WHERE role = 'archive' AND "
-                                                         "(path LIKE '[Gmail]%' OR path LIKE '[Google Mail]%')")}
-            ids = [r["id"] for r in rows if r["box"] not in gmail or (self._folder(r["id"]) or {}).get("role") in ("archive", "sent")]
-            return ids[:60]
+            return self._all_folders()
         if self._folder_id > 0:
             return [self._folder_id]
         if self._folder_id in (-2, PRIORITY):
             return [i for i in (self._inbox_id(k) for k in self._boxes) if i]
         return []
+
+    def _all_folders(self):
+        """The main folders of every mailbox"""
+        rows = self._store.query("SELECT id, box, role FROM mail_folders WHERE noselect = 0 AND role IN "
+                                 "('inbox', 'sent', 'archive', 'drafts', '')")
+        # Gmail's « All Mail » holds everything already: no need to read its labels one by one
+        gmail = {r["box"] for r in self._store.query("SELECT box FROM mail_folders WHERE role = 'archive' AND "
+                                                     "(path LIKE '[Gmail]%' OR path LIKE '[Google Mail]%')")}
+        return [r["id"] for r in rows if r["box"] not in gmail or r["role"] in ("archive", "sent")][:60]
 
     @Slot(str)
     def search(self, text):
@@ -2419,6 +2439,7 @@ class Mail(QObject):
         def read():
             info = parsed(message_id, raw, True)
             info.update(known)
+            info["words"] = mime._drop_quotes(info.get("text") or "")
             if info.get("calendar"):
                 # Ornis reads the invitation's real times too (the mail's text often has none, or another zone)
                 info["inviteText"] = ical.invitation_text(ical.invitation(info["calendar"]))
@@ -2447,6 +2468,7 @@ class Mail(QObject):
                         info["partial"] = True
                     else:
                         info["threadText"] = mime.thread_text(list(reversed(items)))
+                        info["members"] = [self._member(m, i) for i in reversed(items) for m in members if m["id"] == i["id"]]
             info.pop("fragment", None)          # the page has them: QML gets the page only
             info.pop("pictures", None)
             return info
@@ -2471,6 +2493,15 @@ class Mail(QObject):
                 info = None
             self._run.emit(lambda: apply(info))
         threading.Thread(target=run, daemon=True, name="plume-read").start()
+
+    @staticmethod
+    def _member(row, item):
+        """A message of a conversation for Ornis (OrnisChanges, OrnisRib, OrnisLanguage): seen, as it was when it was opened"""
+        info, sub = item["info"], item["info"].get("unsubscribe") or {}
+        sender, text = info.get("from") or {}, mime._drop_quotes(info.get("text") or "")
+        return {"id": row["id"], "mid": row["message_id"].strip().strip("<>"), "at": row["date_ts"], "seen": not item["unread"], "mine": item["mine"],
+                "name": sender.get("name") or "", "email": sender.get("email") or "", "subject": info.get("subject") or "", "text": text[:60000], "box": row["box"],
+                "role": row["role"], "bulk": bool(sub.get("https") or sub.get("mailto")), "sealed": "-----BEGIN PGP MESSAGE-----" in text}
 
     def _participants(self, items, me_label):
         """Who writes in a conversation, oldest first (« moi » for the person themself)."""
@@ -3564,6 +3595,13 @@ class Mail(QObject):
         raw = self._raw_of(message_id)
         return (mime.attachment(raw, index)[0] or "") if raw else ""
 
+    @Slot(int, result="QVariantMap")
+    def origin(self, message_id):
+        """What a document, a note or a card taken from a message keeps of it: {from: {label, email}, box, mid, subject}"""
+        row = self._message(message_id)
+        return {"from": {"label": row["from_name"] or row["from_email"], "email": row["from_email"]}, "box": row["box"],
+                "mid": row["message_id"].strip().strip("<>"), "subject": row["subject"]} if row else {"from": {"label": "", "email": ""}, "box": "orneos", "mid": "", "subject": ""}
+
     # ---- links to messages (dragged into a note or onto a task, or copied: links.py) ------------------------
     def _links(self, ids):
         out = []
@@ -3797,9 +3835,9 @@ class Mail(QObject):
 
     @Slot(str, result="QVariantMap")
     @Slot(str, int, result="QVariantMap")
-    def compose(self, mode, message_id=0):
+    def compose(self, mode, message_id=0, passage=""):
         """Fields for the composer: "new", "reply", "all", "forward" (from the opened message, or from
-        another message of the opened conversation)."""
+        another message of the opened conversation). passage: the only words to quote."""
         identities = self._identities()
         source = self._current
         if message_id and message_id != self._current.get("messageId"):
@@ -3814,6 +3852,9 @@ class Mail(QObject):
         if attached:
             mode = "forward"
         if mode != "new" and source.get("from"):
+            words = source.get("text") or ""
+            if passage:
+                source = {**source, "text": passage, "source": ""}
             fields.update(mime.reply_fields(source, self._me(), mode, self._plume.lang))
             if attached:
                 # « Transférer en pièce jointe » (as Orneos Mail in the browser): the whole message as a .eml file
@@ -3822,6 +3863,10 @@ class Mail(QObject):
             elif mode == "forward":
                 fields["attachments"] = self._keep_files(source, self._raw_of(source.get("messageId") or 0))
             fields["replyTo"] = source.get("messageId", 0) if mode != "forward" else 0
+            fields["forward"] = mode == "forward"
+            if mode != "forward":
+                # its own words: Ornis notices a reply in another language (OrnisHint)
+                fields["answered"] = {"email": (source.get("from") or {}).get("email", ""), "words": mime._drop_quotes(words)[:6000]}
             # answer from the address the message was sent to; not among them (a copy hidden, a list): the one
             # I usually write to its sender from
             sent_to = {a["email"].lower() for a in source.get("to", []) + source.get("cc", [])}
@@ -3835,6 +3880,11 @@ class Mail(QObject):
         fields["signature"] = sender.get("signature") or ""
         fields["fresh"] = True                      # closed as it opened, nothing is kept (Composer.untouched)
         return fields
+
+    @Slot(int, str, result="QVariantMap")
+    def composePassage(self, message_id, passage):
+        """A reply that quotes only this passage of the message (picked with the mouse in the reader)"""
+        return self.compose("reply", message_id, passage)
 
     @Slot(str, str)
     def saveSignature(self, email, signature):

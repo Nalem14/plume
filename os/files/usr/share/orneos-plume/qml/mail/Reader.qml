@@ -42,10 +42,19 @@ Rectangle {
     signal replyRequested(string mode, int messageId)
     signal draftRequested()
     signal replyWithText(string text)
+    // an answer prepared from the reading of the message: {all, ornis: {reading, picks, tone}, tell, files, attach}
+    signal answerRequested(var how)
     signal actionRequested(string role)
     signal closeRequested()
     signal snoozeRequested(var anchor)
     signal followUpRequested()                 // « Relancer »: a reply to our message, written by Ornis
+    signal personRequested(var person, var item, real px, real py)      // a click on someone: their card (PersonCard)
+    signal fileRequested(int messageId, var atts)                       // « Ranger dans Drive »
+    signal passagePicked(string kind, string words, int messageId)      // a passage picked with the mouse (PassageBar)
+    readonly property bool picking: passageBar.shown
+    function dropPassage() { passageBar.words = ""; passages.run("for(const r of [document,...[...document.querySelectorAll('.body')].map(b=>b.shadowRoot)]){const s=r&&r.getSelection&&r.getSelection();if(s)s.removeAllRanges()}") }
+    signal messageRequested(var message)       // {id, mid}: another message to open
+    signal undoOffered(string text, var undo)
     signal slotsRequested()                    // « Proposer des créneaux »: a reply with free moments of the agenda
     property int shownId: 0
     property string shownMid
@@ -72,7 +81,49 @@ Rectangle {
         findField.selectAll()
         findBar.look(false)
     }
-    function ornisRun(kind) { ornisPanel.run(kind) }
+    function ornisRun(kind) {
+        if (kind === "read" || kind === "replies" || kind === "summary" && !thread) reading.run()
+        else ornisPanel.run(kind)
+    }
+    OrnisReading {
+        id: reading
+        message: reader.m
+        // the answers in sight; none to prefill (a thank you, an order given to an AI): a plain reply
+        onReady: if (answers) { prefill.takeFocus(); inSight.left = 12; inSight.start() }
+                 else if (!problem) reader.replyRequested("reply", reader.m.messageId)
+    }
+    // the page takes its height and the cards their place after the reading: followed for a moment, not longer
+    Timer {
+        id: inSight
+        property int left
+        interval: 100; repeat: true; triggeredOnStart: true
+        onTriggered: {
+            const y = prefill.mapToItem(heading.parent, 0, 0).y
+            head.contentY = Math.max(0, Math.min(head.maxY, Math.max(under.mapToItem(heading.parent, 0, 0).y - 24, y + prefill.height - head.height + 24)))
+            if (--left <= 0 || !reading.answers) stop()
+        }
+    }
+    // « Préparer ma réponse » at the top of the inbox
+    function prepareAnswer() { reading.prepare() }
+    // what comes before the reading: a RIB that changed, what is new in a long conversation, another language
+    readonly property bool watched: reading.possible || !!m.members && !m.loading && !m.partial && !m.failed && ["drafts", "junk", "trash"].indexOf(m.role) < 0
+    // these words of a message about to be opened are shown once it is there (OrnisAsk)
+    property var words: null             // {mid, quote}
+    function showWords(mid, quote) { words = quote && mid ? { mid: mid.toLowerCase(), quote: quote } : null; findWords() }
+    function findWords() {
+        if (!words || m.loading || m.partial || passages.pageOf !== m.messageId || OrnisMail.bare(m.mid).toLowerCase() !== words.mid) return
+        const q = words.quote
+        words = null
+        passages.reveal(m.messageId, q)
+    }
+    readonly property alias reading: reading
+    // the passages: beside the message when there is room, else as cards under it
+    readonly property bool beside: reading.facts.length > 0 && head.width >= 800
+    function planPassage(f) {
+        reader.planEvent({ title: f.title, start: f.start, end: f.end || "", allDay: f.start.length === 10, location: f.place || "" })
+    }
+    function taskPassage(f) { plume.addTaskFromPassage(f.title + (f.type === "payment" && f.amount && f.title.indexOf(f.amount) < 0 ? " (" + f.amount + ")" : ""), f.start || "", m.subject || "", m.mid || "") }
+    function answer(how) { reader.answerRequested(Object.assign({ all: prefill.toAll }, how)) }
     // « Créer une tâche » / « Ajouter à l'agenda »: a dialog to check first, over the mail; the mail stays linked
     // (in the task's links, in the event's notes) and opens again from there
     function makeTask() {
@@ -88,7 +139,7 @@ Rectangle {
     }
     // Zero-cost local action detection on the opened message (meeting/date, request/task, invoice/summary)
     readonly property var suggestedActions: {
-        if (!m.messageId || m.loading || m.role === "drafts") return []
+        if (!m.messageId || m.loading || m.role === "drafts" || reading.facts.length > 0) return []
         const subj = (m.subject || "").toLowerCase()
         const body = (m.text || m.threadText || "").slice(0, 3000).toLowerCase()
         const combined = subj + " " + body
@@ -101,7 +152,7 @@ Rectangle {
         if (/\b(merci de|pourriez-vous|peux-tu|pouvez-vous|please|could you|bitte|à faire|confirmer|envoyer)\b/i.test(combined) || combined.indexOf("?") >= 0)
             out.push({ id: "task", icon: "checklist", text: plume.t.action_create_task })
         if (/\b(facture|invoice|rechnung|devis|reçu|receipt|rib)\b/i.test(combined))
-            out.push({ id: "summary", icon: "sparkle", text: plume.t.ornis_summarize })
+            if (!reading.r) out.push({ id: "summary", icon: "ornis", text: OrnisMail.t("ornisRead") })
         return out.slice(0, 3)
     }
     // what is shown (the message or the whole conversation) as a PDF, opened by the computer to print it
@@ -140,7 +191,7 @@ Rectangle {
         color: reader.c.text
         selectionColor: reader.c.accentLine
         selectedTextColor: reader.c.text
-        onLinkActivated: link => textMenu.openAt(selectable, hover.point.position.x, hover.point.position.y + 8, link, false)
+        onLinkActivated: link => reader.showPerson(link, selectable, hover.point.position.x, hover.point.position.y + 8)
         HoverHandler { id: hover; cursorShape: selectable.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }
         TapHandler {
             acceptedButtons: Qt.RightButton
@@ -149,6 +200,10 @@ Rectangle {
         }
     }
 
+    function showPerson(link, item, px, py) {
+        const email = Array.from(mail.mailtoFields(String(link)).to)[0] || ""
+        if (email) reader.personRequested({ label: nameOf(email) || people.knownAs(email) || email, email: email }, item, px, py)
+    }
     // someone of the heading, as rich text: the name, then the address (muted), the whole a link
     function esc(text) {
         return String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -186,18 +241,24 @@ Rectangle {
             summarised = false
             allFiles = false
             head.contentY = 0
+            prefill.toAll = false
             ornisPanel.reset()
             if (shownId && Qt.styleHints.reduceMotion !== true)
                 arrival.restart()
         }
         if (m.mid)
             shownMid = m.mid
+        reading.look()
+        changes.look()
+        rib.look()
+        language.look()
         if (summarised || m.loading || m.failed || m.partial || !m.messageId)
             return
         summarised = true
         if (ornisPanel.showCached("summary"))
             return
-        if (ornis.autoSummary && m.wasUnseen && m.role !== "drafts" && m.role !== "sent"
+        // the former option, until the aids of Ornis are chosen (AidsDialog)
+        if (ornis.autoSummary && mailornis.aids === "ask" && m.wasUnseen && m.role !== "drafts" && m.role !== "sent"
                 && (m.threadText || m.text || "").length > 600)
             ornisPanel.run("summary")
     }
@@ -218,6 +279,12 @@ Rectangle {
             mail.openAttachment(a.index, a.id)
         else if (a.action === "reply" || a.action === "all" || a.action === "forward")
             reader.replyRequested(a.action, a.id)
+        // the language of a message of the conversation
+        else if (a.action === "translate") language.translate(a.id)
+        else if (a.action === "original") language.original(a.id)
+        else if (a.action === "halt") language.halt(a.id)
+        else if (a.action === "iread") language.readIt(a.id)
+        else if (a.action === "offers") plume.openUrl(mailornis.offers)
     }
 
     // nothing opened: an envelope tile, the invitation and how to move with the keyboard
@@ -281,9 +348,9 @@ Rectangle {
                     OMenu {
                         id: ornisMenu
                         y: ornisButton.height + 6
-                        OMenuItem { text: reader.thread ? plume.t.ornis_summarize_thread : plume.t.ornis_summarize; iconName: "sparkle"; onTriggered: ornisPanel.run("summary") }
-                        OMenuItem { text: plume.t.ornis_replies; iconName: "reply"; onTriggered: ornisPanel.run("replies") }
-                        OMenuItem { text: plume.t.ornis_translate_msg; iconName: "arrow"; onTriggered: ornisPanel.run("translate") }
+                        OMenuItem { visible: reading.possible; text: OrnisMail.t("ornisRead"); iconName: "ornis"; onTriggered: { reading.run(); head.contentY = 0 } }
+                        OMenuItem { visible: reader.thread || !reading.possible; text: reader.thread ? plume.t.ornis_summarize_thread : plume.t.ornis_summarize; iconName: "sparkle"; onTriggered: ornisPanel.run("summary") }
+                        OMenuItem { text: plume.t.ornis_translate_msg; iconName: "globe"; onTriggered: language.states[reader.m.messageId] ? language.translate(reader.m.messageId) : ornisPanel.run("translate") }
                         OMenuItem { text: plume.t.ornis_find_event; iconName: "calendar"; onTriggered: reader.planEvent(null) }
                         OMenuItem { text: plume.t.action_create_task; iconName: "checklist"; onTriggered: reader.makeTask() }
                         // the conversation beside (Ctrl+J), with this message; without the Ornis module, the one question here
@@ -368,7 +435,7 @@ Rectangle {
                     kind: "quiet"; iconName: "more"; implicitWidth: 36
                     tip: plume.t.more_actions
                     onClicked: moreMenu.openFor({ messageId: reader.m.messageId, seen: true, flagged: reader.m.flagged,
-                                                  tags: reader.m.tags, box: reader.m.box, role: reader.m.role },
+                                                  tags: reader.m.tags, box: reader.m.box, role: reader.m.role, sender: reader.m.from || {} },
                                                 moreButton, 0, moreButton.height + 6)
                     MessageMenu {
                         id: moreMenu
@@ -443,7 +510,15 @@ Rectangle {
             readonly property int side: reader.narrow ? 20 : 32
             readonly property real maxY: Math.max(0, contentHeight - height)
             anchors.fill: parent
-            contentHeight: bodyBox.y + bodyBox.height + bodyBox.gap
+            contentHeight: bodyBox.y + bodyBox.height + bodyBox.gap + (under.visible ? under.height + 8 : 0)
+            // where the body fills the reader: a long page scrolls there, then what is under it comes
+            readonly property real dock: Math.min(maxY, Math.max(0, bodyBox.y - (reader.thread ? 8 : 16)))
+            // what the keyboard reaches is brought into view
+            function reveal(item) {
+                const top = item.mapToItem(heading.parent, 0, 0).y
+                if (top < contentY + 8) contentY = Math.max(0, top - 24)
+                else if (top + item.height > contentY + height - 8) contentY = Math.min(maxY, top + item.height - height + 24)
+            }
             interactive: false                  // a drag selects text; the wheel is handled below
             clip: true
             ScrollBar.vertical: ScrollBar {}
@@ -528,6 +603,8 @@ Rectangle {
                     initials: (s => { const n = String(s || "?").trim(); const w = (n.includes("@") && !/\s/.test(n) ? n.split("@")[0] : n).split(/[\s._-]+/).filter(x => x); return w.length ? (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : "")).toUpperCase() : "?" })((reader.m.from || {}).name || (reader.m.from || {}).email)
                     tint: reader.m.tint || 0
                     size: 40
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: (point) => { const a = reader.m.from || {}; if (a.email) reader.personRequested({ label: a.name || a.email, email: a.email }, parent, 0, 44) } }
                 }
                 // who wrote it, to whom (To, Cc, and Bcc in my own copies) and where answers go when it is not the sender
                 ColumnLayout {
@@ -587,6 +664,48 @@ Rectangle {
                 }
             }
 
+            // Ornis read it: one sentence on what is expected
+            RowLayout {
+                id: said
+                objectName: "ornisSaid"
+                visible: !!reading.r
+                Layout.fillWidth: true
+                spacing: 12
+                opacity: visible ? 1 : 0
+                Behavior on opacity { enabled: Qt.styleHints.reduceMotion !== true; NumberAnimation { duration: 200 } }
+                Icon { Layout.alignment: Qt.AlignTop; Layout.topMargin: 2; Layout.leftMargin: reader.narrow || reader.thread ? 0 : 20; name: "ornis"; size: 20; color: reader.c.accent }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Selectable {
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 640
+                        textFormat: TextEdit.RichText
+                        text: reading.r ? OrnisMail.richBold(reading.r.summary) : ""
+                        font.pixelSize: 16
+                        Accessible.name: reading.r ? OrnisMail.rules.plain(reading.r.summary) : ""
+                    }
+                    RowLayout {
+                        visible: !!reading.r && reading.r.odd
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Icon { name: "warning"; size: 17; color: reader.c.saffronInk }
+                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: OrnisMail.t("readOdd"); wrapMode: Text.Wrap; font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold; color: reader.c.saffronInk }
+                    }
+                }
+            }
+            OrnisThinking { visible: reading.working; text: OrnisMail.t("ornisReading") }
+            OrnisProblem { Layout.fillWidth: true; problem: reading.problem; onRetry: reading.run(); onClosed: reading.problem = null }
+            OrnisProblem { Layout.fillWidth: true; problem: reading.limit; retriable: false; onClosed: reading.limit = null }
+
+            OrnisChanges {
+                id: changes
+                Layout.fillWidth: true
+                message: reader.m
+                possible: reader.watched
+                onRevealRequested: (id, quote) => passages.reveal(id, quote)
+            }
+
             // a message we sent with « Me rappeler sans réponse »: when; its day came: Relancer, later, done
             Rectangle {
                 id: followBanner
@@ -639,6 +758,15 @@ Rectangle {
                 }
             }
 
+            OrnisRib {
+                id: rib
+                Layout.fillWidth: true
+                message: reader.m
+                possible: reader.watched
+                onOpenRequested: m => reader.messageRequested(m)
+                onSaid: (text, undo) => reader.undoOffered(text, undo)
+            }
+
             // an invitation (its calendar part): answer it, add it, see it in the calendar
             InvitationCard {
                 Layout.fillWidth: true
@@ -686,7 +814,7 @@ Rectangle {
                         hoverEnabled: true
                         onClicked: {
                             if (modelData.id === "event") reader.planEvent(null)
-                            else if (modelData.id === "summary") ornisPanel.run("summary")
+                            else if (modelData.id === "summary") reading.run()
                             else if (modelData.id === "task") reader.makeTask()
                             else if (modelData.id === "slots") reader.slotsRequested()
                         }
@@ -770,12 +898,23 @@ Rectangle {
                     text: plume.t.files_more.replace("%1", reader.files.length - 4)
                     onClicked: reader.allFiles = true
                 }
-                OButton {
-                    visible: !reader.thread && reader.files.length > 1
-                    kind: "quiet"; height_: 52; iconName: "download"
-                    text: plume.t.attachments_save_all
-                    onClicked: folderDialog.open()
-                }
+            }
+            Flow {
+                visible: !reader.thread && reader.files.length > 1
+                Layout.fillWidth: true
+                Layout.topMargin: -8
+                Layout.leftMargin: -8
+                spacing: 4
+                OButton { kind: "quiet"; height_: 32; iconName: "cloud"; iconSize: 16; text: OrnisMail.t("saveAllToFiles"); onClicked: reader.fileRequested(reader.m.messageId, reader.files.map(f => f.index)) }
+                OButton { kind: "quiet"; height_: 32; iconName: "download"; iconSize: 16; text: plume.t.attachments_save_all; onClicked: folderDialog.open() }
+            }
+            OrnisLanguage {
+                id: language
+                Layout.fillWidth: true
+                message: reader.m
+                possible: reader.watched
+                onDrawRequested: id => passages.drawLanguage(id)
+                onSaid: (text, undo) => reader.undoOffered(text, undo)
             }
         }
 
@@ -788,16 +927,21 @@ Rectangle {
             readonly property int gap: reader.thread ? 12 : 20
             readonly property real full: head.height - (reader.thread ? 8 : 16) - gap
             property bool tall
+            property real pageHeight: 0         // its real height, measured in the page (0: not known)
+            readonly property bool fitted: under.visible && pageHeight > 0
+            readonly property bool scrolls: fitted ? pageHeight > full : tall
             x: side
             y: heading.y + heading.height + (reader.thread ? 8 : 16)
-            width: head.width - 2 * side
-            height: Math.max(200, tall ? full : head.height - y - gap)
+            width: head.width - 2 * side - (reader.beside ? 256 : 0)
+            height: fitted ? Math.max(72, reader.beside ? margin.height : 0, Math.min(full, pageHeight)) : Math.max(200, tall ? full : head.height - y - gap)
             radius: 10
             color: reader.thread ? reader.c.card : (reader.m.isHtml || !theme.dark ? "#FFFFFF" : reader.c.card)
             border.width: reader.thread || (reader.m.isHtml && theme.dark) ? 0 : 1
             border.color: reader.c.hairline
             clip: true
 
+            // its frame over the page, whose square corners would hide the round ones
+            Rectangle { anchors.fill: parent; z: 1; radius: parent.radius; color: "transparent"; border.width: parent.border.width; border.color: parent.border.color }
             // The body in Chromium. PLUME_NO_WEBENGINE=1 (tests in a container, where Chromium does not
             // start) leaves it out: the rest of the reader still renders.
             Loader {
@@ -821,7 +965,17 @@ Rectangle {
                     onLinkHovered: url => reader.hoveredLink = reader.pageAction(url) ? "" : String(url)
                     onFindTextFinished: result => { findBar.matches = result.numberOfMatches; findBar.at = result.activeMatch }
                     HoverHandler { id: webHover }       // where a click on someone happened, for their menu
-                    onContentsSizeChanged: if (contentsSize.height > height + 2) bodyBox.tall = true
+                    onContentsSizeChanged: { if (contentsSize.height > height + 2) bodyBox.tall = true; passages.measure() }
+                    onWidthChanged: passages.measure()
+                    onZoomFactorChanged: passages.measure()
+                    onLoadingChanged: info => { if (info.status === WebEngineView.LoadSucceededStatus) { passages.arrived() } else passageBar.words = "" }
+                    onScrollPositionChanged: if (passageBar.shown) picked.restart()
+                    // the page has no script of its own (javascriptEnabled: false): only ours, in its own world
+                    onJavaScriptConsoleMessage: (level, text) => {
+                        if (text === "orneos-picked") { picked.restart(); return }
+                        const said = /^orneos-passage:(-?\d+)(!?)$/.exec(text)
+                        if (said) passages.over(parseInt(said[1]), said[2] === "!")
+                    }
                     onPdfPrintingFinished: (path, ok) => { if (ok) mail.openFile(path) }
                     onNavigationRequested: request => {
                         const action = reader.pageAction(request.url)
@@ -832,7 +986,7 @@ Rectangle {
                                 reader.runPageAction(action)
                         } else if (request.navigationType === WebEngineNavigationRequest.LinkClickedNavigation) {
                             if (url.toLowerCase().indexOf("mailto:") === 0)
-                                textMenu.openAt(web, webHover.point.position.x, webHover.point.position.y + 8, url, false)
+                                reader.showPerson(url, web, webHover.point.position.x, webHover.point.position.y + 8)
                             else if (url.split("#")[0] !== pageFile)
                                 reader.openLink(url)
                             request.reject()
@@ -869,9 +1023,11 @@ Rectangle {
                     const page = mail.current.html || ""
                     if (bodyLoader.item && page !== shownHtml) {
                         shownHtml = page
+                        passages.pageOf = 0
                         reader.hoveredLink = ""
                         findBar.visible = false
                         bodyBox.tall = false
+                        bodyBox.pageHeight = 0
                         // past 2 MB, a data: URL shows nothing (a long thread with quotes and pictures)
                         const web = bodyLoader.item
                         web.pageFile = mail.pageUrl(page)
@@ -882,6 +1038,18 @@ Rectangle {
                     }
                 }
             }
+            PassageBar {
+                id: passageBar
+                z: 3
+                onPicked: (kind, words, id) => { reader.dropPassage(); reader.passagePicked(kind, words, id || reader.m.messageId) }
+                // where the passage is in the view; under it, or above when there is no room
+                property var spot: ({ x: 0, top: 0, bottom: 0 })
+                readonly property real seen: head.contentY + head.height - bodyBox.y         // how far down the page shows
+                readonly property bool under: spot.bottom + 8 + height <= Math.min(bodyBox.height, seen) - 4
+                x: Math.max(4, Math.min(bodyBox.width - width - 4, spot.x - width / 2))
+                y: under || spot.top - height - 8 < 2 ? Math.min(spot.bottom + 8, bodyBox.height - height - 4) : spot.top - height - 8
+            }
+            Timer { id: picked; interval: 220; onTriggered: passages.look() }
             // the shape of a text while it comes, not at once: most messages are already here
             Skeleton {
                 x: 24; y: 22
@@ -919,6 +1087,224 @@ Rectangle {
                 }
             }
         }
+
+        // what Ornis found, tied to the message: beside it…
+        Item {
+            id: margin
+            objectName: "ornisMargin"
+            visible: reader.beside
+            x: bodyBox.x + bodyBox.width + 16
+            // it stays in sight while a long page scrolls
+            y: Math.max(bodyBox.y, Math.min(head.contentY + 16, bodyBox.y + bodyBox.height - height))
+            width: 236; height: visible ? notes.implicitHeight : 0
+            Accessible.role: Accessible.Grouping
+            Accessible.name: OrnisMail.t("marginLabel")
+            Rectangle { width: 2; height: parent.height; color: reader.c.saffron; radius: 1 }
+            ColumnLayout {
+                id: notes
+                x: 20; width: parent.width - 20
+                spacing: 18
+                Repeater { model: reader.beside ? reading.facts : []; delegate: passage }
+            }
+        }
+        // …or under it, side by side while they fit; then the answers to prefill
+        ColumnLayout {
+            id: under
+            objectName: "ornisUnder"
+            visible: reading.facts.length > 0 && !reader.beside || reading.answers
+            x: head.side; y: bodyBox.y + bodyBox.height + 16
+            width: head.width - 2 * head.side
+            spacing: 20
+            GridLayout {
+                id: cards
+                readonly property int fit: Math.max(1, Math.min(reading.facts.length, Math.floor((width + 10) / 200)))
+                visible: reading.facts.length > 0 && !reader.beside
+                Layout.fillWidth: true
+                // four cards where three fit: two and two, not three and one
+                columns: reading.facts.length === 4 && fit === 3 ? 2 : fit
+                columnSpacing: 10; rowSpacing: 10
+                uniformCellWidths: true
+                Repeater { model: cards.visible ? reading.facts : []; delegate: passage }
+            }
+            OrnisPrefill {
+                id: prefill
+                objectName: "ornisPrefill"
+                visible: reading.answers
+                Layout.fillWidth: true
+                read: reading
+                onPicked: picks => reader.answer({ ornis: { reading: reading.r, picks: picks, tone: reading.got.tone } })
+                onTold: reader.answer({ tell: { voice: mailornis.voice.available } })
+            }
+        }
+        Component {
+            id: passage
+            OrnisNote {
+                required property var modelData
+                required property int index
+                fact: modelData
+                card: !reader.beside
+                Layout.fillWidth: true
+                Layout.fillHeight: card
+                Layout.alignment: Qt.AlignTop
+                lit: passages.lit === index
+                onHoveredChanged: passages.light(hovered ? index : -1)
+                onActiveFocusChanged: { passages.light(activeFocus ? index : -1); if (activeFocus) head.reveal(this) }
+                onPlan: reader.planPassage(modelData)
+                onTask: reader.taskPassage(modelData)
+                onAttach: files => reader.answer(files.length ? { files: files } : { attach: true, words: modelData.query })
+            }
+        }
+        // the passages in the page: found by the shared rules, underlined there, lit with their note
+        QtObject {
+            id: passages
+            property int lit: -1
+            property int turn: 0
+            property bool put_off
+            property int pageOf: 0       // the message whose page is there
+            property bool pageThread
+            function arrived() {
+                pageOf = reader.m.loading ? 0 : reader.m.messageId || 0; pageThread = reader.thread
+                draw(); listen()
+                for (const id in language.states) paintLanguage(id)
+                reader.findWords()
+            }
+            // a message of the page: { card, root (what it says), box (where it is) }; the page itself when it is alone
+            function at(id) {
+                return !pageThread ? "const card=null,root=document.body,box=document.body;"
+                    : "const card=[...document.querySelectorAll('details.msg')].find(d=>{const a=d.querySelector('.acts a');return a&&/[?&]m=" + parseInt(id) + "$/.test(a.href)});if(!card)return null;"
+                      + "const box=card.querySelector('.body').shadowRoot,root=box.querySelector('.root');if(!root)return null;"
+            }
+            // its text, or its translation in its place; in a conversation, the bar that says so above it
+            function drawLanguage(id) { if (pageOf && pageOf === reader.m.messageId) paintLanguage(id) }
+            function paintLanguage(id) {
+                const s = language.states[id], md = language.translated(id), dark = theme.dark && !(reader.m.isHtml && !pageThread), c = reader.c
+                const html = md ? OrnisMail.rules.html(md) + (language.cut(s) ? "<p style=\"color:" + (dark ? "#9AA8BF" : "#5B6B82") + "\">" + OrnisMail.esc(OrnisMail.t("langCut")) + "</p>" : "") : ""
+                const link = (action, key) => [action, OrnisMail.t(key)]
+                const links = !s || !pageThread ? [] : s.state === "wait" ? [link("halt", "stop")]
+                    : s.state === "ko" ? [["quota", "session"].indexOf(s.why.kind) < 0 ? link("translate", "retry") : s.why.kind === "quota" ? link("offers", "ornisOffers") : null, link("original", "close")].filter(x => x)
+                    : [s.shown ? link("original", "langOriginal") : link("translate", "ornisTranslate"), link("iread", "langIread")]
+                run(at(id) + "const old=box.querySelector(':scope > .orneos-tr');if(old)old.remove();"
+                    + "for(const x of card?[root,box.querySelector(':scope > .more')]:[...box.children])if(x&&!/^(STYLE|SCRIPT)$/.test(x.tagName))x.style.setProperty('display'," + (html ? "'none','important'" : "''") + ");"
+                    + "const html=" + JSON.stringify(html) + ";if(html){const d=document.createElement('div');d.className='orneos-tr';const inner=card?d:d.attachShadow({mode:'open'});"
+                    + "inner.innerHTML='<style>:host{all:initial;display:block;padding:" + (pageThread ? "10px 0" : "0") + ";max-width:46em;font:15px/1.6 \\'Schibsted Grotesk\\',system-ui,sans-serif;color:" + (dark ? "#DDE3EE" : "#0F2440") + "}p{margin:0 0 .9em}ul,ol{margin:0 0 .9em;padding-left:1.4em}</style>'+html;box.prepend(d)}"
+                    + "if(card){let bar=card.querySelector(':scope > .orneos-lang');const links=" + JSON.stringify(links) + ";if(!links.length){if(bar)bar.remove()}else{"
+                    + "if(!bar){bar=document.createElement('div');bar.className='orneos-lang';card.insertBefore(bar,card.querySelector(':scope > .body'))}"
+                    + "bar.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin:2px 16px 10px 64px;padding:8px 12px;border-radius:8px;font-size:14px;border:1px solid " + (s && s.shown ? c.tint : c.line) + ";background:" + (s && s.shown ? c.tint : s && s.state === "ko" ? c.saffronTint : c.bg) + ";color:" + c.text + "';"
+                    + "bar.textContent='';const w=document.createElement('span');w.style.flex='1 1 160px';w.textContent=" + JSON.stringify(s ? language.words(s) : "") + ";bar.append(w);"
+                    + "links.forEach(([k,label],i)=>{const a=document.createElement('a');a.href='https://plume.invalid/'+k+'?m=" + parseInt(id) + "';a.textContent=label;a.style.cssText='text-decoration:none;font-weight:'+(i?500:600)+';color:'+(i?'" + c.muted + "':'" + c.accent + "');bar.append(a)})}}",
+                    () => measure())
+            }
+            // the words of a message, in sight and lit for a moment; its beginning without a quote
+            property var sought: null
+            function reveal(id, quote) {
+                if (language.translated(id)) language.original(id)
+                sought = { id: id, quote: quote }
+                run(at(id) + "if(card)card.open=true;return true", there => { if (there) { measure(); finding.restart() } })
+            }
+            property Timer finding: Timer { interval: 180; onTriggered: passages.reach() }
+            function reach() {
+                const id = sought.id, quote = sought.quote, about = turn
+                const show = (cuts, done) => run(at(id) + walkIn + "let first=null;for(const [k,a,b] of " + JSON.stringify(cuts) + "){const x=nodes[k][0];if(b>x.nodeValue.length||!x.nodeValue.slice(a,b).trim())continue;"
+                    + "const p=x.splitText(a);p.splitText(b-a);const e=document.createElement('span');e.setAttribute('data-orneos-seen','1');e.style.cssText='transition:background-color .3s;border-radius:3px;background-color:rgba(240,162,2,.38)';p.replaceWith(e);e.appendChild(p);first=e}"
+                    + "const to=first||card||document.body;to.scrollIntoView({block:first?'center':'start'});const r=to.getBoundingClientRect();return [r.top,r.bottom]", done)
+                const settle = r => {
+                    if (!r || !bodyLoader.item) return
+                    const z = bodyLoader.item.zoomFactor, y = bodyBox.y + r[0] * z
+                    // the page scrolls: it takes the whole view; it does not: the letter goes up until the words are there
+                    head.contentY = bodyBox.scrolls ? head.dock : Math.max(0, Math.min(head.maxY, y - (quote ? head.height / 3 : 16)))
+                    unlit.restart()
+                }
+                if (!quote) { show([], settle); return }
+                run(at(id) + walkIn + "return nodes.map(x=>[x[0].nodeValue,x[1]])", nodes => {
+                    if (about !== turn || !nodes) return
+                    show(cutsOf(nodes, [{ quote: quote }]), settle)
+                })
+            }
+            property Timer unlit: Timer { interval: 4000; onTriggered: passages.run("for(const r of [document,...[...document.querySelectorAll('.body')].map(b=>b.shadowRoot)])if(r)r.querySelectorAll('[data-orneos-seen]').forEach(e=>e.style.backgroundColor='transparent')") }
+            // where the quotes are, in pieces of text nodes: [node, start, end, which quote], the last ones first
+            function cutsOf(nodes, facts) {
+                let text = ""
+                const starts = [], cuts = []
+                for (const x of Array.from(nodes)) {
+                    if (x[1] && text) text += " "
+                    starts.push(text.length)
+                    text += x[0]
+                }
+                facts.forEach((f, i) => {
+                    const spot = OrnisMail.rules.locate(text, f.quote)
+                    if (!spot) return
+                    starts.forEach((at, k) => {
+                        const end = k + 1 < starts.length ? Math.min(starts[k + 1], text.length) : text.length
+                        const a = Math.max(0, spot.start - at), b = Math.min(end - at, spot.end - at)
+                        if (a < b) cuts.push([k, a, b, i])
+                    })
+                })
+                return cuts.sort((x, y) => y[0] - x[0] || y[1] - x[1])
+            }
+            // a passage picked: the page only says that something changed; what and where is asked once it rests.
+            // In a conversation each message is a shadow tree with a selection of its own. The range says whether it is
+            // empty: Chromium 130 (the Intel Macs) answers isCollapsed = true for any selection in a shadow tree.
+            function listen() { run("document.addEventListener('selectionchange',()=>console.log('orneos-picked'));for(const e of ['mouseup','keyup'])document.addEventListener(e,()=>console.log('orneos-picked'))") }
+            function look() {
+                run("for(const root of [...[...document.querySelectorAll('.body')].map(b=>b.shadowRoot).filter(r=>r&&r.getSelection),document]){"
+                    + "const s=root.getSelection();if(!s||!s.rangeCount||s.getRangeAt(0).collapsed)continue;const text=String(s).replace(/\\u00a0/g,' ').replace(/[ \\t]+\\n/g,'\\n').replace(/\\n{3,}/g,'\\n\\n').trim();"
+                    + "if(text.replace(/\\s/g,'').length<3)continue;const r=[...s.getRangeAt(0).getClientRects()].filter(q=>q.width>0&&q.height>0);if(!r.length)continue;"
+                    + "const a=r[0],z=r[r.length-1],m=root.host&&root.host.closest('details'),l=m&&m.querySelector('.acts a');"
+                    + "return [text.slice(0,6000),z.right,a.top,z.bottom,l?+(/m=(\\d+)/.exec(l.href)||[0,0])[1]:0]}return null", got => {
+                    const page = bodyLoader.item
+                    if (!got || !page) { passageBar.words = ""; if (put_off) { put_off = false; draw() } return }
+                    const z = page.zoomFactor
+                    passageBar.spot = { x: got[1] * z, top: got[2] * z, bottom: got[3] * z }
+                    passageBar.messageId = got[4]
+                    // out of sight: the bar comes back with its passage
+                    passageBar.words = got[3] * z < 0 || got[2] * z > bodyBox.height ? "" : got[0]
+                })
+            }
+            readonly property string walk: "const root=document.body;" + walkIn
+            readonly property string walkIn: "const w=document.createTreeWalker(root,5),nodes=[];let gap=false;"
+                + "while(w.nextNode()){const n=w.currentNode;if(n.nodeType===1){gap=gap||/^(P|DIV|LI|TD|TH|TR|BR|H[1-6]|UL|OL|TABLE|HR|SECTION|ARTICLE)$/.test(n.tagName);continue}"
+                + "if(/^(STYLE|SCRIPT|TITLE)$/.test(n.parentNode.tagName)||n.parentNode.closest('blockquote,.gmail_quote'))continue;nodes.push([n,gap]);gap=false}"
+            function run(code, done) {
+                if (bodyLoader.item) bodyLoader.item.runJavaScript("(function(){" + code + "})()", WebEngineScript.ApplicationWorld, done || (() => {}))
+            }
+            function measure() { measuring.restart() }
+            function draw() {
+                measure()
+                const about = ++turn, facts = reading.facts
+                lit = -1
+                if (!facts.length) return
+                // words being picked just now stay picked: the lines come once they are not any more
+                const free = "const s=getSelection();if(s&&!s.isCollapsed)return 'later';"
+                run(free + walk + "return nodes.map(x=>[x[0].nodeValue,x[1]])", nodes => {
+                    if (about !== turn || !nodes) return
+                    if (nodes === "later") { put_off = true; return }
+                    const cuts = cutsOf(nodes, facts)          // the last first: the others keep their place
+                    if (!cuts.length) return
+                    run(free + walk + "const say=(i,c)=>console.log('orneos-passage:'+i+(c?'!':''));for(const [k,a,b,i] of " + JSON.stringify(cuts) + "){const x=nodes[k][0];"
+                        + "if(b>x.nodeValue.length||!x.nodeValue.slice(a,b).trim())continue;const p=x.splitText(a);p.splitText(b-a);const e=document.createElement('span');"
+                        + "e.setAttribute('data-orneos',i);e.style.setProperty('border-bottom','2px solid #F0A202');e.style.setProperty('transition','background-color .14s');"
+                        + "e.style.setProperty('cursor','pointer');p.replaceWith(e);e.appendChild(p);"
+                        + "e.addEventListener('mouseenter',()=>say(i));e.addEventListener('mouseleave',()=>say(-1));e.addEventListener('click',v=>{if(!v.target.closest('a'))say(i,1)})}", late => { if (late === "later" && about === turn) put_off = true })
+                })
+            }
+            function light(i) {
+                run("document.querySelectorAll('[data-orneos]').forEach(e=>e.style.setProperty('background-color',e.getAttribute('data-orneos')==='" + i + "'?'rgba(240,162,2,.28)':'transparent'))")
+            }
+            function over(i, clicked) {
+                lit = i
+                light(i)
+                const all = reader.beside ? notes.children : cards.children
+                const note = Array.from(all).filter(x => x.fact !== undefined)[i]
+                if (clicked && note) note.forceActiveFocus(Qt.TabFocusReason)
+            }
+            property Timer measuring: Timer {
+                interval: 30
+                onTriggered: passages.run("const r=document.createRange();r.selectNodeContents(document.body);const s=getComputedStyle(document.body);"
+                    + "return r.getBoundingClientRect().bottom+scrollY+parseFloat(s.paddingBottom||0)+parseFloat(s.marginBottom||0)",
+                    h => { if (h > 0 && bodyLoader.item) bodyBox.pageHeight = Math.ceil(h * bodyLoader.item.zoomFactor) + 14 })
+            }
+        }
+        Connections { target: reading; function onGotChanged() { passages.draw() } }
         }
 
         // where a link of the page leads, before the click (as the browser says it)
@@ -1026,11 +1412,17 @@ Rectangle {
                 const at = mapToItem(bodyBox, wheel.x, wheel.y)
                 const overBody = !!web && at.x >= 0 && at.y >= 0 && at.x <= bodyBox.width && at.y <= bodyBox.height
                 const step = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : wheel.angleDelta.y / 120 * 80
-                const pageAtTop = !web || web.scrollPosition.y <= 0
-                if (step < 0 && head.contentY < head.maxY - 0.5 || step > 0 && !(overBody && !pageAtTop))
-                    head.contentY = Math.max(0, Math.min(head.maxY, head.contentY - step))
-                else
-                    wheel.accepted = !overBody
+                const scrolls = !!web && bodyBox.scrolls
+                const pageAtTop = !scrolls || web.scrollPosition.y <= 0
+                const pageAtEnd = !scrolls || web.scrollPosition.y + web.height >= web.contentsSize.height - 2
+                // down: the heading, the page to its end, then what is under it; up: the same way back
+                const to = y => head.contentY = Math.max(0, Math.min(head.maxY, y))
+                if (step < 0 && head.contentY < head.dock - 0.5) to(Math.min(head.dock, head.contentY - step))
+                else if (step < 0 && pageAtEnd && head.contentY < head.maxY - 0.5) to(head.contentY - step)
+                else if (step > 0 && head.contentY > head.dock + 0.5) to(Math.max(head.dock, head.contentY - step))
+                else if (step > 0 && pageAtTop && head.contentY > 0) to(head.contentY - step)
+                else if (overBody) wheel.accepted = false
+                else if (scrolls) passages.run("scrollBy(0," + (-step / web.zoomFactor) + ")")
             }
         }
         }
@@ -1143,7 +1535,7 @@ Rectangle {
                 saveDialog.open()
             }
         }
-        OMenuItem { text: plume.t.attachment_orneos; iconName: "cloud"; onTriggered: mail.saveToOrneos(attachmentMenu.index, attachmentMenu.messageId) }
+        OMenuItem { text: OrnisMail.t("saveToFiles"); iconName: "cloud"; onTriggered: reader.fileRequested(attachmentMenu.messageId, [attachmentMenu.index]) }
     }
 
     ChoiceDialog { id: confirm }

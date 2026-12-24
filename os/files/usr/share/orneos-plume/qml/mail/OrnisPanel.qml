@@ -16,6 +16,7 @@ Rectangle {
     property int request: -1
     property bool loading
     property string error
+    property bool limited                // the limit stopped it: the offers, no other try
     property var result: null
     signal replyWith(string text)
 
@@ -95,6 +96,7 @@ Rectangle {
         function onFailed(id, kind, text) {
             if (id !== panel.request) return
             panel.loading = false
+            panel.limited = ornis.limited(id)
             panel.error = text
         }
     }
@@ -163,7 +165,8 @@ Rectangle {
                 font.family: "Schibsted Grotesk"; font.pixelSize: 14
                 color: panel.c.text
             }
-            OButton { height_: 30; text: plume.t.ornis_retry; onClicked: panel.run(panel.mode, panel.mode === "question" ? question.text : undefined) }
+            OButton { objectName: "panelOffers"; visible: panel.limited; height_: 30; kind: "accent"; iconName: "ornis"; iconSize: 15; text: OrnisMail.t("ornisOffers"); onClicked: plume.openUrl(mailornis.offers) }
+            OButton { visible: !panel.limited; height_: 30; text: plume.t.ornis_retry; onClicked: panel.run(panel.mode, panel.mode === "question" ? question.text : undefined) }
         }
 
         // summary, answer (the model writes light Markdown: bold, lists, links)

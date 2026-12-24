@@ -359,7 +359,7 @@ a[href]{cursor:pointer}
 .name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .addr{color:#5B6B82;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .when{margin-left:auto;color:#5B6B82;font:12px 'JetBrains Mono',monospace;white-space:nowrap}
-.sub{color:#5B6B82;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub{display:block;color:#5B6B82;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .unread .name::before{content:"";display:inline-block;width:8px;height:8px;border-radius:4px;background:#002FA7;margin-right:7px;vertical-align:1px}
 .files{display:flex;flex-wrap:wrap;gap:8px;padding:2px 16px 10px 64px}
 .file{display:inline-flex;gap:8px;align-items:center;padding:6px 10px;border:1px solid #E1E5EE;border-radius:8px;color:#0F2440;

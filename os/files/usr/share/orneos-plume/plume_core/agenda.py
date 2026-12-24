@@ -229,6 +229,33 @@ class Agenda(QObject):
         return [{"start": a.strftime("%Y-%m-%dT%H:%M"), "end": b.strftime("%Y-%m-%dT%H:%M"), "label": label(a, b)}
                 for a, b in chosen]
 
+    def moment(self, start, end):
+        """Am I free then (local ISO times)? « free », « busy », or « » when it is over or not a time."""
+        try:
+            a = datetime.fromisoformat(start)
+            b = datetime.fromisoformat(end) if end else a + timedelta(hours=1)
+        except ValueError:
+            return ""
+        if len(start) < 16 or a.replace(tzinfo=None) < datetime.now():
+            return ""
+        for i in self.occurrences(a.date().isoformat(), max(1, (b.date() - a.date()).days + 1)):
+            if not i.get("allDay") and i.get("myStatus") != "DECLINED" and i["startTs"] < b.timestamp() and i["endTs"] > a.timestamp():
+                return "busy"
+        return "free"
+
+    @Slot(str, str, result=bool)
+    def clash(self, start, end):
+        """Something else at that moment: what starts at that very time is most likely the same meeting, noted already"""
+        try:
+            a = datetime.fromisoformat(start)
+            b = datetime.fromisoformat(end) if end else a + timedelta(hours=1)
+        except ValueError:
+            return False
+        if len(start) < 16 or a.replace(tzinfo=None) < datetime.now():
+            return False
+        return any(not i.get("allDay") and i.get("myStatus") != "DECLINED" and i["startTs"] < b.timestamp() and i["endTs"] > a.timestamp()
+                   and abs(i["startTs"] - a.timestamp()) >= 60 for i in self.occurrences(a.date().isoformat(), max(1, (b.date() - a.date()).days + 1)))
+
     @Slot(str, int, result="QVariantList")
     def tasks(self, start_iso, days):
         """Tasks of Tâches due in the range, read in its cache (read-only): shown beside the events, a click opens

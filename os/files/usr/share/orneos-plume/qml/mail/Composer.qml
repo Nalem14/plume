@@ -41,10 +41,11 @@ Window {
     readonly property var companionsShown: hints.companions.filter(t => dismissed.indexOf("cc:" + t.email) < 0)
     readonly property bool externalShown: hints.external.length > 0 && dismissed.indexOf("external") < 0
     property alias writer: writer
+    signal sent(string text, string about)      // it leaves, unless « Annuler »: what was written, as Markdown
     property alias slots: slotsDialog
     readonly property int heavyBytes: 20 * 1024 * 1024
 
-    width: 780; height: 660
+    width: 860; height: 720
     minimumWidth: 560; minimumHeight: 420
     color: c.card
     title: subject.text || plume.t.new_message
@@ -89,14 +90,17 @@ Window {
         if (visible && !done && !loading && hasContent() && !untouched())
             mail.saveDraft(fields())
         keeper.last = ""
-        const fresh = !!(f && f.fresh)
+        const fresh = !!(f && f.fresh), prepared = f.prepared || null
         base = Object.assign({}, f)
         delete base.fresh
+        delete base.prepared
         done = false
         error = ""
         heavyAnswered = false
         linking = ""
         writer.close()
+        proof.reset()
+        ornisHint.reset()
         loading = true
         sender.select(f.from || "")
         loading = false
@@ -120,6 +124,10 @@ Window {
         attachments = (f.attachments || []).map(p => mail.fileInfo(String(p)))
         weigh()
         opened = fresh ? state() : ""
+        // from the reading of the message (Reader): a draft already written, what to tell Ornis, a document to join
+        if (prepared)
+            writer.prepare(prepared)
+        writer.learn()
         // the size it was last given, where it fits
         const size = Array.from(plume.prefs.composer_size || [])
         if (!visible && size.length === 2) {
@@ -131,10 +139,15 @@ Window {
         requestActivate()
         if (to.addresses.length === 0)
             to.forceActiveFocus()
-        else {
+        else if (prepared && prepared.tell) {
+            // « Dire à Ornis » has the keyboard
+        } else {
             editor.area.forceActiveFocus()
-            editor.area.cursorPosition = 0
+            editor.area.cursorPosition = prepared && prepared.ornis ? rich.spot(editor.area.textDocument) : 0
         }
+        writer.caretOwn = false
+        if (prepared && (prepared.files || prepared.attach))
+            drivePick.choose(prepared.files || [], prepared.words || "")
     }
 
     function fields() {
@@ -162,6 +175,10 @@ Window {
     }
     // « Envoyer » and its keys: now, even after a time was picked and the message kept open
     function sendNow() {
+        if (writer.typing) {              // the keys of « Dire à Ornis » write, they do not send
+            writer.compose_()
+            return
+        }
         composer.base = Object.assign({}, composer.base, { sendAt: 0 })
         send()
     }
@@ -207,9 +224,15 @@ Window {
         recipientsChanged()
     }
 
-    // force: true once every question is answered, "from" once the address is, "subject" once the subject is too
+    // force: "proof" once Ornis had its look, true once every question is answered, "from" once the address is, "subject" once the subject is too
     // (the ones after may still ask)
     function send(force) {
+        // changes proposed by Ornis, still to keep or refuse
+        if (review.open) {
+            error = OrnisMail.t("reviewBeforeSend")
+            review.insist()
+            return
+        }
         const f = fields()
         // a name half typed is not a recipient: said, rather than sent without them
         for (const box of [to, cc, bcc]) {
@@ -226,7 +249,7 @@ Window {
             return
         }
         // never from the wrong address: several messages say these people get mine from another one
-        if (force !== true && force !== "from" && force !== "subject" && plume.prefs.mail_smart_from !== false) {
+        if (["proof", true, "from", "subject"].indexOf(force) < 0 && plume.prefs.mail_smart_from !== false) {
             const usual = mail.senderFor(f.to.concat(f.cc))
             if (usual.email && usual.strong && usual.email.toLowerCase() !== String(f.from).toLowerCase()) {
                 const who = usual.reason === "domain" ? usual.who : (usual.who || f.to[0])
@@ -246,13 +269,14 @@ Window {
                 return
             }
         }
-        if (force !== true && force !== "subject" && !subject.text.trim()) {
+        if (["proof", true, "subject"].indexOf(force) < 0 && !subject.text.trim()) {
             ask.ask(plume.t.no_subject_title, plume.t.no_subject_text,
                     [{ id: "add", text: plume.t.no_subject_add }, { id: "send", text: plume.t.send_anyway, kind: "primary" }],
                     choice => { if (choice === "send") composer.send("subject"); else subject.forceActiveFocus() })
             return
         }
-        if (force !== true && forgotAttachment(f)) {
+        // the last look of Ornis says it too, with the file
+        if (["proof", true].indexOf(force) < 0 && !proof.on && forgotAttachment(f)) {
             ask.ask(plume.t.attach_forgot_title, plume.t.attach_forgot_text,
                     [{ id: "attach", text: plume.t.attach }, { id: "send", text: plume.t.send_anyway, kind: "primary" }],
                     choice => { if (choice === "send") composer.send(true); else picker.open() })
@@ -264,10 +288,13 @@ Window {
             error = plume.t.attach_missing.replace("%1", lost.join(", "))
             return
         }
+        if (force !== "proof" && !proof.allows())
+            return
         if (mail.send(f) === false) {
             error = plume.t.send_not_taken
             return
         }
+        if (!base.forward) sent(writer.own(), f.subject)
         done = true
         close()
     }
@@ -317,6 +344,7 @@ Window {
     }
 
     onClosing: {
+        proof.drop()
         keeper.stop()
         if (visibility === Window.Windowed && (width !== plume.prefs.composer_size[0] || height !== plume.prefs.composer_size[1]))
             plume.setPref("composer_size", [width, height])
@@ -378,7 +406,7 @@ Window {
     Shortcut { sequences: ["Ctrl+Return", "Ctrl+Enter"]; onActivated: composer.sendNow() }
     Shortcut { sequence: "Ctrl+Shift+C"; onActivated: composer.openCopy("cc") }
     Shortcut { sequence: "Ctrl+Shift+B"; onActivated: composer.openCopy("bcc") }
-    Shortcut { sequence: "Escape"; onActivated: composer.close() }
+    Shortcut { sequence: "Escape"; onActivated: if (!writer.leave()) composer.close() }
 
     component Label_: Text {
         textFormat: Text.PlainText
@@ -595,7 +623,14 @@ Window {
                 onClosed: composer.dismiss("external")
             }
             }
-            Line_ { visible: hintLines.visible }
+            OrnisTone {
+                id: toneLine
+                writer: writer
+                Layout.fillWidth: true
+                Layout.topMargin: 4; Layout.bottomMargin: 4
+                onSheetRequested: (box, key, label) => toneSheet.show_(box, key, label)
+            }
+            Line_ { visible: hintLines.visible || toneLine.visible }
             RowLayout {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 46
@@ -614,6 +649,23 @@ Window {
                 }
             }
             Line_ {}
+        }
+
+        // Ornis, above the text: what was prefilled, « Dire à Ornis », the voice, why it does not answer
+        OrnisWriter {
+            id: writer
+            objectName: "ornisWriter"
+            Layout.fillWidth: true
+            Layout.leftMargin: 24; Layout.rightMargin: 16
+            editor: editor
+            review: review
+            context: composer.quoteText
+            from: composer.identity(sender.currentValue)
+            to: to.addresses
+            cc: cc.addresses
+            mailSubject: subject.text
+            signed: composer.signature !== "" && !composer.signatureOff
+            onWrote: (start, end) => fresh.show_(start, end)
         }
 
         // the text, then the signature and the quoted message (one scroll)
@@ -716,19 +768,10 @@ Window {
             ]
         }
 
-        OrnisWriter {
-            id: writer
+        OrnisQuick {
+            writer: writer
             Layout.fillWidth: true
-            Layout.leftMargin: 20; Layout.rightMargin: 20; Layout.bottomMargin: 10
-            editor: editor
-            context: composer.quoteText
-            mailFrom: {
-                const who = composer.identity(sender.currentValue)
-                return who.name ? who.name + " <" + sender.currentValue + ">" : String(sender.currentValue || "")
-            }
-            mailTo: to.addresses.concat(cc.addresses).join(", ")
-            mailSubject: subject.text
-            mailSigned: composer.signature !== "" && !composer.signatureOff
+            Layout.leftMargin: 24; Layout.rightMargin: 24; Layout.bottomMargin: visible ? 2 : 0
         }
 
         // attachments and the heavy-file question
@@ -804,13 +847,47 @@ Window {
                   .replace("%2", composer.sizeOf(composer.attachments.reduce((n, a) => n + a.size, 0)))
             font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: composer.c.muted
         }
+        // a last look before it leaves; the right file of the Drive while one writes
+        OrnisProof {
+            id: proof
+            objectName: "ornisProof"
+            Layout.fillWidth: true
+            writer: writer
+            editor: editor
+            hint: ornisHint
+            addressees: to.addresses.concat(cc.addresses, bcc.addresses)
+            names: composer.attachments.map(a => a.name)
+            mailSubject: subject.text
+            sending: composer.visible && !composer.done
+            onSend: composer.send("proof")
+            onAttach: paths => composer.attach(paths)
+            onPick: picker.open()
+            onPickDrive: (files, words) => drivePick.choose(files, words)
+        }
+        // the language of the message answered, a better time to send
+        OrnisHint {
+            id: ornisHint
+            Layout.fillWidth: true
+            Layout.leftMargin: 24; Layout.rightMargin: 16
+            writer: writer
+            editor: editor
+            to: to.addresses
+            reply: !!composer.base.replyTo
+            theirs: (composer.base.answered || {}).words || ""
+            from: (composer.base.answered || {}).email || ""
+            writing: composer.visible && !composer.done && !composer.loading
+            busy: review.open || proof.visible || writer.mode !== ""
+            timed: !!composer.base.sendAt || composer.planned > 0
+            onSendAt: at => composer.sendAt(at)
+        }
+        Connections { target: editor.area; function onTextChanged() { proof.changed(); ornisHint.look() } }
         Line_ {}
         RowLayout {
             id: actions
             Layout.fillWidth: true
             Layout.margins: 12; Layout.leftMargin: 24; Layout.rightMargin: 16
             spacing: 8
-            OButton { kind: "primary"; height_: 38; iconName: "send"; text: plume.t.send; onClicked: composer.sendNow() }
+            OButton { kind: "primary"; height_: 38; iconName: "send"; text: plume.t.send; onHoveredChanged: if (hovered) proof.soon(); onClicked: composer.sendNow() }
             // « Envoyer plus tard »: tomorrow morning, Monday, or a day and a time
             OButton {
                 id: laterButton
@@ -838,10 +915,10 @@ Window {
             OButton {
                 id: followButton
                 readonly property real days: composer.base.followUp || 0
-                height_: 38; Layout.preferredWidth: days ? -1 : 38
+                height_: 38; Layout.preferredWidth: text ? -1 : 38
                 iconName: "bell"
                 kind: days ? "accent" : "secondary"
-                text: days ? plume.t.follow_short.replace("%1", days) : ""
+                text: days && composer.width >= 640 ? plume.t.follow_short.replace("%1", days) : ""
                 tip: plume.t.follow_tip
                 onClicked: followMenu.open()
                 OMenu {
@@ -903,6 +980,14 @@ Window {
                     }
                 }
             }
+            // « Dicter »: my words, as they are, where the caret is
+            OButton {
+                objectName: "dictateButton"
+                visible: mailornis.voice.available
+                height_: 38; iconName: "mic"; text: composer.width < 900 ? "" : OrnisMail.t("dictate"); Layout.preferredWidth: text ? -1 : 38
+                tip: OrnisMail.t("dictateHint")
+                onClicked: writer.dictate()
+            }
             OButton {
                 id: ornisButton
                 kind: "accent"; height_: 38; iconName: "ornis"; text: composer.width < 640 ? "" : plume.t.ornis; tip: plume.t.ornis
@@ -918,7 +1003,16 @@ Window {
                         { id: "expand", text: plume.t.ornis_expand, icon: "sparkle" }
                     ].concat(["fr", "en", "de", "es", "it"].filter(l => l !== plume.lang).slice(0, 3).map(l => (
                         { id: "translate:" + l, text: plume.t.ornis_translate.replace("%1", plume.t["lang_" + l]), icon: "arrow" })))
-                    OMenuItem { text: plume.t.ornis_draft; iconName: "ornis"; onTriggered: writer.begin("draft", plume.t.ornis_draft.replace("…", "")) }
+                    // on the selection when there is one, as when it opened (the menu, a dialog, the voice take the keyboard)
+                    property var sel: null
+                    onAboutToShow: sel = writer.selection()
+                    heading: sel ? OrnisMail.t("ornisOnSelectionHead") : ""
+                    function rewrite(mode, label) {
+                        const lang = mode.indexOf("translate:") === 0 ? mode.slice(10) : ""
+                        writer.rewrite({ mode: lang ? "translate" : mode, lang: lang, label: label, sel: sel })
+                    }
+                    OMenuItem { visible: !ornisMenu.sel; text: OrnisMail.t("ornisDraft"); iconName: "ornis"; onTriggered: writer.tell({}) }
+                    OMenuItem { visible: !!ornisMenu.sel && mailornis.voice.available; text: OrnisMail.t("changeByVoice"); iconName: "mic"; onTriggered: writer.byVoice(ornisMenu.sel) }
                     Rectangle { width: parent ? parent.width : 0; height: 1; color: composer.c.hairline }
                     Repeater {
                         model: ornisMenu.tools
@@ -927,10 +1021,11 @@ Window {
                             enabled: !editor.isEmpty()
                             opacity: enabled ? 1 : 0.45
                             text: modelData.text; iconName: modelData.icon
-                            onTriggered: writer.begin(modelData.id, modelData.text)
+                            onTriggered: ornisMenu.rewrite(modelData.id, modelData.text)
                         }
                     }
-                    OMenuItem { enabled: !editor.isEmpty(); opacity: enabled ? 1 : 0.45; text: plume.t.ornis_custom; iconName: "draft"; onTriggered: writer.begin("custom", plume.t.ornis_custom.replace("…", "")) }
+                    OMenuItem { enabled: !editor.isEmpty(); opacity: enabled ? 1 : 0.45; text: plume.t.ornis_custom; iconName: "draft"; onTriggered: { const sel = ornisMenu.sel; namePrompt.ask(plume.t.ornis_custom.replace("…", ""), "", OrnisMail.t("ornisCustomPh"), "", OrnisMail.t("ornisGo"),
+                                                                                                                                      text => writer.rewrite({ mode: "custom", instruction: text, label: OrnisMail.quoted(text.slice(0, 60)), sel: sel })) } }
                 }
             }
             OButton {
@@ -951,7 +1046,7 @@ Window {
                 }
             }
             Item { Layout.fillWidth: true }
-            Text { textFormat: Text.PlainText; visible: composer.width >= (followButton.days ? 900 : 760); text: plume.k(plume.t.send_keys); font.family: "JetBrains Mono"; font.pixelSize: 12; color: composer.c.muted }
+            Text { textFormat: Text.PlainText; visible: composer.width >= (mailornis.voice.available ? 880 : 760) + (followButton.days ? 140 : 0); text: plume.k(plume.t.send_keys); font.family: "JetBrains Mono"; font.pixelSize: 12; color: composer.c.muted }
             OButton {
                 kind: "quiet"; iconName: "trash"; implicitWidth: 36
                 tip: plume.t.discard
@@ -987,6 +1082,56 @@ Window {
         }
     }
 
+    // Ornis's changes to review, over the text (the signature and the quote do not move)
+    OrnisReview {
+        id: review
+        parent: editor.parent.parent        // not the editor itself: a layout places its children
+        x: editor.parent.x + editor.x; y: editor.parent.y + editor.y
+        width: editor.width; height: editor.height
+        z: 5
+        onOpenChanged: if (!open && composer.error === OrnisMail.t("reviewBeforeSend")) composer.error = ""
+    }
+    // what Ornis just wrote is seen for a moment, under the words
+    Rectangle {
+        id: fresh
+        parent: editor.area
+        z: -1
+        width: parent ? parent.width : 0
+        radius: 4
+        color: composer.c.okTint
+        opacity: 0
+        function show_(start, end) {
+            if (Qt.styleHints.reduceMotion === true) return
+            const a = editor.area.positionToRectangle(start), b = editor.area.positionToRectangle(end)
+            y = a.y - 2; height = b.y + b.height - a.y + 4
+            fade.restart()
+        }
+        NumberAnimation { id: fade; target: fresh; property: "opacity"; from: 1; to: 0; duration: 1600; easing.type: Easing.InQuad }
+    }
+    // a selection: « Ornis » just under it, the same menu on these words
+    OButton {
+        id: chip
+        objectName: "ornisChip"
+        readonly property bool wanted: editor.area.selectedText.trim() !== "" && !writer.reviewing && writer.mode === "" && !ornisMenu.visible
+        readonly property rect at: { editor.area.width; editor.area.contentHeight; return editor.area.positionToRectangle(editor.area.selectionEnd) }
+        parent: editor.area
+        visible: wanted && settled
+        property bool settled: false
+        onWantedChanged: { settled = false; if (wanted) appear.restart() }
+        onAtChanged: { settled = false; if (wanted) appear.restart() }
+        Timer { id: appear; interval: 250; onTriggered: chip.settled = true }
+        x: Math.max(8, Math.min(parent ? parent.width - width - 8 : 0, at.x - width / 2)); y: at.y + at.height + 6
+        kind: "accent"; height_: 30; iconName: "ornis"; iconSize: 15; text: plume.t.ornis
+        focusPolicy: Qt.NoFocus
+        onClicked: { ornis.loadQuota(); ornisMenu.open() }
+    }
+    Connections {
+        target: editor.area
+        // the caret put there by the person: what is dictated next goes to it
+        function onCursorPositionChanged() { if (editor.area.activeFocus && !writer.placing) writer.caretOwn = true }
+    }
+    ToneSheet { id: toneSheet }
+    DrivePick { id: drivePick; onChosen: paths => composer.attach(paths) }
     ChoiceDialog { id: ask }
     SlotsDialog {
         id: slotsDialog

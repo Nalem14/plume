@@ -146,25 +146,29 @@ ApplicationWindow {
                 win.filesWaiting = []
                 mailView.composeFiles(paths)
             }
-            if (mail.state === "ready" && !plume.prefs.ornis_asked && plume.modules.indexOf("mail") >= 0)
-                askAutoSummary.start()
+            if (mail.state === "ready" && plume.modules.indexOf("mail") >= 0) {
+                if (!win.aidsLoaded) { win.aidsLoaded = true; mailornis.load() }
+                askAids.restart()
+            }
         }
     }
 
-    // the first time mail is ready: should Ornis summarise new messages as they are opened? Asked once.
+    // the first time in Courrier: what Ornis can do there, to choose (AidsDialog). Never over something else: a window
+    // open, a message being written, another module.
+    property bool aidsLoaded
     Timer {
-        id: askAutoSummary
+        id: askAids
         interval: 1500
         onTriggered: {
-            if (plume.prefs.ornis_asked || autoSummaryQuestion.opened)
+            if (!mailornis.mayAsk || aidsDialog.opened)
                 return
-            plume.setPref("ornis_asked", true)
-            autoSummaryQuestion.ask(plume.t.ornis_first_title, plume.t.ornis_first_text,
-                                    [{ id: "cancel", text: plume.t.ornis_first_no },
-                                     { id: "yes", text: plume.t.ornis_first_yes, kind: "primary" }],
-                                    () => { ornis.autoSummary = true })
+            if (plume.module !== "mail" || win.Overlay.overlay.visible || mailView.composer.visible) { askAids.interval = 5000; askAids.start(); return }
+            aidsDialog.propose()
         }
     }
+    Connections { target: mailornis; function onAidsChanged() { if (mailornis.mayAsk) askAids.restart() } }
+    // chosen in the browser meanwhile, cards learnt there: read again now and then
+    Timer { interval: 15 * 60000; repeat: true; running: win.aidsLoaded; onTriggered: mailornis.load() }
 
     Connections {
         target: plume
@@ -461,7 +465,8 @@ ApplicationWindow {
                     Layout.fillHeight: true
                     visible: plume.connected || !win.ownModule
                     currentIndex: win.allModules.indexOf(plume.module)
-                    MailView { id: mailView }
+                    MailView { id: mailView; onUndoOffered: (text, undo) => toast.show(text, plume.t.undo, undo, 6)
+                        onChoiceOffered: (text, yes, run, no, refuse) => toast.show(text, yes, run, 20, no, refuse) }
                     CalendarView { id: calendarView }
                     ContactsView { id: contactsView }
                     // their own welcome when signed out: they read the same account
@@ -517,6 +522,9 @@ ApplicationWindow {
     }
 
     Toast { id: toast }
+    // said at the bottom of the window, with what can be done about it
+    function say(text, label, run) { toast.show(text, label || "", run || null, label ? 8 : 0) }
+    function unsay(text) { toast.drop(text) }
     UpdateSplash {}
     // back in front after hours (a computer asleep): one more look for an update
     onActiveChanged: if (active) updater.checkIfStale()
@@ -543,7 +551,7 @@ ApplicationWindow {
     Connections { target: plume; function onTaskProposed(e) { taskDialog.propose(e) } }
 
     SettingsDialog { id: settings }
-    ChoiceDialog { id: autoSummaryQuestion }
+    AidsDialog { id: aidsDialog }
     AppsPanel { id: appsPanel; onSearchRequested: text => commandPalette.openWith(text) }
     // "Quoi de neuf": the Orneos announcements not read yet, once (news.py; Plume and Courrier only)
     NewsDialog { ready: win.visible && win.active && win.visibility !== Window.Minimized && plume.connected }

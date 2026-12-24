@@ -1054,6 +1054,7 @@ Rectangle {
         onEditRequested: info => view.editEvent(info)
         onDeleteRequested: info => view.deleteEvent(info)
         onDuplicateRequested: info => editor.openDuplicate(info)
+        onPrepareRequested: event => mailView.prep.show(event, null)
     }
     EventEditor {
         id: editor

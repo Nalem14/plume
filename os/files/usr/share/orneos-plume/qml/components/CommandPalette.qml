@@ -49,8 +49,7 @@ Popup {
     ].filter(a => !a.module || plume.modules.indexOf(a.module) >= 0 || (plume.edition && a.id.indexOf("new_") === 0))
      // the message opened first: that is what one has in hand
      .concat(inMail && mail.current.messageId ? [
-        { id: "ornis_summary", icon: "ornis", text: plume.t.ornis + " · " + plume.t.ornis_summarize },
-        { id: "ornis_replies", icon: "ornis", text: plume.t.ornis + " · " + plume.t.ornis_replies },
+        { id: "ornis_read", icon: "ornis", text: plume.t.ornis + " · " + plume.t.ornis_read },
         { id: "ornis_mailEvent", icon: "ornis", text: plume.t.ornis + " · " + plume.t.ornis_find_event }
     ] : [])
      .concat((settingTabs || []).map(t => ({ id: "set:" + t.key, icon: t.icon, text: plume.t.pal_settings.replace("%1", t.text), typed: true })))

@@ -12,6 +12,7 @@ External boxes (Gmail, Free…) keep these on this computer.
 import html
 import re
 import urllib.parse
+import xml.etree.ElementTree as ET
 
 import cloud
 
@@ -186,4 +187,91 @@ def set_always(account, account_id, email, on, archive_name, label="Toujours arc
     else:
         return True
     status, _ = cloud.rest(*account, f"{MAIL}/filter/{int(account_id)}", method="PUT", body={"filters": filters})
+    return _ok(status)
+
+
+# ---- Ornis in Mail (the app inbox: Service\Preferences, Service\Tones) --------------------------------------
+def preference(account, name):
+    """One of Orneos Mail's own preferences (« ornis-aids »…), or None"""
+    status, body = cloud.rest(*account, INBOX + "/state")
+    own = body.get("own") if _ok(status) and isinstance(body, dict) else None
+    return str(own.get(name) or "") if isinstance(own, dict) else None
+
+
+def preferences(account):
+    """All of them at once: {name: value}, or None"""
+    status, body = cloud.rest(*account, INBOX + "/state")
+    own = body.get("own") if _ok(status) and isinstance(body, dict) else None
+    return own if isinstance(own, dict) else None
+
+
+def set_preference(account, name, value):
+    status, _ = cloud.rest(*account, f"{INBOX}/preferences/{urllib.parse.quote(name)}", method="PUT", body={"value": value})
+    return _ok(status)
+
+
+def tones(account):
+    """How the person writes to each of their contacts: {key: card}, or None"""
+    status, body = cloud.rest(*account, INBOX + "/tones")
+    found = body.get("tones") if _ok(status) and isinstance(body, dict) else None
+    return (found if isinstance(found, dict) else {}) if found is not None else None
+
+
+def set_tone(account, key, card):
+    status, _ = cloud.rest(*account, INBOX + "/tones", method="PUT", body={"key": key, "card": card})
+    return _ok(status) or status == 400        # not a card for the cloud: kept here, never sent again
+
+
+def forget_tone(account, key):
+    status, _ = cloud.rest(*account, INBOX + "/tones?key=" + urllib.parse.quote(key, safe=""), method="DELETE")
+    return _ok(status) or status == 400
+
+
+def waiting(account):
+    """What Ornis said of the messages waiting for the person: {Message-ID: line}, or None (Service\\Waiting)"""
+    status, body = cloud.rest(*account, INBOX + "/waiting")
+    found = body.get("notes") if _ok(status) and isinstance(body, dict) else None
+    return (found if isinstance(found, dict) else {}) if found is not None else None
+
+
+def set_waiting(account, notes):
+    status, _ = cloud.rest(*account, INBOX + "/waiting", method="PUT", body={"notes": notes})
+    return _ok(status) or status == 400
+
+
+def forget_waiting(account):
+    status, _ = cloud.rest(*account, INBOX + "/waiting", method="DELETE")
+    return _ok(status)
+
+
+def find_files(account, words):
+    """Files of the Drive whose name has all these words, the latest first: [{path, name, size}]"""
+    user = urllib.parse.quote(account[1], safe="")
+    like = "".join("<d:like><d:prop><d:displayname/></d:prop><d:literal>%" + html.escape(re.sub(r"[%_\\]", "", w)) + "%</d:literal></d:like>" for w in words)
+    body = ('<?xml version="1.0"?><d:searchrequest xmlns:d="DAV:"><d:basicsearch><d:select><d:prop><d:displayname/><d:getlastmodified/>'
+            f"<d:getcontentlength/><d:resourcetype/></d:prop></d:select><d:from><d:scope><d:href>/files/{user}</d:href><d:depth>infinity</d:depth>"
+            f"</d:scope></d:from><d:where>{'<d:and>' + like + '</d:and>' if len(words) > 1 else like}</d:where><d:orderby><d:order><d:prop>"
+            "<d:getlastmodified/></d:prop><d:descending/></d:order></d:orderby><d:limit><d:nresults>12</d:nresults></d:limit></d:basicsearch></d:searchrequest>")
+    status, raw = cloud.dav(*account, "/remote.php/dav/", "SEARCH", body, content_type="text/xml")
+    if status != 207:
+        return []
+    out, root = [], f"/files/{user}/"
+    for r in ET.fromstring(raw).iter("{DAV:}response"):
+        href = r.findtext("{DAV:}href") or ""
+        if root not in href or next(r.iter("{DAV:}collection"), None) is not None:
+            continue
+        path = "/" + urllib.parse.unquote(href.split(root, 1)[1])
+        size = next(r.iter("{DAV:}getcontentlength"), None)
+        out.append({"path": path, "name": path.rsplit("/", 1)[-1], "size": int(size.text or 0) if size is not None else 0})
+    return out
+
+
+def filing(account, email):
+    """Where the documents of this sender went last time (Service\\Filing), '' when unknown or gone"""
+    status, body = cloud.rest(*account, INBOX + "/person?limit=1&email=" + urllib.parse.quote(email, safe=""))
+    return str(body.get("folder") or "") if _ok(status) and isinstance(body, dict) else ""
+
+
+def set_filing(account, email, path):
+    status, _ = cloud.rest(*account, INBOX + "/filing", method="PUT", body={"email": email, "path": path})
     return _ok(status)

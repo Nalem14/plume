@@ -1,6 +1,6 @@
 // « Nouvelle tâche » from Plume (a mail's « Créer une tâche », something dropped on Tâches in the rail): checked
 // before Tâches makes it. Title, list, date (and time), priority, flag, notes; what it comes from (a mail…) stays
-// linked to it, and a click on that link in Tâches opens it again. propose({title, url, linkTitle}) opens it.
+// linked to it, and a click on that link in Tâches opens it again. propose({title, url, linkTitle, due}) opens it.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -26,13 +26,15 @@ ODialog {
         url = e.url || ""
         linkTitle = e.linkTitle || e.title || ""
         name.text = e.title || ""
-        dated.checked = false
-        timed.checked = false
-        day.value = D.addDays(D.startOfDay(new Date()), 1)
-        time.value = "09:00"
+        // due: « 2027-01-04 » or « 2027-01-04T18:00 », when what it comes from says it
+        const due = /^(\d{4})-(\d\d)-(\d\d)(?:T(\d\d:\d\d))?/.exec(e.due || "")
+        dated.checked = !!due
+        timed.checked = !!(due && due[4])
+        day.value = due ? new Date(+due[1], due[2] - 1, +due[3]) : D.addDays(D.startOfDay(new Date()), 1)
+        time.value = due && due[4] || "09:00"
         priority = 0
         flagged = false
-        notes.text = ""
+        notes.text = e.notes || ""
         open()
         name.forceActiveFocus()
         name.selectAll()

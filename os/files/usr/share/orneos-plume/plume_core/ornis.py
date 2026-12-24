@@ -8,16 +8,13 @@ the session (the same summary is not asked twice), never on disk.
 import json
 import re
 import threading
-import time
 import uuid
 from datetime import datetime
-from urllib.parse import quote
 
 from PySide6.QtCore import Property, QObject, Qt, Signal, Slot
 
 import cloud
 
-TASK = "core:text2text:chat"
 LIMIT = 12000              # characters of a message given to the model
 
 LANGS = {"fr": "French", "en": "English", "de": "German", "es": "Spanish", "it": "Italian"}
@@ -158,6 +155,7 @@ class Ornis(QObject):
         self._dropped = set()
         self._cache = {}
         self._quota = None
+        self._limited = set()
         # queued: a cached answer (or an error found at once) must reach QML after ask() returned its id
         self._done.connect(self._finish, Qt.ConnectionType.QueuedConnection)
         self._quotaRead.connect(self._set_quota)
@@ -242,13 +240,19 @@ class Ornis(QObject):
                 elif key:
                     self._cache[key] = result
             elif error == "quota":
+                self._limited.add(request)
                 error = _limit_message(account) or self._plume.t["ornis_quota"]
             else:
-                error = self._plume.t["ornis_failed"]
+                error = self._plume.t["ornis_offline" if error == "offline" else "ornis_busy" if error == "busy" else "ornis_failed"]
             self._done.emit(request, kind, result, error)
             self._refresh_quota(account)
         threading.Thread(target=run, daemon=True).start()
         return request
+
+    @Slot(int, result=bool)
+    def limited(self, request):
+        """This request was stopped by Ornis's limit: the offers can help, another try cannot."""
+        return request in self._limited
 
     @Slot(int)
     def cancel(self, request):
@@ -454,43 +458,12 @@ class Ornis(QObject):
 
     # ---- the cloud --------------------------------------------------------------------------------------
     def _run_task(self, account, prompt):
-        """(answer, error): error is "", "quota", "failed" or "offline"."""
-        server, user, password = account
-        payload = {"type": TASK, "appId": "orneos-plume", "customId": "plume",
-                   "input": {"input": prompt, "system_prompt": SYSTEM, "history": []}}
-        status, body = cloud.ocs(server, user, password, "/ocs/v2.php/taskprocessing/schedule?format=json",
-                                 method="POST", body=payload)
-        data = ((body or {}).get("ocs") or {}).get("data") if isinstance(body, dict) else None
-        task = (data or {}).get("task") if isinstance(data, dict) else None
-        if status == 0:
-            return "", "offline"
-        if status == 429 or (isinstance(body, dict) and "quota" in json.dumps(body).lower() and not task):
-            return "", "quota"
-        if not isinstance(task, dict) or task.get("id") is None:
-            return "", "failed"
-        path = f"/ocs/v2.php/taskprocessing/task/{quote(str(task['id']), safe='')}?format=json"
+        """(answer, error): error is "" or why there is none (mailornis.Stopped: quota, busy, offline, session, slow, failed)."""
+        from plume_core.mailornis import Stopped, ask  # noqa: PLC0415
         try:
-            deadline = time.time() + 120
-            pause = 0.5
-            while time.time() < deadline:
-                time.sleep(pause)
-                pause = min(2.0, pause * 1.3)
-                status, body = cloud.ocs(server, user, password, path)
-                if status not in (200, 100) or not isinstance(body, dict):
-                    continue
-                current = ((body.get("ocs") or {}).get("data") or {}).get("task") or {}
-                state = str(current.get("status") or "")
-                if state in ("STATUS_SUCCESSFUL", "3"):
-                    out = current.get("output") or {}
-                    return str(out.get("output") or out.get("text") or ""), ""
-                if state in ("STATUS_FAILED", "4", "STATUS_CANCELLED", "5"):
-                    message = str(current.get("errorMessage") or "").lower()
-                    return "", "quota" if "quota" in message else "failed"
-            return "", "failed"
-        finally:
-            # the text asked about (a mail, a note) is not kept in the cloud once answered (privacy page, #plume);
-            # the usage counted for the quota stays
-            cloud.ocs(server, user, password, path, method="DELETE")
+            return ask(account, SYSTEM, prompt, 120, app="orneos-plume"), ""
+        except Stopped as why:
+            return "", why.kind
 
     def _refresh_quota(self, account):
         server, user, password = account

@@ -19,6 +19,7 @@ Popup {
         { key: "boxes", icon: "inbox", text: plume.t.settings_tab_boxes },
         { key: "reading", icon: "mail", text: plume.t.settings_tab_reading },
         { key: "writing", icon: "edit", text: plume.t.settings_tab_writing },
+        { key: "ornis", icon: "ornis", text: OrnisMail.t("setOrnisNav") },
         { key: "privacy", icon: "shield", text: plume.t.settings_tab_privacy }
     ] : calendarShown ? [
         { key: "calendar", icon: "calendar", text: plume.t.calendar }
@@ -416,13 +417,6 @@ Popup {
                             checked: mail.notifyNew
                             onToggled: value => mail.notifyNew = value
                         }
-                        Line_ {}
-                        Option {
-                            label: plume.t.ornis_auto
-                            hint: plume.t.ornis_auto_hint
-                            checked: ornis.autoSummary
-                            onToggled: value => ornis.autoSummary = value
-                        }
                     }
                     Heading { text: plume.t.settings_list }
                     Group {
@@ -532,6 +526,126 @@ Popup {
                             Label_ { hint: plume.t.autoreply_lead }
                             OButton { iconName: "reply"; text: plume.t.autoreply; onClicked: mail.openAutoreply() }
                         }
+                    }
+                }
+            }
+
+            // ---- Courrier: Ornis (its aids, how I write to each) ----------------------------------------------
+            Page {
+                key: "ornis"
+                ColumnLayout {
+                    spacing: 12
+                    Heading { text: OrnisMail.t("setOrnis"); Layout.topMargin: 0 }
+                    Group {
+                        Repeater {
+                            model: OrnisMail.aidList
+                            ColumnLayout {
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                spacing: 14
+                                Line_ { visible: index > 0 }
+                                Option {
+                                    objectName: "set_" + modelData[0]
+                                    label: OrnisMail.t("aid_" + modelData[0])
+                                    hint: OrnisMail.t("aid_" + modelData[0] + "_d")
+                                    checked: OrnisMail.aid(modelData[0])
+                                    onToggled: value => OrnisMail.setAid(modelData[0], value)
+                                }
+                            }
+                        }
+                    }
+                    Lead { text: OrnisMail.t("aidsPrivacy") }
+                    // people Ornis never reads by itself: an address, or a whole domain
+                    Heading { text: OrnisMail.t("neverRead") }
+                    Lead { text: OrnisMail.t("neverHint") }
+                    Group {
+                        id: never
+                        property string wrong
+                        function add() {
+                            const more = OrnisMail.rules.parseNever(neverField.text)
+                            wrong = more.length ? "" : OrnisMail.t("neverBad")
+                            if (more.length) { OrnisMail.setNever(OrnisMail.never.concat(more)); neverField.text = "" }
+                            neverField.forceActiveFocus()
+                        }
+                        Repeater {
+                            model: OrnisMail.never
+                            RowLayout {
+                                required property string modelData
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Icon { name: "eyeOff"; size: 16; color: dialog.c.muted }
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: modelData.charAt(0) === "@" ? OrnisMail.t("neverDomain", { d: modelData.slice(1) }) : modelData; elide: Text.ElideMiddle; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dialog.c.text }
+                                OButton { kind: "quiet"; height_: 28; implicitWidth: 28; iconName: "close"; iconSize: 11; tip: OrnisMail.t("neverRemove"); onClicked: OrnisMail.setNever(OrnisMail.never.filter(x => x !== modelData)) }
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            OTextField { id: neverField; objectName: "neverField"; Layout.fillWidth: true; placeholderText: OrnisMail.t("neverPh"); onAccepted: never.add(); onTextChanged: never.wrong = "" }
+                            OButton { text: OrnisMail.t("neverAdd"); enabled: neverField.text.trim() !== ""; onClicked: never.add() }
+                        }
+                        Text { textFormat: Text.PlainText; visible: never.wrong !== ""; Layout.fillWidth: true; text: never.wrong; wrapMode: Text.Wrap; font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: dialog.c.danger; Accessible.role: Accessible.AlertMessage; Accessible.name: text }
+                    }
+                    // « Je lis cette langue », « Je connais ce compte »: to take back
+                    Heading { visible: learned.visible; text: OrnisMail.t("learned") }
+                    Lead { visible: learned.visible; text: OrnisMail.t("learnedHint") }
+                    Group {
+                        id: learned
+                        objectName: "ornisLearned"
+                        readonly property int ribs: OrnisMail.ribs.length
+                        visible: OrnisMail.reads.length > 0 || ribs > 0
+                        Repeater {
+                            model: OrnisMail.reads.concat(learned.ribs ? [""] : [])
+                            RowLayout {
+                                required property string modelData
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Icon { name: modelData ? "globe" : "check"; size: 16; color: dialog.c.muted }
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: modelData ? OrnisMail.t("learnedLang", { l: OrnisMail.langName(modelData) }) : OrnisMail.n("learnedRib", learned.ribs); elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 14; color: dialog.c.text }
+                                OButton { objectName: "learnedLess"; kind: "quiet"; height_: 28; implicitWidth: 28; iconName: "close"; iconSize: 11; tip: OrnisMail.t("neverRemove"); onClicked: modelData ? OrnisMail.readsLang(modelData, false) : mailornis.forgetRibs() }
+                            }
+                        }
+                    }
+                    Heading { visible: tones.shown; text: OrnisMail.t("tones") }
+                    Lead { visible: tones.shown; text: OrnisMail.t(tones.list.length ? "tonesHint" : "tonesNone") }
+                    Group {
+                        id: tones
+                        readonly property var list: OrnisMail.plain(mailornis.toneList) || []
+                        readonly property bool shown: OrnisMail.aid("tone") || list.length > 0
+                        visible: list.length > 0
+                        Repeater {
+                            model: tones.list
+                            AbstractButton {
+                                id: tone
+                                required property var modelData
+                                readonly property string who: modelData.key === "*" ? OrnisMail.t("toneYours") : modelData.card.label || modelData.key.split(",").join(", ")
+                                readonly property var names: OrnisMail.toneNames(modelData.key, modelData.card.label || "")
+                                Layout.fillWidth: true
+                                Layout.margins: -6
+                                implicitHeight: 48
+                                hoverEnabled: true
+                                Accessible.name: who
+                                onClicked: toneSheet.show_(modelData.box, modelData.key, who)
+                                background: Rectangle { radius: 8; color: tone.hovered ? dialog.c.hover : "transparent"; border.width: tone.visualFocus ? 2 : 0; border.color: dialog.c.saffron }
+                                contentItem: RowLayout {
+                                    spacing: 10
+                                    Icon { Layout.leftMargin: 6; name: tone.modelData.key.indexOf(",") > 0 ? "people" : "user"; size: 17; color: dialog.c.accent }
+                                    Label_ {
+                                        label: tone.who
+                                        hint: [tone.modelData.card.address, OrnisMail.toneShown(tone.modelData.card.greeting, tone.names), OrnisMail.toneShown(tone.modelData.card.closing, tone.names)]
+                                              .map(x => String(x || "").replace(/,\s*$/, "")).filter(x => x).join(" · ") + (tone.modelData.here ? "  ·  " + plume.t.ornis_tone_here : "")
+                                    }
+                                    Icon { Layout.rightMargin: 6; name: "chevronRight"; size: 14; color: dialog.c.faint }
+                                }
+                            }
+                        }
+                    }
+                    OButton {
+                        visible: tones.list.length > 0
+                        kind: "quiet"; danger: true; iconName: "trash"; text: OrnisMail.t("tonesForget")
+                        onClicked: forget.ask(OrnisMail.t("tonesForget"), OrnisMail.t("tonesForgetText"),
+                                              [{ id: "cancel", text: plume.t.cancel }, { id: "go", text: OrnisMail.t("tonesForget"), kind: "danger" }], () => mailornis.forgetTones())
                     }
                 }
             }

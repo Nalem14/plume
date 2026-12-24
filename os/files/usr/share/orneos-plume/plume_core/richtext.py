@@ -17,7 +17,7 @@ from PySide6.QtGui import (QColor, QTextBlockFormat, QGuiApplication, QImage, QT
 from PySide6.QtQuick import QQuickTextDocument
 
 import system
-from plume_core import mime
+from plume_core import mdtext, mime
 
 # Pictures pasted in the composer (and those of a reopened draft) wait here as files: the editor shows them,
 # and mime.build reads them from here only, as parts of the message. A week is kept, for drafts left open.
@@ -537,3 +537,27 @@ class RichText(QObject):
     def export(self, handle):
         doc = _document(handle)
         return {"html": html_of(doc), "text": text_of(doc)}
+
+    # ---- Ornis reads and writes it (mdtext.py) ----------------------------------------------------------------
+    @Slot(QQuickTextDocument, result=str)
+    def markdown(self, handle):
+        return mdtext.markdown(_document(handle))
+
+    @Slot(QQuickTextDocument, int, int, result="QVariantMap")
+    def selected(self, handle, start, end):
+        """{md, before, passage, after} of a selection, or {}"""
+        return mdtext.selection(_document(handle), min(start, end), max(start, end))
+
+    @Slot(QQuickTextDocument, str, result="QVariantList")
+    def writeMarkdown(self, handle, text):
+        """Only the lines that changed are written, one step of « Annuler »; [start, end] of what is new, or []"""
+        return list(mdtext.write(_document(handle), text) or [])
+
+    @Slot(QQuickTextDocument, result=int)
+    def spot(self, handle):
+        return mdtext.spot(_document(handle))
+
+    @Slot(QQuickTextDocument, int, str, result="QVariantMap")
+    def say(self, handle, position, text):
+        words, at = mdtext.say(_document(handle), position, text)
+        return {"words": words, "at": at}

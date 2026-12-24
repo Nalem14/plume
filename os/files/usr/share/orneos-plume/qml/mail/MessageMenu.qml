@@ -14,6 +14,7 @@ OMenu {
     property var tags: []
     property string box: "orneos"
     property string role
+    property var sender: ({})                 // {name, email}, when it is one message
     property bool full: true
     property var hidden: ({})                 // the reader: its buttons that did not fit (Reader.barHidden), here instead
     property int attachments: 0               // the reader: « Tout enregistrer » when there are some
@@ -33,6 +34,7 @@ OMenu {
         messageId = info.messageId; seen = !!info.seen; flagged = !!info.flagged
         tags = Array.from(info.tags || []); box = info.box === undefined ? "orneos" : info.box; role = info.role || ""
         ids = Array.from(info.ids || [])
+        sender = info.sender || ({})
         parent = anchor
         x = px; y = py
         open()
@@ -117,6 +119,15 @@ OMenu {
             text: plume.t["follow_menu_" + modelData]; iconName: "bell"
             onTriggered: mail.addFollowUp(root.messageId, modelData)
         }
+    }
+    // this person, never read by Ornis by itself (a whole domain: changed in the settings)
+    OMenuItem {
+        readonly property string at: String(root.sender.email || "").toLowerCase()
+        readonly property bool out: OrnisMail.never.indexOf(at) >= 0
+        visible: !root.many && at !== "" && !OrnisMail.mine(at) && OrnisMail.aidList.some(a => OrnisMail.aid(a[0])) && (out || !OrnisMail.neverRead([at]))
+        text: visible ? OrnisMail.t(out ? "neverOff" : "neverPut", { n: root.sender.name || at }) : ""
+        iconName: out ? "ornis" : "eyeOff"
+        onTriggered: { OrnisMail.setNever(out ? OrnisMail.never.filter(x => x !== at) : OrnisMail.never.concat([at])); plume.toast(OrnisMail.t("saved")) }
     }
     OMenuItem {
         text: plume.t.link_copy; iconName: "link"

@@ -46,10 +46,10 @@ MODULES = ("mail", "calendar", "contacts")
 # On Orneos OS each of the three is its own app (an edition: Courrier, Agenda, Contacts, `plume --edition=mail`):
 # one module, no rail; what belongs to another module opens that app (system.launch).
 # small preferences of the window (the mail and Ornis ones live with their module)
-PREFS = {"mail_advance": True, "mail_confirm": True, "ornis_asked": False, "ornis_panel": False,
+PREFS = {"mail_advance": True, "mail_confirm": True, "ornis_panel": False,
          # Courrier: seconds before an opened message counts as read (0: at once), a warning when the text speaks
          # of an attachment and there is none
-         "mail_read_delay": 0, "mail_attach_check": True, "mail_smart_from": True, "mail_spell": True, "mail_zoom": 100, "composer_size": [780, 660],
+         "mail_read_delay": 0, "mail_attach_check": True, "mail_smart_from": True, "mail_spell": True, "mail_zoom": 100, "mail_board_folded": False, "mail_letters_open": False, "composer_size": [860, 720],
          # Agenda: the view it opens on, the hour its grid shows first, a new event's length (minutes), reminder
          # and calendar (-1: the last one used, 0: the cloud's « Personnel »), the tasks of Tâches shown on their day
          "cal_view": "week", "cal_day_start": 7, "cal_duration": 60, "cal_reminder": "10", "cal_default": -1,
@@ -624,6 +624,21 @@ class Plume(QObject):
     def addTaskFromMail(self, subject, message_id):
         """« Créer une tâche » on a mail: the dialog, with the mail linked (a click on it in Tâches opens it here)."""
         return self.addTaskFromLink(subject, links.mail_url(message_id) if message_id else "")
+
+    @Slot(str, str, str, str)
+    @Slot(str, str, str, str, str)
+    def addTaskFromPassage(self, title, due, subject, message_id, notes=""):
+        """What Ornis found to do in a mail (« Envoyer le plan », « 2027-01-04 »), or a passage picked in it (its words
+        in the notes): the same dialog, with its date"""
+        if not system.has_app("tasks"):
+            self.toast.emit(self._t["app_missing"])
+            return
+        self.taskProposed.emit({"title": title.strip(), "due": due, "linkTitle": subject.strip(), "notes": notes,
+                                "url": links.mail_url(message_id) if message_id else ""})
+
+    @Slot(str, result=str)
+    def mailLink(self, message_id):
+        return links.mail_url(message_id) if message_id else ""
 
     @Slot(result="QVariantMap")
     def taskLists(self):

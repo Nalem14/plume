@@ -1,5 +1,5 @@
 // One short line at the bottom of the window (sync problems, sending, imports), with an optional action
-// ("Undo"). Gone after a few seconds, later for a long text; the pointer on it keeps it there while one reads.
+// ("Undo"), and a second one that refuses. Gone after a few seconds, later for a long text; the pointer on it keeps it there while one reads.
 // A line that can still be undone is never replaced by a plain one: the plain one comes above it. Ctrl+Z does
 // what « Annuler » says, unless a text is being written (or undoKeys: false, a view that has its own Ctrl+Z).
 import QtQuick
@@ -17,13 +17,15 @@ Item {
     readonly property var action: withAction.fn
     readonly property bool shown: withAction.shown || plain.shown
 
-    function show(text, label, fn, seconds) {
+    function show(text, label, fn, seconds, other, otherFn) {
         text = String(text || "")
         message = text
         actionText = label || ""
         const line = label ? withAction : plain
-        line.say(text, label || "", fn || null, seconds || Math.min(12, Math.max(5, text.length / 14)))
+        line.say(text, label || "", fn || null, seconds || Math.min(12, Math.max(5, text.length / 14)), label && other || "", otherFn || null)
     }
+    // « Enregistrement… » leaves when what it announced is there: only if it is still the line shown
+    function drop(text) { if (plain.shown && plain.text === text) plain.close() }
     function hide() { withAction.close(); plain.close() }
 
     anchors.horizontalCenter: parent.horizontalCenter
@@ -49,17 +51,19 @@ Item {
         property string text
         property string label
         property var fn: null
+        property string other
+        property var otherFn: null
         property bool shown: false
         property real lift: 0
         readonly property bool undoes: shown && label !== "" && label === app.t.undo
-        function say(what, label_, fn_, seconds) {
-            text = what; label = label_; fn = fn_
+        function say(what, label_, fn_, seconds, other_, otherFn_) {
+            text = what; label = label_; fn = fn_; other = other_; otherFn = otherFn_
             timer.interval = seconds * 1000
             shown = true
             if (!(over.hovered && label === "")) timer.restart()
         }
         function close() { shown = false; timer.stop() }
-        function run() { const f = fn; close(); if (f) f() }
+        function run(second) { const f = second === true ? otherFn : fn; close(); if (f) f() }
 
         anchors.horizontalCenter: parent.horizontalCenter
         width: row.implicitWidth + 40
@@ -95,7 +99,7 @@ Item {
                     id: words
                     textFormat: Text.PlainText
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Math.ceil(Math.min(implicitWidth, toast.width - 40 - (act.visible ? act.width + row.spacing : 0)))
+                    width: Math.ceil(Math.min(implicitWidth, toast.width - 40 - (act.visible ? act.width + row.spacing : 0) - (no.visible ? no.width + row.spacing : 0)))
                     text: line.text
                     wrapMode: Text.Wrap
                     maximumLineCount: 3
@@ -138,6 +142,28 @@ Item {
                                 color: theme.dark ? "#3D4C66" : "#C9D3EC"
                             }
                         }
+                    }
+                }
+                AbstractButton {
+                    id: no
+                    visible: line.other !== ""
+                    anchors.verticalCenter: parent.verticalCenter
+                    implicitWidth: noText.implicitWidth + 16; implicitHeight: 30
+                    hoverEnabled: true
+                    focusPolicy: Qt.TabFocus
+                    Accessible.name: line.other
+                    onClicked: line.run(true)
+                    background: Rectangle {
+                        radius: 6; color: no.hovered ? (theme.dark ? "#C9D3EC" : "#1E3A66") : "transparent"
+                        border.width: no.visualFocus ? 2 : 0; border.color: toast.c.saffron
+                    }
+                    contentItem: Text {
+                        id: noText
+                        textFormat: Text.PlainText
+                        text: line.other
+                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                        font.family: "Schibsted Grotesk"; font.pixelSize: 14
+                        color: theme.dark ? "#3D4C66" : "#C9D3EC"
                     }
                 }
             }

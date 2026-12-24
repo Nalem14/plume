@@ -42,7 +42,7 @@ a = Analysis(
     excludes=["tkinter", "PIL", "PySide6.Qt3DCore", "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtGraphs",
               "PySide6.QtBluetooth", "PySide6.QtSensors", "PySide6.QtSerialPort",
               "PySide6.QtDesigner", "PySide6.QtHelp",
-              "PySide6.QtSql", "PySide6.QtTest", "PySide6.QtPdf", "PySide6.QtRemoteObjects", "PySide6.QtScxml"],
+              "PySide6.QtSql", "PySide6.QtTest", "PySide6.QtRemoteObjects", "PySide6.QtScxml"],
     noarchive=False,
 )
 # the apps run from their files (datas), as on Orneos OS
@@ -55,7 +55,7 @@ a.pure = [entry for entry in a.pure if entry[0].split(".")[0] not in TOPS]
 # and macOS (QtX.framework).
 UNUSED = ("3D|Quick3D|Graphs|Charts|DataVisualization|SpatialAudio|VirtualKeyboard"
           "|Sensors|Scxml|StateMachine|RemoteObjects|Test|QuickTest|WaylandCompositor|WebView|Bluetooth"
-          "|Nfc|SerialPort|SerialBus|Designer|UiTools|Help|Sql|ShaderTools|Pdf|PdfQuick|LabsStyleKit|HttpServer|QmlLocalStorage"
+          "|Nfc|SerialPort|SerialBus|Designer|UiTools|Help|Sql|ShaderTools|PdfQuick|PdfWidgets|LabsStyleKit|HttpServer|QmlLocalStorage"
           "|QuickControls2(?:Material|Universal|Imagine|FluentWinUI3)\\w*")
 DROP = re.compile(
     rf"(?:^|[/\\])(?:lib)?Qt6?(?:{UNUSED})\w*(?:\.|[/\\]|$)"
@@ -65,7 +65,7 @@ DROP = re.compile(
     rf"|FluentWinUI3|designer))(?:[/\\]|$)"
     rf"|[/\\]plugins[/\\](?:qmltooling|designer|sqldrivers|sensors|canbus"
     rf"|renderers|sceneparsers|assetimporters|virtualkeyboard)(?:[/\\]|$)"
-    # the PDF image plugin (QtPdf is left out), GTK's theme (needs GTK, Qt does without)
+    # the PDF image plugin (a PDF is only read, for its words: ornis_pdf_text.py), GTK's theme (needs GTK, Qt does without)
     rf"|[/\\](?:imageformats[/\\](?:lib)?qpdf|platformthemes[/\\](?:lib)?qgtk3)\w*\."
     , re.I)
 # a file inside a framework that stays (macOS): never removed, the framework's signature seals all its files

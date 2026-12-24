@@ -195,6 +195,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         contentWidth: availableWidth
+        clip: true                              // what is scrolled away does not show under the bars around it
         Column {
             width: scroller.availableWidth
             TextArea {

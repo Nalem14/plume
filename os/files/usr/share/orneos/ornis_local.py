@@ -168,6 +168,9 @@ def dispatch_helper():
     if name == 'code-hook':                  # Ornis Code's post_tool hook (ornis_code_hook): long outputs to .ornis/tmp
         import ornis_code_hook
         raise SystemExit(ornis_code_hook.main())
+    if name == 'pdf-text':                   # the words of a PDF (Courrier: the bank details of an invoice)
+        import ornis_pdf_text
+        raise SystemExit(ornis_pdf_text.main())
     if name == 'mcp-pipe':                   # a stdio MCP server of the person, its images kept for the model
         import ornis_mcp_pipe
         raise SystemExit(ornis_mcp_pipe.main())

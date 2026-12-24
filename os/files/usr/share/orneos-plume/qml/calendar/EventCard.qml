@@ -7,6 +7,7 @@ import QtQuick.Layouts
 import "../components"
 import "../components/colors.js" as Colors
 import "../components/dates.js" as D
+import "../mail"
 import "repeat.js" as R
 
 Popup {
@@ -15,6 +16,8 @@ Popup {
     signal editRequested(var info)
     signal deleteRequested(var info)
     signal duplicateRequested(var info)
+    signal prepareRequested(var event)
+    property var meeting: null           // to prepare: with someone, not over (Courrier: MeetingPrep)
     property bool allGuests: false
     property point anchorPoint
     property real anchorWidth
@@ -26,6 +29,9 @@ Popup {
         if (!info.eventId)
             return
         allGuests = false
+        const near = new Date(info.end).getTime() > Date.now() && new Date(info.start).getTime() < Date.now() + 60 * 86400000
+        meeting = near && others.length > 0 && plume.modules.indexOf("mail") >= 0 && mail.state === "ready"
+                  ? OrnisMail.events().find(e => e.eventId === occ.eventId && e.rid === occ.rid && e.people.length > 0) || null : null
         anchorPoint = anchorItem.mapToItem(Overlay.overlay, 0, 0)
         anchorWidth = anchorItem.width
         place()
@@ -216,6 +222,13 @@ Popup {
                 iconName: "video"
                 text: card.info.meetName ? plume.t.join_on.replace("%1", card.info.meetName) : plume.t.join_meet
                 onClicked: { plume.openUrl(card.info.meet); card.close() }
+            }
+            OButton {
+                objectName: "eventPrepare"
+                visible: !!card.meeting
+                iconName: "ornis"
+                text: OrnisMail.t("prepare")
+                onClicked: { const m = card.meeting; card.close(); card.prepareRequested(m) }
             }
             // the mails, notes, tasks it is linked to: a line each, opened by a click (never their address as text)
             Repeater {

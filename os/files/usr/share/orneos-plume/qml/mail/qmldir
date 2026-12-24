@@ -1,0 +1,2 @@
+singleton OrnisMail 1.0 OrnisMail.qml
+singleton OrnisWaiting 1.0 OrnisWaiting.qml
