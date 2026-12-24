@@ -140,7 +140,7 @@ Item {
     function send() {
         const text = input.text.trim()
         historyBack = 0
-        if (!text) return                       // while Ornis works, it waits and goes after the turn (as in Claude Code)
+        if (!text && code.attachments.length === 0) return   // an image alone goes too; while Ornis works, it waits and goes after the turn (as in Claude Code)
         mentionPopup.close()
         code.send(text)
         input.text = ""
@@ -1247,7 +1247,7 @@ Item {
                     }
                     SendButton {                 // send; while Ornis works, stop, or with a text written, send it after (as Entrée)
                         objectName: "codeAction"
-                        readonly property bool written: input.text.trim() !== ""
+                        readonly property bool written: input.text.trim() !== "" || code.attachments.length > 0
                         Layout.alignment: Qt.AlignVCenter
                         stopping: code.busy && !written
                         waiting: code.busy && written

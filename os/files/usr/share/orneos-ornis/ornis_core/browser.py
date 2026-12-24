@@ -672,7 +672,7 @@ class Browser(QObject):
                 return "Error: no image of the page (try again once it has loaded)."
             state = self.call(owner, "state", {})
             size = f"{state.get('devW')}×{state.get('devH')}" if state.get("devW") else "the browser's size"
-            return f"Saved: {path}\nThe image of the page ({size}) follows: look at the rendering itself."
+            return f"Saved: {path}\nThe image of the page ({size}) follows: look at the rendering itself.{_mark(path)}"
         if name == "browser_upload":
             path = Path(str(a.get("path") or "")).expanduser()
             if not path.is_file():
@@ -853,6 +853,16 @@ class Browser(QObject):
 
 
 SHOT_MAX = 1400                # the image given to the model: no wider than this (a large screen is scaled down)
+
+
+def _mark(path) -> str:
+    """The screenshot for the model (ornis_code_images): Vibe gives it only the text of a tool's result."""
+    try:
+        import ornis_code_images  # noqa: PLC0415
+        mark = ornis_code_images.keep(Path(path).read_bytes())
+    except Exception:  # noqa: BLE001
+        return ""
+    return "\n" + mark if mark else ""
 
 
 def _image_of(text: str):

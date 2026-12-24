@@ -548,6 +548,23 @@ def files(event: dict, answer: dict | None) -> dict | None:
     return answer
 
 
+def picture(event: dict) -> dict | None:
+    """post_tool: read_file on a picture gives its bytes as text; the model gets the picture (ornis_code_images)."""
+    tool = str(event.get("tool_name") or "").rsplit(".", 1)[-1]
+    target = _target(event) if tool == "read_file" and event.get("tool_status") == "success" else ""
+    if not target or not os.environ.get("ORNIS_IMAGES"):
+        return None
+    here = os.path.dirname(os.path.abspath(__file__))       # run with -I: its own folder is not looked in
+    if here not in sys.path:
+        sys.path.append(here)
+    import ornis_code_images as images  # noqa: PLC0415
+    if not target.lower().endswith(images.SUFFIXES) or os.path.getsize(target) > images.MAX_FILE:
+        return None
+    with open(target, "rb") as f:
+        mark = images.keep(f.read())
+    return {"decision": "deny", "reason": f"The image {target}, as you see it:\n{mark}"} if mark else None
+
+
 def _read() -> str:
     """stdin, also when Python has none: packaged Plume for Windows is a windowed program (sys.stdin is None there),
     but the pipe Vibe gives is still file descriptor 0."""
@@ -588,7 +605,12 @@ def main() -> int:
         if event.get("hook_event_name") != "post_tool":
             return 0
         count(event)
-        answer = steer(event, progress(event, files(event, watch(event, handle(event)))))
+        answer = watch(event, handle(event))
+        try:
+            seen = picture(event)
+        except Exception:  # noqa: BLE001 - the result stays as it was, the rest of the hook still runs
+            seen = None
+        answer = steer(event, progress(event, seen or files(event, answer)))
         if answer:
             _write(json.dumps(answer, ensure_ascii=False))
     except Exception:  # noqa: BLE001

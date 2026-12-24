@@ -696,6 +696,8 @@ temperature = 0.2
 # the gateway's model (DeepSeek V4.1 Flash) reasons: shown in the view as Ornis's thoughts, as in the Discussion
 thinking = "{reasoning}"
 max_context_length = 256000
+# it sees images; unsaid, Vibe sends the word « [Image] » in place of each one (every image until 24/12)
+supports_images = true
 """
     (root / "config.toml").write_text(config, encoding="utf-8")
     (root / "hooks.toml").write_text(HOOKS.format(command=json.dumps(hook_command())), encoding="utf-8")
@@ -1373,6 +1375,22 @@ class Agent:
         local = "127.0.0.1,localhost,::1"
         for key in ("NO_PROXY", "no_proxy"):
             env[key] = ",".join(x for x in (env.get(key, ""), local) if x)
+        # the model through this process, which puts back the images of the tools (ornis_code_images); in this agent's
+        # environment, not in its config: another Ornis of the computer shares that file, with another port
+        env.pop("ORNIS_IMAGES", None)
+        env.pop("VIBE_PROVIDERS", None)
+        try:
+            import ornis_code_images  # noqa: PLC0415
+            import ornis_mcp_http  # noqa: PLC0415
+            relay = ornis_mcp_http.model_url(gateway_url)
+            if relay:
+                env["VIBE_PROVIDERS"] = json.dumps([{
+                    "name": "orneos", "api_base": relay, "api_key_env_var": "ORNEOS_CODE_TOKEN", "backend": "generic",
+                    "api_style": "openai", "extra_headers": {"X-Ornis-Surface": "bot" if self.bot else "code"}}])
+                env["ORNIS_IMAGES"] = str(ornis_code_images.folder())
+                ornis_code_images.clean()
+        except Exception:  # noqa: BLE001 - Vibe asks the gateway itself
+            pass
         argv = wrap([str(exe)], self.folder, self.bot) if sandbox else [str(exe)]
         flags = subprocess.CREATE_NO_WINDOW if system.WINDOWS else 0
         self._lock = threading.Lock()
@@ -1606,20 +1624,75 @@ def text_block(text: str) -> dict:
 
 
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
-MAX_IMAGE = 8 * 1024 * 1024
+MAX_IMAGE = 40 * 1024 * 1024       # a file larger than this is not opened: its path is given instead
+IMAGE_SIDE = 2000                 # what goes to the model: no side longer than this, IMAGE_BYTES at most. An image stays in
+IMAGE_BYTES = 1024 * 1024         # the thread and leaves again at each step
+MAX_IMAGES = 8                    # per message: Vibe refuses the whole message past this (vibe/utils/images.py)
 
 
 def image_block(path: Path) -> dict | None:
-    """An image joined to the message, given to the model itself (a screenshot of a bug, a mock-up); None if too big."""
+    """An image joined to the message, given to the model itself (a screenshot of a bug, a mock-up), made smaller when
+    it is large; None when it cannot be read as an image (its path is given instead)."""
     import base64  # noqa: PLC0415
     path = Path(path)
-    mime = IMAGE_TYPES.get(path.suffix.lower())
+    if path.suffix.lower() not in IMAGE_TYPES:
+        return None
     try:
-        if not mime or path.stat().st_size > MAX_IMAGE:
+        if path.stat().st_size > MAX_IMAGE:
             return None
-        return {"type": "image", "mimeType": mime, "data": base64.b64encode(path.read_bytes()).decode()}
+        raw = path.read_bytes()
     except OSError:
         return None
+    mime, data = _fit_image(raw)
+    return {"type": "image", "mimeType": mime, "data": base64.b64encode(data).decode()} if data else None
+
+
+def _fit_image(raw: bytes) -> tuple[str, bytes]:
+    """(type, bytes) within IMAGE_SIDE and IMAGE_BYTES; ("", b"") when it is no image. The type is read in the content:
+    a photo named .png that is a JPEG would be refused by the model, at every later step of the thread too."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QImage, QImageIOHandler, QImageReader, QPainter  # noqa: PLC0415
+    source = QByteArray(raw)
+    buf = QBuffer(source)
+    buf.open(QIODevice.OpenModeFlag.ReadOnly)
+    reader = QImageReader(buf)
+    reader.setDecideFormatFromContent(True)
+    reader.setAutoTransform(True)                # a phone's photo, the right way up
+    kind = bytes(reader.format()).decode("ascii", "replace")
+    turned = reader.transformation() != QImageIOHandler.Transformation.TransformationNone
+    image = reader.read()
+    if image.isNull():
+        return "", b""
+    mime = {"png": "image/png", "jpeg": "image/jpeg", "jpg": "image/jpeg", "webp": "image/webp"}.get(kind, "")
+    if mime and not turned and len(raw) <= IMAGE_BYTES and max(image.width(), image.height()) <= IMAGE_SIDE:
+        return mime, raw
+
+    def saved(picture, fmt, quality=-1) -> bytes:
+        out = QByteArray()
+        target = QBuffer(out)
+        target.open(QIODevice.OpenModeFlag.WriteOnly)
+        ok = picture.save(target, fmt, quality)
+        target.close()
+        return bytes(out) if ok else b""
+
+    if max(image.width(), image.height()) > IMAGE_SIDE:
+        image = image.scaled(IMAGE_SIDE, IMAGE_SIDE, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+    if kind not in ("jpeg", "jpg"):              # a screenshot stays sharp when it fits
+        data = saved(image, "PNG")
+        if data and len(data) <= IMAGE_BYTES:
+            return "image/png", data
+    flat = QImage(image.size(), QImage.Format.Format_RGB32)      # JPEG has no transparency: on white, not on black
+    flat.fill(Qt.GlobalColor.white)
+    painter = QPainter(flat)
+    painter.drawImage(0, 0, image)
+    painter.end()
+    data = b""
+    for quality in (88, 75, 55):
+        data = saved(flat, "JPEG", quality)
+        if data and len(data) <= IMAGE_BYTES:
+            break
+    return ("image/jpeg", data) if data else ("", b"")
 
 
 def _usable_python() -> str | None:

@@ -1521,13 +1521,29 @@ class CodeChat(QObject):
         return note
 
     @staticmethod
-    def _file_blocks(text: str, attachments: list, folder: str) -> list[dict]:
-        """The files joined (an image as an image), then those named with @ in the message."""
-        blocks, seen = [], set()
+    def _file_blocks(text: str, attachments: list, folder: str, bot: str = "") -> list[dict]:
+        """The files joined and, for a bot, the images sent in Meet (an image as an image: the model sees it, not only
+        its path), then those named with @ in the message."""
+        blocks, seen, images = [], set(), 0
+
+        def picture(path):
+            nonlocal images
+            block = ornis_code.image_block(Path(path)) if images < ornis_code.MAX_IMAGES else None
+            images += block is not None
+            return block
         for a in attachments:
             seen.add(a["path"])
-            image = ornis_code.image_block(Path(a["path"])) if not a.get("dir") else None
-            blocks.append(image or ornis_code.file_block(Path(a["path"])))
+            blocks.append((None if a.get("dir") else picture(a["path"])) or ornis_code.file_block(Path(a["path"])))
+        if bot and text.startswith("[Meet ·"):
+            try:
+                import ornis_gateway  # noqa: PLC0415
+                for path in ornis_gateway.images_in(text, bot):
+                    block = picture(path) if str(path) not in seen else None
+                    if block:
+                        seen.add(str(path))
+                        blocks.append(block)
+            except Exception:  # noqa: BLE001 - the turn still goes, with the paths
+                pass
         for name in mentioned(text):
             try:
                 path = (Path(folder) / name).resolve()
@@ -1536,7 +1552,7 @@ class CodeChat(QObject):
                 continue
             if inside and str(path) not in seen:
                 seen.add(str(path))
-                blocks.append(ornis_code.file_block(path))
+                blocks.append((picture(path) if path.is_file() else None) or ornis_code.file_block(path))
         return blocks
 
     def _blocks(self, text: str, note: str, attachments: list, first: bool, folder: str) -> list[dict]:
@@ -1561,19 +1577,7 @@ class CodeChat(QObject):
               and int(self._usage.get("used") or 0) >= ornis_code.compact_at(self._bot) * FLUSH_AT):
             self._flushed = True                 # once until the next summary (lot 2 of the harness plan)
             head += MEMORY_NOTE
-        blocks = [ornis_code.text_block(note + head + text)] + self._file_blocks(text, attachments, folder)
-        seen = {str(a["path"]) for a in attachments}
-        if self._bot and text.startswith("[Meet ·"):     # an image sent in Meet: the model sees it, not only its path
-            try:
-                import ornis_gateway  # noqa: PLC0415
-                for path in ornis_gateway.images_in(text, self._bot):
-                    image = ornis_code.image_block(path) if str(path) not in seen else None
-                    if image:
-                        seen.add(str(path))
-                        blocks.append(image)
-            except Exception:  # noqa: BLE001 - the turn still goes, with the paths
-                pass
-        return blocks
+        return [ornis_code.text_block(note + head + text)] + self._file_blocks(text, attachments, folder, self._bot)
 
     # ---- conversations ---------------------------------------------------------------------------------------------
     def _stash_bot(self, next_bot: str = ""):
@@ -2562,7 +2566,7 @@ class CodeChat(QObject):
                         pass
                 if bot and not text.startswith("/"):
                     head += _bot_turn_note(bot) + _bot_posts(bot)
-                blocks = [ornis_code.text_block(note + head + text)] + self._file_blocks(text, files, folder)
+                blocks = [ornis_code.text_block(note + head + text)] + self._file_blocks(text, files, folder, bot)
                 if not session:
                     created = agent.new_session()
                     session = created.get("sessionId", "")
@@ -2704,6 +2708,8 @@ class CodeChat(QObject):
     @Slot(str)
     def send(self, text):
         text = str(text or "").strip()
+        if not text and self._attachments:       # an image alone: it says enough
+            text = str(self._app._t.get("code_attached_only") or "")
         if not text:
             return
         if self._bot and not text.startswith(("[Bot message from", "[Scheduled Code task:", "[Group message in",

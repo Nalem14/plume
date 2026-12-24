@@ -23,6 +23,7 @@ _server: ThreadingHTTPServer | None = None
 _token = ""
 _base = ""
 _contexts: dict[str, dict] = {}     # key in /mcp/cron/<key> → {folder, lang, bot}: one shared server per session
+_relays: dict[str, str] = {}         # secret in /llm/<secret>/… → the gateway it stands for (ornis_code_images)
 _extra: dict = {}                    # servers the app hosts itself (the browser: ornis_core/browser.py), by name
 
 
@@ -44,6 +45,21 @@ def context_key(folder: str, lang: str = "fr", bot: str = "") -> str:
     with _lock:
         _contexts[key] = {"folder": folder, "lang": lang, "bot": bot}
     return key
+
+
+def model_url(gateway: str) -> str:
+    """The address Vibe asks in place of the gateway, so that the images of its tools reach the model
+    (ornis_code_images); "" when the bridge cannot run: Vibe then asks the gateway itself."""
+    gateway = str(gateway or "").rstrip("/")
+    bridge = ensure() if gateway.startswith("https://") else None
+    if not bridge:
+        return ""
+    with _lock:
+        key = next((k for k, v in _relays.items() if v == gateway), "")
+        if not key:
+            key = secrets.token_urlsafe(24)
+            _relays[key] = gateway
+    return f"{bridge['base'][:-len('/mcp')]}/llm/{key}/v1"
 
 
 def _dispatch(kind: str, msg: dict, key: str = "") -> dict | None:
@@ -123,7 +139,62 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._empty(405)
 
+    def _relay(self, gateway: str) -> None:
+        """One request of Vibe to the model: the images put back, then passed on; the answer as it comes."""
+        import urllib.error  # noqa: PLC0415
+        import urllib.request  # noqa: PLC0415
+        import ornis_code_images  # noqa: PLC0415
+        self.close_connection = True
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 64 * 1024 * 1024:
+            self._empty(400)
+            return
+        raw = self.rfile.read(length)
+        try:
+            raw = ornis_code_images.fill(raw)
+        except Exception:  # noqa: BLE001 - never a turn lost for an image
+            pass
+        headers = {k: v for k, v in self.headers.items()
+                   if k.lower() in ("authorization", "content-type", "accept", "user-agent") or k.lower().startswith("x-")}
+        request = urllib.request.Request(gateway + "/chat/completions", data=raw, method="POST", headers=headers)
+        try:
+            answer = urllib.request.urlopen(request, timeout=300)  # noqa: S310 - our gateway, https only
+        except urllib.error.HTTPError as error:            # refused (quota, plan…): Vibe gets it as it is
+            answer = error
+        except (OSError, ValueError) as error:
+            body = json.dumps({"error": {"message": f"gateway unreachable: {type(error).__name__}"}}).encode()
+            self.send_response(502)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        with answer:
+            self.send_response(answer.status)
+            for name in ("Content-Type", "Retry-After", "Cache-Control"):
+                if answer.headers.get(name):
+                    self.send_header(name, answer.headers[name])
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                while piece := answer.read1(65536):
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+            except Exception:  # noqa: BLE001 - one side left: no end is sent, Vibe sees an answer cut short
+                return
+
     def do_POST(self) -> None:  # noqa: N802
+        parts = urlparse(self.path).path.split("/")
+        if len(parts) == 6 and parts[1] == "llm" and parts[3:] == ["v1", "chat", "completions"]:
+            gateway = _relays.get(parts[2])
+            self.close_connection = True         # its body may stay unread
+            self._relay(gateway) if gateway else self._empty(404)
+            return
         if not self._check_auth():
             self._unauthorized()
             return
