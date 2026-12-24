@@ -309,10 +309,24 @@ class Connection:
                     raise
             else:
                 self.imap.login(user, password)
+        except (OSError, imaplib.IMAP4.abort) as error:     # the line went during the sign-in: nothing was refused
+            self._drop()
+            raise MailError("offline", type(error).__name__) from error
         except imaplib.IMAP4.error as error:
+            self._drop()
+            # « not now » (RFC 5530) is not « wrong password »: the one kept must not be forgotten for it
+            if re.search(r"\[(UNAVAILABLE|INUSE|LIMIT|SERVERBUG|CONTACTADMIN)\]|temporar", str(error), re.I):
+                raise MailError("offline", "NOT NOW") from error
             raise MailError("auth") from error
         self.caps = {c.upper() for c in self.imap.capabilities}
         self.selected = None
+
+    def _drop(self):
+        """Closes a session that is of no use, without waiting for an answer."""
+        try:
+            self.imap.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
 
     def close(self):
         try:
@@ -578,14 +592,63 @@ class Connection:
 
     def idle(self, seconds=600):
         """Wait for the server to report a change in the selected folder (True), or the timeout (False)."""
+        # Written here: imaplib only has idle() since Python 3.14 (Orneos OS), and Plume is packaged with 3.12. Until
+        # 24/12 it failed there at every try: a new sign-in every 5 seconds per mailbox, and no mail as it arrives.
+        # Read straight from the socket: imaplib's own file cannot be read again after a timeout.
+        sock = self.imap.sock
+        before = sock.gettimeout()
+        tag = self.imap._new_tag()
+        self.imap.tagged_commands.pop(tag, None)        # its answer is read here, not by imaplib
+        held, changed, said = b"", False, False
+        end = time.monotonic() + seconds
+
+        def line(until):
+            nonlocal held
+            while b"\r\n" not in held:
+                left = until - time.monotonic()
+                if left <= 0:
+                    return None
+                sock.settimeout(left)
+                try:
+                    data = sock.recv(8192)
+                except TimeoutError:
+                    return None
+                if not data:
+                    raise OSError("closed by the server")
+                held += data
+            got, held = held.split(b"\r\n", 1)
+            return got
         try:
-            with self.imap.idle(duration=seconds) as events:
-                for kind, _ in events:
-                    if kind in ("EXISTS", "EXPUNGE", "FETCH", "RECENT"):
-                        return True
-        except (imaplib.IMAP4.error, OSError) as error:
+            sock.settimeout(30)
+            sock.sendall(tag + b" IDLE\r\n")
+            while not changed:
+                got = line(end)
+                if got is None:
+                    break
+                if got.startswith(tag):                 # refused, or ended by the server
+                    raise MailError("server", "IDLE")
+                if got.startswith(b"+"):
+                    said = True
+                elif got.upper().startswith(b"* BYE"):
+                    raise OSError("BYE")
+                else:
+                    changed = re.match(rb"\* \d+ (EXISTS|EXPUNGE|FETCH|RECENT)\b", got, re.I) is not None
+            if not said and not changed:
+                raise OSError("no answer to IDLE")
+            sock.settimeout(30)
+            sock.sendall(b"DONE\r\n")
+            while True:                                  # what comes before the end of IDLE counts too
+                got = line(time.monotonic() + 30)
+                if got is None:
+                    raise OSError("no answer to DONE")
+                if got.startswith(tag):
+                    break
+                changed = changed or re.match(rb"\* \d+ (EXISTS|EXPUNGE|FETCH|RECENT)\b", got, re.I) is not None
+            sock.settimeout(before)
+        except (imaplib.IMAP4.error, OSError, ValueError) as error:
+            self._drop()
             raise MailError("offline", type(error).__name__) from error
-        return False
+        return changed
 
 
 def arrived(value):

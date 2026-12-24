@@ -64,6 +64,8 @@ sh tools/plume-ci.sh plume-test-essai    # un essai de HEAD (fichiers commités 
 
 `plume-ci.sh` compile d'abord tous les écrans avec le Qt des Mac Intel (6.9.3, plus ancien que partout ailleurs) :
 `sh os/tests/qt69/run.sh`, dix secondes. `public`, `long`… y sont des mots réservés : `objet["public"]`, jamais `objet.public`.
+Ce banc a aussi le Python des paquets (3.12, alors qu'Orneos OS a 3.14) : une fonction plus récente y manque sans bruit
+(24/12 : `imaplib` sans `idle()`, le courrier n'arrivait pas en direct et se reconnectait toutes les 5 s, depuis le 26/10).
 Une suite complète sur ce Qt : `BENCH=orneos-qt69 sh os/tests/tasks/run.sh` (ou `notes`).
 
 Chaque paquet passe `--self-test` : les vues des modules, Chromium (QtWebEngine), le trousseau et les polices.

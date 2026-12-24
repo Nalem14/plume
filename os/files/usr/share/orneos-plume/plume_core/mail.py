@@ -197,9 +197,34 @@ class Box:
         self.read_used = 0.0
         self.read_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"plume-{key}-read")
         self.idle_stop = threading.Event()
+        self.idle_conn = None               # the session that waits for new mail: closed at once with the mailbox
         self.important = 0
+        self.first = threading.Lock()       # the first sign-in is alone: the other sessions wait for its answer
+        self.proven = self.refused = None   # the password the server took, the one it refused
 
     def connect(self, timeout=30):
+        """A refused password is sent once, not by every session (list, reading, live mail, each start again): the
+        mail server bans an address after a few refusals, and the whole house loses its mail for a while."""
+        secret = self.password
+        if secret and secret == self.proven:
+            return self._open(timeout)
+        with self.first:
+            if secret and secret == self.refused:
+                raise imap.MailError("auth")
+            conn = self._open(timeout)
+            self.proven = secret
+            return conn
+
+    def _open(self, timeout):
+        secret = self.password
+        try:
+            return self._session(timeout)
+        except imap.MailError as error:
+            if error.kind == "auth":
+                self.proven, self.refused = None, secret
+            raise
+
+    def _session(self, timeout):
         if self.oauth:
             token = oauth.access_token(self.address, self.password)
             return imap.Connection(self.login, token, timeout=timeout, server=self.imap_server, xoauth2=True)
@@ -329,6 +354,8 @@ class Mail(QObject):
         self._state = "loading"
         self._account = store.get("mail_account") or {}
         self._device_tried = {}                 # (server, user) → when a device password was last asked
+        self._device_asking = None              # the account whose device password is on its way
+        self._loaded = None                     # the account whose mailbox is open (or being opened)
         self._device_gen = 0                    # bumped by « forget »: a device password still on its way is dropped
         self._boxes = {}
         self._oauth_apps = []                   # providers Plume can sign in with (their app is published)
@@ -400,9 +427,13 @@ class Mail(QObject):
     def _load_account(self):
         account = self._plume.account()
         if account is None:
+            self._loaded = None
             self._stop_all()
             self._set_state("noaccount")
             return
+        if account == self._loaded:     # only the person's name came (every start): the mailbox is not opened again
+            return
+        self._loaded = account
         server, user, password = account
         cache_owner = self._store.get("widget_mail_owner")
         if cache_owner != [server.rstrip("/"), user]:
@@ -474,11 +505,14 @@ class Mail(QObject):
         in DEVICE_RETRY: an old cloud, Dovecot not ready, offline (409, 503, error) → the password is asked as before."""
         account = self._plume.account()
         now = time.monotonic()
+        if account is not None and account == self._device_asking:
+            return                  # already on its way: its answer decides, the form does not show meanwhile
         # Agenda and Contacts of Orneos OS (passive) only read the wallet: Courrier makes the device password
         if account is None or self._passive or now - self._device_tried.get(account[:2], -DEVICE_RETRY) < DEVICE_RETRY:
             self._set_state("setup")
             return
         self._device_tried[account[:2]] = now
+        self._device_asking = account
         self._set_state("loading")
         address = self._account.get("address", "")
         gen = self._device_gen
@@ -500,6 +534,8 @@ class Mail(QObject):
                 _quiet(cloud.ocs, *account, f"{DEVICE_API}/{made}?format=json", "DELETE")
 
             def apply():
+                if self._device_asking == account and gen == self._device_gen:
+                    self._device_asking = None
                 if account != self._plume.account() or gen != self._device_gen:
                     return
                 if got is None:
@@ -533,6 +569,7 @@ class Mail(QObject):
 
     @Slot()
     def forgetPassword(self):
+        self._device_asking = None
         self._device_gen += 1            # a device password on its way is dropped (and removed in the cloud below)
         secrets.forget(self._account.get("address", ""))
         account = self._plume.account()
@@ -566,6 +603,9 @@ class Mail(QObject):
         if box is None:
             return
         box.idle_stop.set()
+        waiting, box.idle_conn = box.idle_conn, None
+        if waiting is not None:
+            waiting._drop()
         conn, box.conn = box.conn, None
         if conn is not None:
             box.pool.submit(conn.close)
@@ -1031,6 +1071,8 @@ class Mail(QObject):
     def _auth_failed(self, box):
         """The password changed (account settings, reset), or the provider no longer accepts the sign-in:
         asked again, once."""
+        if self._boxes.get(box.key) is not box:
+            return              # a session of a mailbox closed since: another session said it, or a new password is in
         if box.key == ORNEOS:
             self._stop_box(ORNEOS)
             tried = box.password
@@ -1627,11 +1669,12 @@ class Mail(QObject):
             at = next((i + 1 for i, f in enumerate(out) if f["role"] in ("inbox", "allinbox")), 0)
             out.insert(at, entry(id=OUTBOX, role="outbox", total=waiting, unseen=waiting, box="" if several else ORNEOS))
         # « En attente de réponse »: the messages sent with a reminder, its count those whose day came
+        # (with several mailboxes, at the top with the other views: between two folders it cut the mailbox in two)
         follows = self._mine_followups()
         if follows or self._folder_id == AWAITING:
             now = time.time()
             due = sum(1 for i in follows if i["due"] <= now)
-            at = next((i + 1 for i, f in enumerate(out) if f["role"] == "sent"), len(out))
+            at = next((i + 1 for i, f in enumerate(out) if f["role"] == ("flagged" if several else "sent")), len(out))
             out.insert(at, entry(id=AWAITING, role="awaiting", total=len(follows), unseen=due, box="" if several else ORNEOS))
         counts = {}
         for r in self._store.query("SELECT tags, seen FROM messages WHERE tags != ''"):
@@ -4174,22 +4217,36 @@ class Mail(QObject):
         stop = box.idle_stop
 
         def loop():
-            delay = 5
+            def look():
+                inbox = self._inbox_id(box.key)
+                self._job(lambda c, i=inbox: self._sync_folder(c, i, notify=True), box.key, quiet=True)
+            delay, again, told = 5, False, False
             while not stop.is_set():
                 try:
-                    conn = box.connect(timeout=60)
+                    conn = box.idle_conn = box.connect(timeout=60)
+                    # some servers only say it once signed in; without it, the look every 5 minutes is all there is
+                    if "IDLE" not in conn.caps and b"IDLE" not in b" ".join(
+                            x or b"" for x in conn.imap.capability()[1]).upper().split():
+                        conn.close()
+                        return
                     conn.select("INBOX", readonly=True)
-                    delay = 5
+                    if again:                       # what came while the line was down
+                        look()
                     while not stop.is_set():
+                        started = time.monotonic()
                         if conn.idle(300):
-                            inbox = self._inbox_id(box.key)
-                            self._job(lambda c, i=inbox: self._sync_folder(c, i, notify=True), box.key, quiet=True)
+                            look()
+                        if time.monotonic() - started > 60:
+                            delay = 5               # it holds: a later cut is tried again soon
                     conn.close()
                 except imap.MailError as error:
                     if error.kind == "auth":
                         return
-                except Exception:
-                    pass
+                except Exception as error:  # noqa: BLE001 - said once: silent, this one hid for two months
+                    if not told and not stop.is_set():
+                        told = True
+                        print("plume: live mail stopped:", type(error).__name__, error, file=sys.stderr)
+                again = True
                 stop.wait(delay)
                 delay = min(delay * 2, 300)
         threading.Thread(target=loop, daemon=True, name=f"plume-idle-{box.key}").start()
