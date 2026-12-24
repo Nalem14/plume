@@ -58,6 +58,13 @@ var OrneosMailCore = (function () {
 	C.LANGS = { fr: 'French', en: 'English', de: 'German', es: 'Spanish', it: 'Italian', pt: 'Portuguese', nl: 'Dutch' };
 	function str(v, max) { return (typeof v === 'string' || typeof v === 'number' ? String(v) : '').replace(/\r\n?/g, '\n').trim().slice(0, max || 4000); }
 	function line(v, max) { return str(v, max).replace(/\s+/g, ' '); }
+	/** A sentence shown to the person: cut between words, never in the middle of an amount (« 3 850 » without its « € ») */
+	function short(v, max) {
+		var s = line(v, 4000);
+		if (s.length <= max) { return s; }
+		var cut = s.slice(0, max + 1), sp = cut.lastIndexOf(' ');
+		return (sp > max / 2 ? cut.slice(0, sp) : s.slice(0, max)).replace(/[\s\d.,;:«(–-]+$/, '') + '…';
+	}
 	/** Same words whatever the quotes, spaces and case */
 	function flat(s) {
 		return String(s || '').toLowerCase().replace(/[\u2018\u2019\u02bc]/g, '\'').replace(/[\u201c\u201d\u00ab\u00bb]/g, '"')
@@ -202,12 +209,18 @@ var OrneosMailCore = (function () {
 	var DAYMONTH = new RegExp('(' + words(DAYS) + ')(,? (?:le |the |den )?)(\\d{1,2})(er|st|nd|rd|th|\\.)?( )(' + words(MONTHS) + ')', 'gi');
 	function toDay(d, want) { var gap = (want - d.getDay() + 7) % 7; if (gap > 3) { gap -= 7; } return new Date(d.getFullYear(), d.getMonth(), d.getDate() + gap, d.getHours(), d.getMinutes()); }
 	function two(x) { return ('0' + x).slice(-2); }
+	/** The message itself writes this day of this month */
+	function dated(source, num, month, m) { return new RegExp('(^|\\D)0?' + num + '(er|st|nd|rd|th|\\.)?[ /.\u00a0-]*(' + MONTHS[m].join('|') + '|0?' + (m + 1) + '(?!\\d))|(' + MONTHS[m].join('|') + ') 0?' + num + '(?!\\d)', 'i').test(source); }
+	/** … or only names a day of the week, without a date nor « prochain », « in two weeks » */
+	function bare(source, want) { return new RegExp('(^|[^a-zà-ÿ])(' + DAYS[want].join('|') + ')(?![a-zà-ÿ])(?!,? ?(?:le |the |den )?\\d)', 'i').test(source) && !/prochain|\bnext\b|nächst|quinz|semaine|\bweeks?\b|woche/i.test(source); }
 	/** « samedi 27 décembre » when the 27th is a Sunday and the message only said « samedi »: the 26th */
 	C.rightDays = function (s, source, now) {
 		return String(s || '').replace(DAYMONTH, function (all, day, gap, num, th, sp, month) {
 			var m = inWords(MONTHS, month), want = inWords(DAYS, day), y = now.getFullYear(), d = new Date(y, m, +num, 12);
 			if (now - d > 200 * 86400000) { d = new Date(y + 1, m, +num, 12); }
-			if (d.getDay() === want || d.getDate() !== +num || new RegExp('(^|\\D)0?' + num + '(er|st|nd|rd|th|\\.)?[ /.\u00a0-]*(' + month + '|' + two(m + 1) + ')', 'i').test(source)) { return all; }
+			// « avant jeudi » said « avant jeudi 7 janvier », in two weeks: the message did not say which one, neither do we
+			if (d.getDay() === want && d - now > 7.5 * 86400000 && !dated(source, num, month, m) && bare(source, want)) { return day; }
+			if (d.getDay() === want || d.getDate() !== +num || dated(source, num, month, m)) { return all; }
 			var r = toDay(d, want), lang = MONTHS[m].indexOf(month.toLowerCase()), name = MONTHS[r.getMonth()][lang];
 			return day + gap + r.getDate() + (lang === 0 ? (r.getDate() === 1 ? 'er' : '') : lang === 2 ? '.' : '') + sp + (month.charAt(0) === month.charAt(0).toUpperCase() ? name.charAt(0).toUpperCase() + name.slice(1) : name);
 		});
@@ -274,7 +287,7 @@ var OrneosMailCore = (function () {
 			}
 			var v = m[2].trim();
 			if (m[1] !== 'POINT') { cur = null; }
-			if (m[1] === 'SUMMARY') { summary = summary || line(v, 400); }
+			if (m[1] === 'SUMMARY') { summary = summary || short(v, 400); }
 			else if (m[1] === 'ANSWER') { waits = /^(yes|oui|ja|true)/i.test(v); }
 			else if (m[1] === 'HELLO') { greeting = line(v, 120); }
 			else if (m[1] === 'BYE') { closing = line(v, 120); }
@@ -693,6 +706,7 @@ var OrneosMailCore = (function () {
 	};
 
 	C.TRIAGE_MAX = 8;          // messages by request
+	C.LINE_MAX = 240;          // a line of the « to answer » card, which wraps
 	C.TRIAGE_DAYS = 7;         // older: the person has seen it go by
 	C.NOTE_DAYS = 21;          // a line is kept that long
 	/** Is it worth asking what this message wants? m: { at (s), mine, machine, bulk, answered, encrypted, inbox } */
@@ -739,7 +753,7 @@ var OrneosMailCore = (function () {
 			found = true;
 			// a sent message waits, a received one does not: what the model mixes up says nothing
 			if (kind !== 'none' && (kind === 'wait') !== !!it.sent || kind !== 'none' && C.tampered(text)) { kind = 'none'; }
-			var say = line(C.unplaced(C.plain(f[2])), 160).replace(/https?:\S+/g, '').replace(/[\s.]+$/, '');
+			var say = short(C.unplaced(C.plain(f[2])), C.LINE_MAX).replace(/https?:\S+/g, '').replace(/[\s.]+$/, '');
 			if (kind !== 'none' && say.length < 4) { kind = 'none'; }
 			out[i] = kind === 'none' ? { kind: 'none', line: '', due: '', file: '' } : { kind: kind, line: C.rightDays(say, text, now), due: soonest(C.date(f[3]).slice(0, 10), text, it.at ? new Date(it.at * 1000) : now), file: kind === 'know' || kind === 'wait' ? '' : line(f[4], 60) };
 		});
@@ -863,7 +877,7 @@ var OrneosMailCore = (function () {
 				var words1 = clean(f[0]), start = near(C.rightDate(C.date(f[1]), words1), words1, d.now), end = near(C.rightDate(C.date(f[2]), words1), words1, d.now);
 				if (start.length > 10 && C.locate(C.plain(d.text), words1)) { out.push({ type: 'meeting', quote: words1, start: start, end: end > start ? end : '' }); }
 			} else {
-				var w = clean(f[0]), why = line(C.plain(f[1]), 140);
+				var w = clean(f[0]), why = short(C.plain(f[1]), 140);
 				if (why && C.locate(C.plain(d.text), w)) { out.push({ type: 'wrong', quote: w, why: why }); }
 			}
 		});
@@ -973,7 +987,7 @@ var OrneosMailCore = (function () {
 			var q = line(f[1], 300).replace(/^[«"“„]\s*|\s*[»"”“]$/g, ''), at = seek(messages, parseInt(f[0], 10) - 1, q);
 			if (at < 0) { return; }
 			if (o.kinds && o.kinds.indexOf(f[2].toLowerCase()) >= 0) { kind = f.splice(2, 1)[0].toLowerCase(); }
-			var v = line(C.unplaced(f.slice(2).join(' ')), 220);
+			var v = short(C.unplaced(f.slice(2).join(' ')), 220);
 			if (!o.kinds || (v.match(/\*\*/g) || []).length % 2) { v = C.plain(v); }
 			v = C.rightDays(v, messages[at].text, o.now || new Date()).replace(/[\s.]+$/, '');
 			if (C.plain(v).length > 3 && out.length < o.most && !out.some(function (x) { return x.line === v; }) && !C.tampered(messages[at].text) && sameNumbers(C.plain(v), known)) { out.push({ line: v, ask: kind === 'ask', at: at, quote: q }); }
@@ -1110,7 +1124,7 @@ var OrneosMailCore = (function () {
 			var m = /^\s*(\d{1,2})\.?\s*\|\s*(.*?)\s*\|?\s*$/.exec(raw), i = m ? +m[1] - 1 : -1, it = items[i];
 			if (!it) { return; }
 			read = true;
-			var v = line(C.plain(C.unplaced(m[2])), 140).replace(/https?:\S+/g, '').replace(/[\s.]+$/, ''), from = String(it.subject || '') + '\n' + String(it.text || '');
+			var v = short(C.plain(C.unplaced(m[2])), 140).replace(/https?:\S+/g, '').replace(/[\s.]+$/, ''), from = String(it.subject || '') + '\n' + String(it.text || '');
 			if (!out[i] && v.length > 5 && sameNumbers(v, from) && !C.tampered(from)) { out[i] = v; }
 		});
 		return read ? out : null;
