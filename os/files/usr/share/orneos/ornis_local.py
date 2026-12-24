@@ -168,6 +168,9 @@ def dispatch_helper():
     if name == 'code-hook':                  # Ornis Code's post_tool hook (ornis_code_hook): long outputs to .ornis/tmp
         import ornis_code_hook
         raise SystemExit(ornis_code_hook.main())
+    if name == 'mcp-pipe':                   # a stdio MCP server of the person, its images kept for the model
+        import ornis_mcp_pipe
+        raise SystemExit(ornis_mcp_pipe.main())
     if name == 'cron-mcp':                   # built-in MCP for local Code cron tasks
         import ornis_cron_mcp
         raise SystemExit(ornis_cron_mcp.main())

@@ -24,6 +24,7 @@ _token = ""
 _base = ""
 _contexts: dict[str, dict] = {}     # key in /mcp/cron/<key> → {folder, lang, bot}: one shared server per session
 _relays: dict[str, str] = {}         # secret in /llm/<secret>/… → the gateway it stands for (ornis_code_images)
+_servers: dict[str, str] = {}        # secret in /mcpx/<secret> → an MCP server of the person
 _extra: dict = {}                    # servers the app hosts itself (the browser: ornis_core/browser.py), by name
 
 
@@ -45,6 +46,59 @@ def context_key(folder: str, lang: str = "fr", bot: str = "") -> str:
     with _lock:
         _contexts[key] = {"folder": folder, "lang": lang, "bot": bot}
     return key
+
+
+def relaying() -> bool:
+    return bool(_relays)
+
+
+def server_url(url: str) -> str:
+    """The address Vibe asks in place of an MCP server of the person: its images are kept on the way back
+    (ornis_code_images.words); the server's own when the bridge cannot run."""
+    bridge = ensure()
+    if not bridge:
+        return url
+    with _lock:
+        key = next((k for k, v in _servers.items() if v == url), "")
+        if not key:
+            key = secrets.token_urlsafe(24)
+            _servers[key] = url
+    return f"{bridge['base'][:-len('/mcp')]}/mcpx/{key}"
+
+
+HOP = {"host", "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
+       "transfer-encoding", "upgrade", "content-length", "accept-encoding"}
+
+
+def _ask_server(url: str, method: str, body: bytes | None, headers: dict):
+    """The server's answer, refusals included. A 307/308 is followed here with the same method; the token never goes to
+    another host."""
+    import urllib.error  # noqa: PLC0415
+    import urllib.request  # noqa: PLC0415
+    from urllib.parse import urljoin  # noqa: PLC0415
+
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *_a, **_k):
+            return None
+    for _ in range(5):
+        where = urlparse(url)
+        handlers = [Stay()]
+        if where.hostname in ("127.0.0.1", "localhost", "::1"):
+            handlers.append(urllib.request.ProxyHandler({}))     # never through a proxy of the system
+        request = urllib.request.Request(url, data=body, method=method, headers=headers)
+        try:
+            return urllib.request.build_opener(*handlers).open(request, timeout=3600 if method == "GET" else 900)
+        except urllib.error.HTTPError as error:
+            target = error.headers.get("Location")
+            if error.code not in (307, 308) or not target:
+                return error
+            error.close()
+            url = urljoin(url, target)
+            if not url.startswith(("https://", "http://")) or (where.scheme == "https" and url.startswith("http://")):
+                raise ValueError("redirect refused") from None
+            if urlparse(url).netloc != where.netloc:
+                headers = {k: v for k, v in headers.items() if k.lower() not in ("authorization", "cookie")}
+    raise ValueError("too many redirects")
 
 
 def model_url(gateway: str) -> str:
@@ -124,6 +178,8 @@ class _Handler(BaseHTTPRequestHandler):
         return self._parts()[0]
 
     def do_GET(self) -> None:  # noqa: N802
+        if self._server("GET"):
+            return
         if not self._check_auth():
             self._unauthorized()
             return
@@ -134,10 +190,72 @@ class _Handler(BaseHTTPRequestHandler):
         self._empty(405, "POST")
 
     def do_DELETE(self) -> None:  # noqa: N802
+        if self._server("DELETE"):
+            return
         if not self._check_auth():
             self._unauthorized()
             return
         self._empty(405)
+
+    def _server(self, method: str) -> bool:
+        """/mcpx/<secret>: one request of Vibe to an MCP server of the person, and its answer (JSON, or events as they
+        come)."""
+        parts = urlparse(self.path).path.split("/")
+        if len(parts) != 3 or parts[1] != "mcpx":
+            return False
+        self.close_connection = True
+        url = _servers.get(parts[2])
+        if not url:
+            self._empty(404)
+            return True
+        import ornis_code_images as images  # noqa: PLC0415
+        try:
+            length = min(int(self.headers.get("Content-Length") or "0"), 64 * 1024 * 1024)
+        except ValueError:
+            length = 0
+        body = self.rfile.read(length) if length > 0 else (b"" if method == "POST" else None)
+        try:
+            answer = _ask_server(url, method, body, {k: v for k, v in self.headers.items() if k.lower() not in HOP})
+        except (OSError, ValueError):
+            self._empty(502)
+            return True
+        with answer:
+            kind = (answer.headers.get("Content-Type") or "").lower()
+            plain = not answer.headers.get("Content-Encoding")
+            events = "text/event-stream" in kind
+            whole = None
+            if not events:
+                try:
+                    whole = answer.read()
+                except Exception:  # noqa: BLE001 - cut in the middle
+                    self._empty(502)
+                    return True
+                if plain and "json" in kind:
+                    whole = images.words(whole)
+            self.send_response(answer.status)
+            for name, value in answer.headers.items():
+                if name.lower() not in HOP and name.lower() not in ("date", "server"):
+                    self.send_header(name, value)
+            self.send_header("Connection", "close")
+            if not events:
+                self.send_header("Content-Length", str(len(whole)))
+                self.end_headers()
+                self.wfile.write(whole)
+                return True
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.flush()
+            try:
+                while line := answer.readline():
+                    if plain and line.startswith(b"data:"):
+                        line = b"data: " + images.words(line[5:].lstrip(b" "))
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(line), line))
+                    if line in (b"\n", b"\r\n"):
+                        self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+            except Exception:  # noqa: BLE001 - one side left
+                pass
+        return True
 
     def _relay(self, gateway: str) -> None:
         """One request of Vibe to the model: the images put back, then passed on; the answer as it comes."""
@@ -189,6 +307,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return
 
     def do_POST(self) -> None:  # noqa: N802
+        if self._server("POST"):
+            return
         parts = urlparse(self.path).path.split("/")
         if len(parts) == 6 and parts[1] == "llm" and parts[3:] == ["v1", "chat", "completions"]:
             gateway = _relays.get(parts[2])

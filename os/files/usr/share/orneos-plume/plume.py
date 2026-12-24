@@ -16,6 +16,7 @@ Usage: plume [--mail | --calendar | --contacts | --notes | --tasks | --passwords
        plume --self-test=<report file>   (the packages' check: the views load, Chromium starts; then quits)
 """
 import faulthandler
+import json
 import os
 import shutil
 import sys
@@ -116,6 +117,33 @@ def wait(ms):
 HOTKEY = [""]        # the global shortcut had (« Alt+Espace »), for the self-test
 
 
+def pipe_test() -> bool:
+    """A stdio MCP server through the package itself, in the agent's sandbox (ornis_mcp_pipe): its image is kept, the
+    other lines come out as they went in."""
+    import base64  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+    import ornis_code  # noqa: PLC0415
+    import ornis_code_images  # noqa: PLC0415
+    echo = ["findstr", "^"] if system.WINDOWS else ["cat"]       # a server that says what it is told
+    plain = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+    image = json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"content": [
+        {"type": "image", "mimeType": "image/png", "data": base64.b64encode(b"picture").decode()}]}}).encode()
+    try:
+        folder = Path(tempfile.mkdtemp())
+        ornis_code_images.folder().mkdir(parents=True, exist_ok=True)
+        out = subprocess.run(ornis_code.wrap([*ornis_code.pipe_command(), "--", *echo], folder), cwd=folder, capture_output=True,
+                             input=plain + b"\n" + image + b"\n", timeout=60, env={**os.environ, "ORNIS_IMAGES": str(ornis_code_images.folder())})
+        lines = out.stdout.split(b"\n")
+        good = lines[0].strip() == plain and b"[ornis-image:" in lines[1]
+        if not good:
+            print("pipe_test:", out.returncode, out.stdout[:300], out.stderr[-600:], file=sys.stderr)
+        return good
+    except Exception as error:  # noqa: BLE001
+        print("pipe_test:", repr(error), file=sys.stderr)
+        return False
+
+
 def self_test(engine, suite, report):
     """Every module's view is made, a page renders in Chromium (QtWebEngine), the keychain answers: the CI
     runs this on each package before publishing it. The result goes to the report (no console on Windows)."""
@@ -137,6 +165,7 @@ def self_test(engine, suite, report):
     results["chromium"] = view is not None and view.property("loadProgress") == 100
     results["keychain"] = system._keyring() is not None or not (system.WINDOWS or system.MACOS)
     results["fonts"] = any(system.fonts_dir().glob("*.ttf"))
+    results["images of an MCP server"] = pipe_test()
     # the computer's idle time (Meet stays in the open conversation while someone is there, like Slack)
     idle = system.idle_seconds()
     results["idle time " + ("unknown" if idle is None else f"{idle:.0f} s")] = (

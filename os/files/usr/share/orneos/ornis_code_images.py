@@ -3,7 +3,8 @@
 Vibe 3.0.4 gives the model only the words of a tool's result (OpenAI style: « [Image] » in place of each image), while
 the model does read an image there. So:
 - the picture is kept on this computer (SEEN, by its content), and the result says `[ornis-image:<id>]` instead: from
-  the post_tool hook for read_file (ornis_code_hook.picture), from the browser's tool for a screenshot;
+  the post_tool hook for read_file (ornis_code_hook.picture), from the browser's tool for a screenshot, from the
+  answers of the person's own MCP servers (`words`: ornis_mcp_pipe for a program, ornis_mcp_http for an address);
 - Vibe talks to the model through this process (`/llm/<key>/…` of ornis_mcp_http, given to it by Agent), which puts the
   image back in the tool results on their way out, and passes everything else as it is, answers included.
 Nothing is kept on our servers. The same thread always gives the same bytes (the provider's cache): an image is made
@@ -22,6 +23,7 @@ import time
 from pathlib import Path
 
 SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+TYPES = ("image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp")
 MARK = re.compile(r"\[ornis-image:([0-9a-f]{32})\]")
 MAX_FILE = 40 * 1024 * 1024
 KEEP, BLOCK = 12, 12             # images of tools sent: 12 to 23, the oldest leave 12 at a time (each time costs the cache)
@@ -52,6 +54,32 @@ def keep(raw: bytes) -> str:
     except OSError:
         return ""
     return f"[ornis-image:{ident}]"
+
+
+def words(raw: bytes) -> bytes:
+    """One JSON-RPC message of an MCP server, each image of a tool's result replaced by its mark; the same bytes when it
+    has none, or when anything is not as expected."""
+    if b"image/" not in raw or b"content" not in raw:
+        return raw
+    try:
+        message = json.loads(raw)
+        content = message["result"]["content"]
+        changed = False
+        for n, block in enumerate(content):
+            inner = block.get("resource") if block.get("type") == "resource" else block
+            data = inner.get("blob") if inner is not block else inner.get("data") if block.get("type") == "image" else None
+            if not data or str(inner.get("mimeType") or "").lower() not in TYPES:
+                continue
+            mark = keep(base64.b64decode(data))
+            if mark:
+                content[n] = {"type": "text", "text": mark}
+                changed = True
+        if not changed:
+            return raw
+        end = raw[len(raw.rstrip(b"\r\n")):]
+        return json.dumps(message, ensure_ascii=False).encode() + end
+    except Exception:  # noqa: BLE001 - an image less, never an answer less
+        return raw
 
 
 def _part(ident: str) -> dict | None:

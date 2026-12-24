@@ -20,6 +20,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -2000,6 +2001,13 @@ def _bots_mcp_env(folder: str, bot: str = "") -> list[dict]:
     return _mcp_base_env(folder, bot)
 
 
+def pipe_command() -> list[str]:
+    """What runs a stdio MCP server of the person with its images kept (ornis_mcp_pipe)."""
+    if system.FROZEN:
+        return [sys.executable, "--ornis-helper=mcp-pipe"]
+    return [sys.executable, "-I", str(Path(__file__).resolve().with_name("ornis_mcp_pipe.py"))]
+
+
 def mcp_servers(folder: str = "", bot: str = "") -> list[dict]:
     """Built-in Code MCPs (cron + Orneos Search + bots + the Orneos cloud) plus the servers from Ornis settings.
 
@@ -2040,6 +2048,10 @@ def mcp_servers(folder: str = "", bot: str = "") -> list[dict]:
         servers = ornis_extensions.settings().get("mcpServers") or {}
     except Exception:  # noqa: BLE001
         return out
+    images = ""                                # their images reach the model through this process (ornis_code_images)
+    if bridge and ornis_mcp_http.relaying():
+        import ornis_code_images  # noqa: PLC0415
+        images = str(ornis_code_images.folder())
     for name, item in servers.items():
         if item.get("disabled") or name in ("ornis-cron", "ornis-search", "ornis-bots", "ornis-browser", "ornis-cloud"):
             continue
@@ -2048,10 +2060,15 @@ def mcp_servers(folder: str = "", bot: str = "") -> list[dict]:
             bearer = ornis_extensions.token(name, item)         # the keychain, else the named variable
             if bearer:
                 headers.append({"name": "Authorization", "value": "Bearer " + bearer})
-            out.append({"type": "http", "name": name, "url": item["url"], "headers": headers})
+            url = ornis_mcp_http.server_url(item["url"]) if images else item["url"]
+            out.append({"type": "http", "name": name, "url": url, "headers": headers})
         else:
             env = [{"name": k, "value": os.environ.get(v, "")} for k, v in (item.get("env") or {}).items() if os.environ.get(v) is not None]
-            out.append({"name": name, "command": item["command"], "args": list(item.get("args") or []), "env": env})
+            argv = [item["command"], *(item.get("args") or [])]
+            if images:
+                argv = [*pipe_command(), "--", *argv]
+                env.append({"name": "ORNIS_IMAGES", "value": images})
+            out.append({"name": name, "command": argv[0], "args": argv[1:], "env": env})
     return out
 
 
