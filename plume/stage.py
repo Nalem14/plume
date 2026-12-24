@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -51,8 +53,26 @@ def catalogue(share):
             shutil.copy2(svg, icons / svg.name)
 
 
-def fonts(share):
-    """The fonts of os/Containerfile (ADD --checksum lines): one list for the system and for Plume."""
+def fetch(url, tries=6):
+    """GitHub answers 429 to its own machines now and then: wait and ask again (5 s, 10 s… 80 s)."""
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as res:
+                return res.read()
+        except OSError as err:                    # HTTPError, a cut line, a timeout
+            refused = isinstance(err, urllib.error.HTTPError) and err.code < 500 and err.code != 429
+            if refused or attempt == tries - 1:
+                raise
+            print(f"stage: {err}, again in {5 * 2 ** attempt} s ({url})", flush=True)
+            time.sleep(5 * 2 ** attempt)
+
+
+def fonts(share, keep=None):
+    """The fonts of os/Containerfile (ADD --checksum lines): one list for the system and for Plume.
+
+    `keep`: a folder where they are kept under their checksum. tools/plume-ci.sh fills plume/fonts with them, so that
+    the build machines ask GitHub for nothing (it refused the Intel Mac twice for 1.41.2)."""
+    keep = keep or REPO / "plume" / "fonts"
     text = (REPO / "os" / "Containerfile").read_text(encoding="utf-8")
     commit = re.search(r"^ARG FONTS_COMMIT=(\S+)", text, re.M).group(1)
     target = share / "fonts" / "orneos"
@@ -61,8 +81,8 @@ def fonts(share):
         if "${FONTS_COMMIT}" not in url:          # another download of the image (Klassy…)
             continue
         url = url.replace("${FONTS_COMMIT}", commit)
-        with urllib.request.urlopen(url, timeout=60) as res:
-            data = res.read()
+        kept = keep / checksum
+        data = kept.read_bytes() if kept.is_file() else fetch(url)
         if hashlib.sha256(data).hexdigest() != checksum:
             sys.exit(f"stage: wrong checksum for {url}")
         (target / Path(dest).name).write_bytes(data)
