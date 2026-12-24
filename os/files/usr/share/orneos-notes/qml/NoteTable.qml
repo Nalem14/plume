@@ -202,7 +202,10 @@ Item {
                                     else if (event.key === Qt.Key_K && !shift) { table.note.insertLink(); event.accepted = true }
                                     else if (shift && event.key === Qt.Key_X) { table.note.wrap("~~"); event.accepted = true }
                                 }
-                                TapHandler { acceptedButtons: Qt.RightButton; onTapped: point => menu.openAt(cell, point.position.x, point.position.y) }
+                                ContextMenu.menu: null
+                                TapHandler { acceptedButtons: Qt.RightButton; onTapped: point => menu.openAt(cell, point.position.x, point.position.y, wrong.on ? spell.wordAt(field.textDocument, field.positionAt(point.position.x, point.position.y)) : null) }
+                                property int layoutTick: 0
+                                Waves { id: wrong; field: field; on: desk.prefs.spell !== false }
                             }
                         }
                     }
@@ -224,9 +227,32 @@ Item {
     }
     OMenu {
         id: menu
-        function openAt(item, px, py) { const p = item.mapToItem(table, px, py); x = p.x; y = p.y; open() }
+        implicitWidth: 280
+        property var wrong: ({})                     // the misspelt word under the pointer
+        function openAt(item, px, py, word) { wrong = word || ({}); const p = item.mapToItem(table, px, py); x = p.x; y = p.y; open() }
+        Repeater {
+            model: menu.wrong.word ? menu.wrong.suggestions : []
+            OMenuItem {
+                required property string modelData
+                text: modelData; iconName: "check"
+                onTriggered: { const f = table.note.cellField; if (f) { f.remove(menu.wrong.start, menu.wrong.end); f.insert(menu.wrong.start, modelData); f.forceActiveFocus() } }
+            }
+        }
+        OMenuItem { visible: !!menu.wrong.word; text: app.t.spell_add.replace("%1", menu.wrong.word || ""); iconName: "book"; onTriggered: spell.add(menu.wrong.word) }
+        OMenuItem { visible: !!menu.wrong.word; text: app.t.spell_ignore; iconName: "eyeOff"; onTriggered: spell.ignore(menu.wrong.word) }
+        Rectangle { visible: !!menu.wrong.word; width: parent ? parent.width : 0; height: visible ? 1 : 0; color: table.c.hairline }
+        OMenuItem { text: app.t.table_row_above; iconName: "plus"; enabled: table.note.editRow > 0; onTriggered: table.note.tableEdit("rowAbove") }
         OMenuItem { text: app.t.table_add_row; iconName: "plus"; onTriggered: table.note.tableEdit("row") }
+        OMenuItem { text: app.t.table_col_before; iconName: "plus"; onTriggered: table.note.tableEdit("columnBefore") }
         OMenuItem { text: app.t.table_add_column; iconName: "plus"; onTriggered: table.note.tableEdit("column") }
+        Rectangle { width: parent ? parent.width : 0; height: 1; color: table.c.hairline }
+        Repeater {
+            model: ["left", "center", "right"]
+            OMenuItem { required property string modelData; text: app.t["table_" + modelData]; iconName: (table.t.align[table.note.editCol] || "left") === modelData ? "check" : "format"; onTriggered: table.note.tableEdit(modelData) }
+        }
+        OMenuItem { text: app.t.table_sort_up; iconName: "sort"; enabled: table.t.rows.length > 2; onTriggered: table.note.tableEdit("sortUp") }
+        OMenuItem { text: app.t.table_sort_down; iconName: "sort"; enabled: table.t.rows.length > 2; onTriggered: table.note.tableEdit("sortDown") }
+        Rectangle { width: parent ? parent.width : 0; height: 1; color: table.c.hairline }
         OMenuItem { text: app.t.table_delete_row; iconName: "trash"; enabled: table.note.editRow > 0; onTriggered: table.note.tableEdit("deleteRow") }
         OMenuItem { text: app.t.table_delete_column; iconName: "trash"; enabled: table.t.cols > 1; onTriggered: table.note.tableEdit("deleteColumn") }
         OMenuItem { text: app.t.table_delete; iconName: "trash"; danger: true; onTriggered: table.note.tableEdit("deleteTable") }

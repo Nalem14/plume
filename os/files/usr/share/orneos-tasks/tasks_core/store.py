@@ -44,10 +44,15 @@ CREATE TABLE IF NOT EXISTS tasks (
     old_href TEXT, old_etag TEXT, data TEXT NOT NULL DEFAULT '{}');
 CREATE INDEX IF NOT EXISTS tasks_list ON tasks (list);
 CREATE INDEX IF NOT EXISTS tasks_uid ON tasks (uid);
+CREATE TABLE IF NOT EXISTS events (week TEXT PRIMARY KEY, at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS fired (uid TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (uid, at));
 CREATE TABLE IF NOT EXISTS snoozed (uid TEXT PRIMARY KEY, until INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
+# what came later, added to a copy made before
+MORE = (("lists", "owner_uid", "TEXT NOT NULL DEFAULT ''"), ("lists", "shares", "TEXT NOT NULL DEFAULT '[]'"),
+        ("lists", "public", "TEXT NOT NULL DEFAULT ''"), ("tasks", "clash", "TEXT NOT NULL DEFAULT ''"))
+BOARD_EVERY = 300                # a board of the Kanban says nothing of what changed in it: read whole, at most this often
 DIRTY = "(deleted = 1 OR href IS NULL OR base IS NULL OR ics <> base)"
 # a task never sent and deleted here: nothing to tell the cloud
 GONE = "(deleted = 1 AND href IS NULL AND old_href IS NULL)"
@@ -78,11 +83,17 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.hold = ()
         self.moved = {}                 # lists made here: their address before → the cloud's
-        self._late = None
+        self._late, self._ctags = None, {}
+        self._before = None             # what the change under way found: {key: its row, or None when it made it}
+        self.refused = {}               # task made here that the cloud refuses → the status it answered; it stays here
+        self._read_at = {}              # board → when it was last read whole
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
             if not existing_only:
                 self.db.executescript(SCHEMA)
+                for table, column, kind in MORE:
+                    if all(c["name"] != column for c in self.db.execute(f"PRAGMA table_info({table})")):
+                        self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
             owner = self.meta("user")
             # Desktop widgets may write an existing task, but never initialize or reset an account.
             if existing_only and owner != user:
@@ -92,6 +103,10 @@ class Store:
                 self._wipe()
             if not existing_only:
                 self.set_meta("user", user)
+                if self.meta("index") != str(todo.VERSION):          # read again from the texts: an older Tâches kept less
+                    for row in self.db.execute("SELECT key, ics FROM tasks").fetchall():
+                        self.db.execute("UPDATE tasks SET data = ? WHERE key = ?", (json.dumps(todo.index(row["ics"]) or {}), row["key"]))
+                    self.set_meta("index", todo.VERSION)
 
     # ---- small helpers ---------------------------------------------------------------------------------------
     def meta(self, key, default=""):
@@ -104,7 +119,7 @@ class Store:
             self.db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (key, str(value)))
 
     def _wipe(self):
-        self.db.executescript("DELETE FROM tasks; DELETE FROM lists; DELETE FROM fired; DELETE FROM snoozed; DELETE FROM meta;")
+        self.db.executescript("DELETE FROM tasks; DELETE FROM lists; DELETE FROM events; DELETE FROM fired; DELETE FROM snoozed; DELETE FROM meta;")
 
     def forget(self):
         """Signed out, or another account. Closed too: a sync still running cannot write the tasks of this account among
@@ -134,7 +149,8 @@ class Store:
     # ---- what the window shows -------------------------------------------------------------------------------
     def lists(self):
         with self.lock:
-            return [dict(r) for r in self.db.execute("SELECT * FROM lists WHERE state <> 'deleted' ORDER BY ord, name")]
+            rows = self.db.execute("SELECT * FROM lists WHERE state <> 'deleted' ORDER BY ord, name").fetchall()
+        return [dict(r, shares=json.loads(r["shares"] or "[]")) if "shares" in r.keys() else dict(r) for r in rows]
 
     def list(self, href):
         with self.lock:
@@ -144,11 +160,12 @@ class Store:
     def tasks(self):
         """Every task not deleted here: its index (todo.index) with key, list and pending."""
         with self.lock:
-            rows = self.db.execute(f"SELECT key, list, href, data, {DIRTY} AS pending FROM tasks WHERE deleted = 0").fetchall()
+            rows = self.db.execute(f"SELECT key, list, href, data, clash, {DIRTY} AS pending FROM tasks WHERE deleted = 0").fetchall()
         out = []
         for r in rows:
             data = json.loads(r["data"] or "{}")
-            data.update(key=r["key"], list=r["list"], pending=bool(r["pending"]), href=r["href"] or "")
+            data.update(key=r["key"], list=r["list"], pending=bool(r["pending"]), href=r["href"] or "",
+                        clash=json.loads(r["clash"]) if r["clash"] else [])
             out.append(data)
         return out
 
@@ -234,17 +251,65 @@ class Store:
             self.db.execute("UPDATE lists SET state = 'deleted' WHERE href = ?", (href,))
             self.db.execute("DELETE FROM tasks WHERE list = ?", (href,))
 
+    def keep_list(self, href):
+        """« Annuler » before the cloud was told: the list stays, its tasks are read again. → False when it is too late"""
+        with self.lock:
+            n = self.db.execute("UPDATE lists SET state = '', token = '' WHERE href = ? AND state = 'deleted'", (href,)).rowcount
+        if n:
+            self.look_again(href)
+        return bool(n)
+
     # ---- tasks, changed here ---------------------------------------------------------------------------------
+    def change(self, do):
+        """do() changes tasks. → what it takes to put them back (back)"""
+        with self.lock:
+            self._before = {}
+            try:
+                do()
+                return self._before
+            finally:
+                self._before = None
+
+    def _noted(self, key):
+        if self._before is not None and key not in self._before:
+            row = self.db.execute("SELECT * FROM tasks WHERE key = ?", (key,)).fetchone()
+            self._before[key] = dict(row) if row else None
+
+    def back(self, before):
+        """« Annuler »: each task as it was, whatever the cloud was told meanwhile; the ones made go."""
+        with self.lock:
+            for key, was in before.items():
+                row = self.db.execute("SELECT * FROM tasks WHERE key = ?", (key,)).fetchone()
+                if was is None:
+                    if row is not None:
+                        self.db.execute("UPDATE tasks SET deleted = 1, rev = rev + 1 WHERE key = ?", (key,))
+                elif row is None:                # gone from the cloud meanwhile: made again
+                    self.db.execute("INSERT INTO tasks (key, list, uid, ics, data, rev) VALUES (?, ?, ?, ?, ?, 1)",
+                                    (key, self.moved.get(was["list"], was["list"]), was["uid"], was["ics"], was["data"]))
+                else:
+                    home = self.moved.get(was["list"], was["list"])
+                    if row["list"] != home:
+                        if row["old_href"] and row["old_href"] == was["href"]:       # the cloud was not told: it never left
+                            self.db.execute("UPDATE tasks SET list = ?, href = old_href, etag = old_etag, old_href = NULL, old_etag = NULL WHERE key = ?", (home, key))
+                        else:
+                            self.move(key, home)
+                    self.db.execute("UPDATE tasks SET deleted = ? WHERE key = ?", (was["deleted"], key))
+                    self._write(key, was["ics"])
+
     def _write(self, key, ics, bump=True):
+        if bump:
+            self._noted(key)
         data = todo.index(ics) or {}
         self.db.execute("UPDATE tasks SET ics = ?, data = ?, rev = rev + ? WHERE key = ?",
                         (ics, json.dumps(data), 1 if bump else 0, key))
 
-    def add(self, list_href, fields, uid=None):
-        uid, ics = todo.new(fields, uid)
+    def add(self, list_href, fields, uid=None, ics=None):
+        """ics: a task to copy (a duplicate, one brought in from a file), the fields put on top of it."""
+        uid, ics = todo.copy(ics, fields, uid) if ics else todo.new(fields, uid)
         key = "t-" + uid
         list_href = self.moved.get(list_href, list_href)
         with self.lock:
+            self._noted(key)
             self.db.execute("INSERT INTO tasks (key, list, uid, ics, data, rev) VALUES (?, ?, ?, ?, ?, 1)",
                             (key, list_href, uid, ics, json.dumps(todo.index(ics) or {})))
         return key
@@ -258,9 +323,36 @@ class Store:
             if ics == row["ics"]:
                 return False
             self._write(key, ics)
-            if "due" in fields or "alarm" in fields:
+            if {"due", "start", "alarm", "alarms"} & set(fields):
                 self._unsnooze_key(key)              # « Dans 1 h » was said of the date before
             return True
+
+    def forgive(self, key):
+        """What both sides changed was seen (and settled): nothing to say about it any more."""
+        with self.lock:
+            self.db.execute("UPDATE tasks SET clash = '' WHERE key = ?", (key,))
+
+    def settle(self, key, rest):
+        """One of the questions was answered: the others stay."""
+        with self.lock:
+            self.db.execute("UPDATE tasks SET clash = ? WHERE key = ?", (json.dumps(rest) if rest else "", key))
+
+    def discard(self, key):
+        """What was changed here goes: the task as the cloud has it, or nothing when it never had it."""
+        with self.lock:
+            self.refused.pop(key, None)
+            row = self.db.execute("SELECT base, href FROM tasks WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                return
+            if row["base"] is None or row["href"] is None:
+                self.db.execute("DELETE FROM tasks WHERE key = ?", (key,))
+            else:
+                self.db.execute("UPDATE tasks SET deleted = 0 WHERE key = ?", (key,))
+                self._write(key, row["base"])
+
+    def _clashed(self, key, clash):
+        if clash:
+            self.db.execute("UPDATE tasks SET clash = ? WHERE key = ?", (json.dumps(clash), key))
 
     def _unsnooze_key(self, key):
         self.db.execute("DELETE FROM snoozed WHERE uid = (SELECT uid FROM tasks WHERE key = ?)", (key,))
@@ -269,19 +361,20 @@ class Store:
         row = self.db.execute("SELECT l.readonly FROM tasks t JOIN lists l ON l.href = t.list WHERE t.key = ?", (key,)).fetchone()
         return bool(row and row["readonly"])
 
-    def complete(self, key, done=True):
+    def complete(self, key, done=True, real=False):
         """Done (or open again). A repeating task moves on to its next date; its done occurrence is kept as a
-        new task. Returns the key of that copy, or ""."""
+        new task. Returns the key of that copy, or "". real: the timer's dates replace the planned ones."""
         with self.lock:
             row = self.db.execute("SELECT ics, list FROM tasks WHERE key = ? AND deleted = 0", (key,)).fetchone()
             if row is None or self._readonly(key):
                 return ""
-            ics, copy = todo.complete(row["ics"], done)
+            ics, copy = todo.complete(row["ics"], done, real)
             self._write(key, ics)
             self._unsnooze_key(key)
             if copy:
                 index = todo.index(copy) or {}
                 copy_key = "t-" + index.get("uid", uuid.uuid4().hex)
+                self._noted(copy_key)
                 self.db.execute("INSERT INTO tasks (key, list, uid, ics, data, rev) VALUES (?, ?, ?, ?, ?, 1)",
                                 (copy_key, row["list"], index.get("uid", ""), copy, json.dumps(index)))
                 return copy_key
@@ -305,6 +398,7 @@ class Store:
             row = self.db.execute("SELECT * FROM tasks WHERE key = ? AND deleted = 0", (key,)).fetchone()
             if row is None or row["list"] == list_href or self._readonly(key):
                 return
+            self._noted(key)
             if row["href"] and not row["old_href"]:
                 self.db.execute("UPDATE tasks SET old_href = href, old_etag = etag WHERE key = ?", (key,))
             self.db.execute("UPDATE tasks SET list = ?, href = NULL, etag = '', rev = rev + 1 WHERE key = ?",
@@ -315,6 +409,7 @@ class Store:
         would come back from the cloud)."""
         with self.lock:
             for key in keys:
+                self._noted(key)
                 self.db.execute("UPDATE tasks SET deleted = 1, rev = rev + 1 WHERE key = ?", (key,))
 
     def restore(self, key, ics):
@@ -349,6 +444,27 @@ class Store:
     def unsnooze(self, uid):
         with self.lock:
             self.db.execute("DELETE FROM snoozed WHERE uid = ?", (uid,))
+
+    # ---- the agenda, for the day and the week ------------------------------------------------------------------
+    def agendas(self):
+        return json.loads(self.meta("agendas", "[]") or "[]")
+
+    def events(self):
+        """{monday: [event]} of the weeks read so far."""
+        with self.lock:
+            return {r["week"]: json.loads(r["data"]) for r in self.db.execute("SELECT week, data FROM events")}
+
+    def events_read(self, week):
+        with self.lock:
+            row = self.db.execute("SELECT at FROM events WHERE week = ?", (week,)).fetchone()
+            return row["at"] if row else 0
+
+    def pull_events(self, client, week, end):
+        """week: its monday; end: the monday after."""
+        found = client.events([a for a in self.agendas() if a.get("enabled", True)], todo.epoch(week), todo.epoch(end))
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO events (week, at, data) VALUES (?, ?, ?)", (week, int(time.time()), json.dumps(found)))
+            self.db.execute("DELETE FROM events WHERE week NOT IN (SELECT week FROM events ORDER BY at DESC LIMIT 60)")
 
     # ---- sync ------------------------------------------------------------------------------------------------
     def sync(self, client, report=None):
@@ -443,6 +559,8 @@ class Store:
 
     def _read_lists(self, client, home):
         found = {c["href"]: c for c in client.collections(home)}
+        self.set_meta("agendas", json.dumps(client.agendas))
+        self.set_meta("trashed", len(client.trashed))
         with self.lock:
             local = {r["href"]: dict(r) for r in self.db.execute("SELECT * FROM lists")}
             moved = set(json.loads(self.meta("order_dirty", "[]") or "[]"))       # dragged here since: its place stays
@@ -458,6 +576,10 @@ class Store:
                                     "events = ? WHERE href = ?",
                                     (c["name"], c["color"] or row["color"], row["ord"] if href in moved else c["order"], int(c["readonly"]), int(c["shared"]),
                                      c["owner_name"], int(c.get("events", False)), href))
+            for href, c in found.items():
+                self.db.execute("UPDATE lists SET owner_uid = ?, shares = ?, public = ? WHERE href = ?",
+                                (c["owner_uid"], json.dumps(c["shares"]), c["public"], href))
+            self._ctags = {href: c["ctag"] for href, c in found.items()}
             for href, row in local.items():
                 if href in found or row["state"] in ("new", "deleted") or href.startswith("local:"):
                     continue
@@ -495,23 +617,32 @@ class Store:
                 self.db.execute("UPDATE tasks SET etag = ?, ics = ?, base = ?, data = ?, deleted = 0 WHERE key = ?",
                                 (etag, ics, ics, json.dumps(index), row["key"]))
             else:
-                merged = todo.merge(row["base"], row["ics"], ics)
+                merged, clash = todo.merge_both(row["base"], row["ics"], ics)
+                self._clashed(row["key"], clash)
                 self.db.execute("UPDATE tasks SET etag = ?, base = ?, ics = ?, data = ?, rev = rev + 1 WHERE key = ?",
                                 (etag, ics, merged, json.dumps(todo.index(merged) or index), row["key"]))
 
     def _pull_list(self, client, row):
         href = row["href"]
+        board = bool(re.search(r"(?:^|--)board-\d+$", href.rstrip("/").rsplit("/", 1)[-1]))
+        if board:
+            ctag = self._ctags.get(href) or ""
+            if self._read_at.get(href) and (row["token"] == ctag if ctag else time.monotonic() - self._read_at[href] < BOARD_EVERY):
+                return
+            self._read_at[href] = time.monotonic()
         try:
+            if board:                          # no use asking what changed: the cloud refuses, and logs an error each time
+                raise DavError(501, "board")
             token, changed, deleted = client.sync(href, row["token"])
         except DavError as error:
             if error.status in (403, 409, 412) and row["token"]:
                 token, changed, deleted = client.sync(href, "")
                 deleted += self._unseen(href, set(changed))
-            elif transient(error):
+            elif transient(error) and not board:
                 raise
             else:
                 changed = client.etags(href)
-                token, deleted = "", self._unseen(href, set(changed))
+                token, deleted = ctag if board else "", self._unseen(href, set(changed))
         with self.lock:
             known = {r["href"]: r["etag"] for r in self.db.execute("SELECT href, etag FROM tasks WHERE list = ? AND href IS NOT NULL", (href,))}
         wanted = [h for h, etag in changed.items() if known.get(h) != etag]
@@ -522,6 +653,10 @@ class Store:
             self._gone(client.path(gone))
         with self.lock:
             self.db.execute("UPDATE lists SET token = ? WHERE href = ?", (token, href))
+
+    def look_again(self, href):
+        """A board changed through the Kanban: read at the next sync."""
+        self._read_at.pop(href, None)
 
     def _unseen(self, list_href, present):
         with self.lock:
@@ -567,7 +702,9 @@ class Store:
                 with self.lock:
                     if row["href"] is None and row["old_href"]:
                         self._move_back(row)       # refused in the other list: where it was
-                    elif row["base"] is not None:
+                    elif row["base"] is None:
+                        self.refused[row["key"]] = error.status
+                    else:
                         self.db.execute("UPDATE tasks SET ics = base, data = ?, deleted = 0 WHERE key = ?",
                                         (json.dumps(todo.index(row["base"]) or {}), row["key"]))
                 if report:
@@ -610,6 +747,24 @@ class Store:
             name = row["uid"] if re.fullmatch(r"[\w.@-]{1,200}", row["uid"] or "") else uuid.uuid4().hex
             # written as the server writes it back (« @ » is %40 there): else it would be taken for another task
             href = client.path(row["list"]).rstrip("/") + "/" + urllib.parse.quote(name, safe="-_.~()") + ".ics"
+            if row["old_href"]:
+                target = client.path(row["list"]).rstrip("/") + "/" + row["old_href"].rsplit("/", 1)[-1]
+                try:
+                    client.move(row["old_href"], target)
+                    fresh = client.get(target)
+                except DavError as error:
+                    if transient(error):
+                        raise
+                    # moved already and the answer lost; else not moved (a cloud that cannot): made there, then removed
+                    fresh = client.get(target) if error.status == 404 else None
+                if fresh is not None:
+                    if fresh[1] != row["base"]:      # it changed there meanwhile: that change comes along
+                        ics, clash = todo.merge_both(row["base"] or fresh[1], ics, fresh[1])
+                        with self.lock:
+                            self._clashed(key, clash)
+                    etag = client.put(target, ics, "text/calendar; charset=utf-8", fresh[0]) if ics != fresh[1] else fresh[0]
+                    self._sent(key, row, target, etag, ics, client)
+                    return
             try:
                 etag = client.put(href, ics, "text/calendar; charset=utf-8")
             except DavError as error:
@@ -642,7 +797,9 @@ class Store:
                     with self.lock:
                         self.db.execute("UPDATE tasks SET href = NULL, etag = '', base = NULL WHERE key = ?", (key,))
                     return
-                ics = todo.merge(row["base"], ics, fresh[1])
+                ics, clash = todo.merge_both(row["base"], ics, fresh[1])
+                with self.lock:
+                    self._clashed(key, clash)
                 etag = client.put(row["href"], ics, "text/calendar; charset=utf-8", fresh[0])
             elif error.status == 404:
                 with self.lock:
@@ -657,6 +814,7 @@ class Store:
             fresh = client.get(href)
             etag = fresh[0] if fresh else ""
         with self.lock:
+            self.refused.pop(key, None)
             current = self.db.execute("SELECT rev FROM tasks WHERE key = ?", (key,)).fetchone()
             if current is None:
                 return

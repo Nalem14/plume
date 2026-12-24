@@ -1,4 +1,4 @@
-// The launcher's families: the same groups, order and colours as the cloud rail (Config::getAppGroups) and
+// The launcher's families: the same groups, order and colours as the « Apps » panel (design/apps/catalogue.json) and
 // os/tools/apps.py, which checks at build time that every Orneos app below is in its group. Apps that are not
 // Orneos apps (Firefox, Dolphin, anything installed later) are "system".
 .pragma library

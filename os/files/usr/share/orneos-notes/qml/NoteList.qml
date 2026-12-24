@@ -11,6 +11,7 @@ Rectangle {
     property string selected
     signal picked(string key)
     signal newNote()
+    signal emptyRequested()
     signal deleteRequested(var keys)
     signal moveRequested(var keys)
     signal tasksRequested(string key)
@@ -149,7 +150,7 @@ Rectangle {
                         OMenuItem { text: app.t.sort_created; iconName: app.prefs.sort === "created" ? "check" : ""; onTriggered: app.setPref("sort", "created") }
                         OMenuItem { text: app.t.sort_title; iconName: app.prefs.sort === "title" ? "check" : ""; onTriggered: app.setPref("sort", "title") }
                         Rectangle { width: parent.width; height: 1; color: pane.c.hairline }
-                        OMenuItem { text: app.t.group_dates; switchable: true; on: !!app.prefs.group_dates; onTriggered: app.setPref("group_dates", !app.prefs.group_dates) }
+                        OMenuItem { text: app.prefs.sort === "title" ? app.t.group_letters : app.t.group_dates; switchable: true; on: !!app.prefs.group_dates; onTriggered: app.setPref("group_dates", !app.prefs.group_dates) }
                     }
                 }
                 OButton {
@@ -206,20 +207,29 @@ Rectangle {
             Layout.fillWidth: true
             Layout.margins: 12; Layout.bottomMargin: 2
             visible: pane.trash
-            implicitHeight: trashLead.implicitHeight + 20
+            implicitHeight: Math.max(trashLead.implicitHeight, emptyButton.visible ? emptyButton.height : 0) + 20
             radius: 8
             color: pane.c.card
             border.width: 1; border.color: pane.c.line
             Text {
                 id: trashLead
                 textFormat: Text.PlainText
-                anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                anchors.left: parent.left; anchors.right: emptyButton.visible ? emptyButton.left : parent.right; anchors.verticalCenter: parent.verticalCenter
                 anchors.margins: 12
                 text: notes.online ? app.t.trash_lead : app.t.trash_offline
                 wrapMode: Text.WordWrap
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13
                 color: pane.c.muted
                 lineHeight: 1.2
+            }
+            OButton {
+                id: emptyButton
+                objectName: "emptyTrash"
+                visible: notes.online && pane.rows.length > 0 && notes.query === ""
+                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; anchors.rightMargin: 8
+                height_: 30; kind: "quiet"; danger: true; iconName: "trash"; iconSize: 15
+                text: app.t.trash_empty
+                onClicked: pane.emptyRequested()
             }
         }
 

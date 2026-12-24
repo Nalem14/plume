@@ -83,8 +83,21 @@ Item {
     readonly property int line: note ? note.hoverLine : -1
     onLineChanged: { const it = line < 0 ? null : Object.values(byId).find(x => note.lineStart(x.pos) === line); over = it ? it.id : "" }
 
+    // written here and not in the cards: what they say makes the margin again, and the card is gone before the end
+    function sendNew(text) { const at = composing; flushRequested(); composing = -1; desk.comment(key, at, text); refresh(false); note.area.forceActiveFocus() }
+    function giveUp() { composing = -1; refresh(false); note.area.forceActiveFocus() }
+    function answer(talk, ref, text, index) {
+        talk.writing = -2
+        flushRequested()
+        if (index === undefined) desk.reply(key, ref, text); else desk.reply(key, ref, text, index)
+    }
+    function dropAnswer(ref, index) { flushRequested(); desk.dropReply(key, ref, index) }
+    function settle(ref) { const say = win.toast, words = app.t.resolved_done; flushRequested(); desk.resolve(key, ref); say.show(words) }
+    function point(pos) { if (note) note.pointed = pos < 0 ? -1 : note.lineStart(pos) }
+
     function compose() {
         const a = note.area
+        if (composing >= 0) { composing = -1; refresh(false) }          // one at a time: the other line, a field with the keyboard
         composing = a.selectionStart !== a.selectionEnd ? a.selectionEnd : note.lineEnd(a.cursorPosition)
         refresh(false)
     }
@@ -97,10 +110,23 @@ Item {
     function drop(id) { remarks = remarks.filter(r => "r:" + r.id !== id); refresh(false) }
     function correct(item) {
         const at = desk.place(note.text, item.quote)
-        if (at.end) note.replaceRange(at.start, at.end, item.fix)
+        if (at.end) note.replaceRange(at.start, at.end, ornis.carried(note.area.text.slice(at.start, at.end), item.fix))
         drop(item.id)
     }
     function correctAll() { remarks.filter(r => r.fix).forEach(r => correct({ id: "r:" + r.id, quote: r.quote, fix: r.fix })) }
+    // the threads in the order of the text; step: the next one (or the one before) from the one shown, else from the cursor
+    readonly property var threads: Object.values(byId).filter(i => i.kind === "comment").sort((a, b) => a.pos - b.pos)
+    readonly property int threadAt: threads.findIndex(i => i.id === over)
+    function step(back) {
+        if (!threads.length) return
+        const n = threads.length, at = note.area.cursorPosition
+        let i = threadAt >= 0 ? threadAt + (back ? -1 : 1) : back ? threads.map(t => t.pos < at).lastIndexOf(true) : threads.findIndex(t => t.pos >= at)
+        i = i < 0 ? (back ? n - 1 : 0) : i % n
+        if (threadAt >= 0 && back && threadAt === 0) i = n - 1
+        over = threads[i].id
+        note.area.cursorPosition = Math.min(threads[i].pos, note.area.length)
+        show(threads[i])
+    }
     function show(item) { if (item) note.contentY = Math.max(0, Math.min(note.contentHeight - note.height, note.lineTop(item.pos) - note.height / 3)) }
     function open(item) {
         const m = /calendars\/[^/]+\/([^/]+)\/([^/]+)$/.exec(item.ref || "")
@@ -112,12 +138,19 @@ Item {
                                     card: ["kanban", app.t.kanban_card], mail: ["mail", app.t.mail_link], room: ["chat", app.t.meet_link], link: ["link", app.t.linked_to] })
 
     Rectangle { width: 1; height: parent.height; color: margin.c.saffron }
+    // stays in sight while the note scrolls: « suivant » is used far down
+    readonly property real top_: note ? Math.max(0, Math.min(note.contentY, height - 50)) : 0
+    Rectangle { z: 3; x: 1; y: margin.top_; width: parent.width - 1; height: 46; color: margin.c.card; visible: margin.top_ > 0 }
     RowLayout {
-        x: 16; y: 8
+        z: 4
+        x: 16; y: 8 + margin.top_
         width: parent.width - 24
         height: 34
         spacing: 2
         Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.margin; elide: Text.ElideRight; font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Bold; color: margin.c.muted }
+        Text { textFormat: Text.PlainText; visible: margin.threads.length > 1 && margin.threadAt >= 0; text: app.t.comment_place.replace("%1", margin.threadAt + 1).replace("%2", margin.threads.length); font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: margin.c.muted }
+        OButton { visible: margin.threads.length > 1; kind: "quiet"; height_: 30; implicitWidth: 28; iconName: "chevronUp"; iconSize: 14; tip: app.t.comment_prev + "  (Ctrl+Alt+←)"; onClicked: margin.step(true) }
+        OButton { visible: margin.threads.length > 1; kind: "quiet"; height_: 30; implicitWidth: 28; iconName: "chevronDown"; iconSize: 14; tip: app.t.comment_next + "  (Ctrl+Alt+→)"; onClicked: margin.step(false) }
         OButton { visible: margin.remarks.filter(r => r.fix).length > 1; height_: 30; text: app.t.fix_all; onClicked: margin.correctAll() }
         OButton { visible: !margin.readOnly; kind: "quiet"; height_: 30; implicitWidth: 32; iconName: "chat"; iconSize: 16; tip: app.t.comment + "  (Ctrl+Alt+M)"; onClicked: margin.commentRequested() }
         OButton { visible: !margin.readOnly; kind: "quiet"; height_: 30; implicitWidth: 32; iconName: "ornis"; iconSize: 16; tip: app.t.review; enabled: !margin.reviewing; onClicked: margin.reviewRequested() }
@@ -201,8 +234,9 @@ Item {
             Behavior on y { enabled: box.settled && Qt.styleHints.reduceMotion !== true; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
             // the mark on the margin's line, level with the words
             Rectangle { x: box.lit ? -8 : -5; y: box.line - box.y + 13; width: box.lit ? 21 : 13; height: 2; color: margin.c.saffron; Behavior on width { NumberAnimation { duration: 120 } } }
-            HoverHandler { id: hover; onHoveredChanged: margin.note.pointed = hovered && box.key !== "new" ? margin.note.lineStart(box.r.pos || 0) : -1 }
-            Component.onDestruction: if (hover.hovered && margin.note) margin.note.pointed = -1
+            HoverHandler { id: hover; onHoveredChanged: box.aim(hovered) }
+            Component.onDestruction: if (hover.hovered && margin) margin.point(-1)
+            function aim(on) { margin.point(on && key !== "new" ? r.pos || 0 : -1) }          // (« margin » is a handler's own property)
             TapHandler { onTapped: margin.show(box.r) }
             Surface {
                 id: card
@@ -219,7 +253,7 @@ Item {
                     sourceComponent: ({ comment: comment_, new: new_, remark: remark_, date: date_, gone: null })[box.r.kind] ?? (box.r.kind === "gone" ? null : linked_)
                 }
             }
-            Component { id: new_; Column { width: content.width; spacing: 8; Head { icon: "chat"; title: app.t.you } Write { onSent: text => { const at = margin.composing; margin.flushRequested(); margin.composing = -1; desk.comment(margin.key, at, text); margin.refresh(false) } onGaveUp: { margin.composing = -1; margin.refresh(false) } } } }
+            Component { id: new_; Column { width: content.width; spacing: 8; Head { icon: "chat"; title: app.t.you } Write { onSent: text => margin.sendNew(text); onGaveUp: margin.giveUp() } } }
             Component {
                 id: comment_
                 Column {
@@ -255,20 +289,20 @@ Item {
                                         y: more.height + 4; x: more.width - width
                                         implicitWidth: 200
                                         OMenuItem { text: app.t.edit; iconName: "edit"; onTriggered: talk.writing = said.index }
-                                        OMenuItem { text: app.t["delete"]; iconName: "trash"; danger: true; onTriggered: { margin.flushRequested(); desk.dropReply(margin.key, box.r.ref, said.index) } }
+                                        OMenuItem { text: app.t["delete"]; iconName: "trash"; danger: true; onTriggered: margin.dropAnswer(box.r.ref, said.index) }
                                     }
                                 }
                             }
                             Words { visible: talk.writing !== said.index; text: said.modelData.text }
-                            Loader { width: parent.width; active: talk.writing === said.index; visible: active; sourceComponent: Write { value: said.modelData.text; onSent: text => { talk.writing = -2; margin.flushRequested(); desk.reply(margin.key, box.r.ref, text, said.index) } onGaveUp: talk.writing = -2 } }
+                            Loader { width: parent.width; active: talk.writing === said.index; visible: active; sourceComponent: Write { value: said.modelData.text; onSent: text => margin.answer(talk, box.r.ref, text, said.index); onGaveUp: talk.writing = -2 } }
                         }
                     }
-                    Loader { width: parent.width; active: talk.writing === -1; visible: active; sourceComponent: Write { onSent: text => { talk.writing = -2; margin.flushRequested(); desk.reply(margin.key, box.r.ref, text) } onGaveUp: talk.writing = -2 } }
+                    Loader { width: parent.width; active: talk.writing === -1; visible: active; sourceComponent: Write { onSent: text => margin.answer(talk, box.r.ref, text); onGaveUp: talk.writing = -2 } }
                     Flow {
                         width: parent.width; spacing: 6
                         visible: !margin.readOnly && talk.writing === -2
                         Small { text: app.t.reply; onClicked: talk.writing = -1 }
-                        Small { kind: "quiet"; text: app.t.resolved; onClicked: { margin.flushRequested(); desk.resolve(margin.key, box.r.ref); win.toast.show(app.t.resolved_done) } }
+                        Small { kind: "quiet"; text: app.t.resolved; onClicked: margin.settle(box.r.ref) }
                     }
                 }
             }

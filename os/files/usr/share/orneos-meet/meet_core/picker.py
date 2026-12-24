@@ -3,42 +3,11 @@ of the Drive (browsed or searched, several at once) and a note. Nothing is copie
 as Talk does. The dialogs are in qml/PickerDialogs.qml, opened by together.want("drive" | "note", {thread, reply, silent}).
 """
 import datetime
-import email.utils
 import posixpath
-import urllib.parse
-import xml.etree.ElementTree as ET
-from xml.sax.saxutils import escape
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
-import cloud
-
-PROPS = "<d:resourcetype/><d:getcontentlength/><d:getlastmodified/><oc:permissions/>"
-SPACES = 'xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"'
-FOUND = 60                       # a search shows this many
-# the icon of a file by its ending
-ICONS = {"document": "doc docx odt rtf pdf", "sheet": "xls xlsx ods csv", "slides": "ppt pptx odp", "whiteboard": "whiteboard",
-         "image": "png jpg jpeg gif webp heic heif svg bmp tiff avif", "note": "md txt"}
-ICON_OF = {ext: icon for icon, exts in ICONS.items() for ext in exts.split()}
-
-
-def rows(raw, user):
-    """The answer of a PROPFIND or a SEARCH: [{path, name, dir, size, at, shareable}], hidden ones left out."""
-    out = []
-    for r in ET.fromstring(raw).findall("{DAV:}response"):
-        href = urllib.parse.unquote(urllib.parse.urlsplit(r.findtext("{DAV:}href") or "").path)
-        path = "/" + href.split(f"/files/{user}", 1)[-1].strip("/")
-        if any(part.startswith(".") for part in path.split("/")):
-            continue
-        try:
-            at = int(email.utils.parsedate_to_datetime(r.findtext(".//{DAV:}getlastmodified") or "").timestamp())
-        except (TypeError, ValueError):
-            at = 0
-        rights = r.findtext(".//{http://owncloud.org/ns}permissions")
-        size = r.findtext(".//{DAV:}getcontentlength") or ""
-        out.append({"path": path, "name": posixpath.basename(path), "dir": r.find(".//{DAV:}collection") is not None,
-                    "size": int(size) if size.isdigit() else 0, "at": at, "shareable": rights is None or "R" in rights})
-    return out
+import drive
 
 
 class Picker(QObject):
@@ -80,11 +49,7 @@ class Picker(QObject):
         path = "/" + path.strip("/")
         self._path, self._words = path, ""
 
-        def ask(talk):
-            return cloud.dav(talk.server, talk.user, talk.password,
-                             f"/remote.php/dav/files/{urllib.parse.quote(talk.user)}{urllib.parse.quote(path)}", "PROPFIND",
-                             f'<?xml version="1.0"?><d:propfind {SPACES}><d:prop>{PROPS}</d:prop></d:propfind>', depth="1")
-        self._read(ask, lambda r: r["path"] != path, lambda r: (not r["dir"], r["name"].lower()), gone=path != "/")
+        self._read(lambda account: drive.folder(account, path), gone=path != "/")
 
     @Slot(str)
     def search(self, words):
@@ -96,18 +61,9 @@ class Picker(QObject):
             self.browse(self._path)
             return
         self._words = words
-        like = escape("%" + words.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        self._read(lambda account: drive.search(account, words), where=True)
 
-        def ask(talk):
-            return cloud.dav(talk.server, talk.user, talk.password, "/remote.php/dav/", "SEARCH",
-                             f'<?xml version="1.0"?><d:searchrequest {SPACES}><d:basicsearch><d:select><d:prop>{PROPS}</d:prop></d:select>'
-                             f'<d:from><d:scope><d:href>/files/{escape(urllib.parse.quote(talk.user))}</d:href><d:depth>infinity</d:depth></d:scope></d:from>'
-                             f'<d:where><d:like><d:prop><d:displayname/></d:prop><d:literal>{like}</d:literal></d:like></d:where>'
-                             '<d:orderby><d:order><d:prop><d:getlastmodified/></d:prop><d:descending/></d:order></d:orderby>'
-                             f'<d:limit><d:nresults>{FOUND}</d:nresults></d:limit></d:basicsearch></d:searchrequest>', content_type="text/xml; charset=utf-8")
-        self._read(ask, lambda r: r["path"] != "/", lambda r: -r["at"], where=True)
-
-    def _read(self, ask, keep, order, gone=False, where=False):
+    def _read(self, ask, gone=False, where=False):
         talk = self.library.talk()
         self._turn += 1
         turn, self._list, self._loading, self._problem = self._turn, [], talk is not None, talk is None
@@ -116,8 +72,7 @@ class Picker(QObject):
             return
 
         def work():
-            status, raw = ask(talk)
-            return status, sorted(filter(keep, rows(raw, talk.user)), key=order) if status == 207 else []
+            return ask((talk.server, talk.user, talk.password))
 
         def then(result):
             if turn != self._turn:         # another folder or other words since
@@ -126,7 +81,7 @@ class Picker(QObject):
             if status == 404 and gone:     # the folder of the last time is no longer there
                 self.browse("/")
                 return
-            self._list = [dict(r, icon="folder" if r["dir"] else ICON_OF.get(r["name"].rpartition(".")[2].lower(), "document"),
+            self._list = [dict(r, icon=drive.icon(r),
                                about=self._about(r, where)) for r in found]
             self._loading, self._problem = False, status != 207
             self.changed.emit()

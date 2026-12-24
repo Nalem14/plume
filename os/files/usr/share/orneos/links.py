@@ -24,8 +24,13 @@ import system
 MIME = "application/x-orneos-link"
 KINDS = ("mail", "note", "task", "photo", "meet")
 ICONS = {"mail": "mail", "note": "note", "task": "done", "photo": "image", "meet": "video", "card": "kanban"}
-NOTE_PATH = re.compile(r"^https?://[^/]+(?:/index\.php)?/apps/notes/(?:#/)?note/(\d+)")
-TASK_PATH = re.compile(r"^https?://[^/]+(?:/index\.php)?/apps/tasks/#/calendars/([^/]+)/tasks/([^/?#]+)")
+# a note by its address, the one of the Notes app or ours; « ?at=… »: the line it leads to (« Copier le lien de la ligne »)
+NOTE_PATH = re.compile(r"^https?://[^/]+(?:/index\.php)?/apps/(?:notes/(?:#/)?note|orneos_notes/n)/(\d+)"
+                       r"|^https://notes\.orneos\.eu(?:/index\.php)?/n/(\d+)")
+# a task by its address, the one of the Tasks app or ours (« Copier le lien »: /t/<uid>)
+_OURS = r"(?:t/([^/?#\s]+)|l/[^/?#\s]+\?(?:[^#\s]*&)?u=([^&#\s]+))"
+TASK_PATH = re.compile(r"^https?://[^/]+(?:/index\.php)?/apps/(?:tasks/#/calendars/[^/]+/tasks/([^/?#]+)|orneos_tasks/" + _OURS + ")"
+                       r"|^https://tasks\.orneos\.eu(?:/index\.php)?/" + _OURS)
 PHOTO_PATH = re.compile(r"^https?://[^/]+(?:/index\.php)?/f/(\d+)$")
 # a card of the Kanban (or an older address of Deck): no native app, it opens in the cloud's Kanban
 CARD_PATH = re.compile(r"^https?://[^/]+(?:/index\.php)?/apps/(?:kanban/board/\d+/card|deck/(?:#/)?(?:board/\d+/)?card)/(\d+)")
@@ -51,9 +56,20 @@ def mail_url(message_id):
     return MAIL_BASE + urllib.parse.quote(str(message_id).strip().strip("<>"), safe="@.-_/")
 
 
-def note_url(server, rid, key=""):
-    """The note in the cloud (its id there), or orneos://note/<key> while it exists only here."""
-    return f"{server.rstrip('/')}/apps/notes/note/{int(rid)}" if rid else f"orneos://note/{key}"
+def note_url(server, rid, key="", line=""):
+    """The note in the cloud (its id there), or orneos://note/<key> while it exists only here; line: the words of the line to
+    show, as Notes on the web copies them (its own address: the one of the Notes app loses them on the way)."""
+    at = "?at=" + urllib.parse.quote(line[:80], safe="") if line else ""
+    if not rid:
+        return f"orneos://note/{key}{at}"
+    return f"{server.rstrip('/')}/apps/{'orneos_notes/n' if line else 'notes/note'}/{int(rid)}{at}"
+
+
+def note_line(url):
+    """The words of the line a link to a note leads to, "" for the whole note."""
+    if parse(url)[0] != "note":
+        return ""
+    return (urllib.parse.parse_qs(urllib.parse.urlsplit(str(url)).query).get("at") or [""])[0]
 
 
 def task_url(server, href, uid=""):
@@ -80,7 +96,7 @@ def parse(url):
     url = str(url or "").strip()
     if url.startswith("orneos://"):
         kind, _, ref = url[9:].partition("/")
-        ref = urllib.parse.unquote(ref)
+        ref = urllib.parse.unquote(ref.partition("?")[0] if kind == "note" else ref)
         if kind == "mail" and ref:
             return "mail", f"<{ref}>"
         if kind in ("note", "task", "photo", "meet", "call") and ref:
@@ -91,10 +107,10 @@ def parse(url):
         return "mail", f"<{urllib.parse.unquote(m.group(1))}>"
     m = NOTE_PATH.match(url)
     if m:
-        return "note", m.group(1)
+        return "note", m.group(1) or m.group(2)
     m = TASK_PATH.match(url)
     if m:
-        return "task", urllib.parse.unquote(m.group(2))
+        return "task", urllib.parse.unquote(next(g for g in m.groups() if g))
     m = PHOTO_PATH.match(url)
     if m:
         return "photo", m.group(1)
@@ -118,8 +134,10 @@ def is_link(url):
 INLINE = re.compile(r"orneos://(?:mail|note|task|photo|meet|call)/[^\s<>\"']+"
                     r"|https://(?:app\.orneos\.eu|cloud\.bucaille-thommy\.fr)(?:/index\.php)?/apps/orneos/mail/[^\s<>\"'?#]+"
                     # a note, a task or a card of the cloud by its address (the description of a Kanban card, Deck's tasks)
-                    r"|https://(?:app\.orneos\.eu|cloud\.bucaille-thommy\.fr)(?:/index\.php)?/apps/(?:notes/note/\d+"
-                    r"|tasks/#/calendars/[^/\s]+/tasks/[^\s<>\"'?#]+|kanban/board/\d+/card/\d+)")
+                    r"|https://notes\.orneos\.eu/n/\d+(?:\?at=[^\s<>\"']*)?"
+                    r"|https://tasks\.orneos\.eu/t/[^\s<>\"'?#]+"
+                    r"|https://(?:app\.orneos\.eu|cloud\.bucaille-thommy\.fr)(?:/index\.php)?/apps/(?:(?:notes/note|orneos_notes/n)/\d+(?:\?at=[^\s<>\"']*)?"
+                    r"|tasks/#/calendars/[^/\s]+/tasks/[^\s<>\"'?#]+|orneos_tasks/t/[^\s<>\"'?#]+|kanban/board/\d+/card/\d+)")
 # the line Plume wrote before it in an event (« Depuis le message « … » »): it goes with the address
 _LEAD = re.compile(r"^(?:Depuis le message|From the message|Aus der Nachricht) .{0,300}$")
 
@@ -166,13 +184,16 @@ def open_link(url):
     kind, ref = parse(url)
     app = {"mail": "mail", "note": "notes", "task": "tasks", "photo": "photos", "meet": "meet", "call": "meet"}.get(kind)
     arg = {"mail": "--message-id=", "meet": "--room=", "call": "--call="}.get(kind, "--show=") + ref
+    line = note_line(url)
+    args = [arg] + (["--at=" + line] if line else [])
     if app and system.in_process(app):
-        return system.launch(app, arg)
+        return system.launch(app, *args)
     if app and system.has_app(app):
         # always orneos:// here: an https address would go to the browser
-        if _qt_open("orneos://mail/" + _mail_ref(ref) if kind == "mail" else f"orneos://{kind}/" + urllib.parse.quote(ref, safe="@.-_")):
+        if _qt_open("orneos://mail/" + _mail_ref(ref) if kind == "mail" else f"orneos://{kind}/" + urllib.parse.quote(ref, safe="@.-_")
+                    + ("?at=" + urllib.parse.quote(line, safe="") if line else "")):
             return True
-        return system.launch(app, arg)
+        return system.launch(app, *args)
     if kind == "card":
         try:
             import cloud

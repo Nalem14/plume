@@ -873,14 +873,15 @@ def tasks_save(cl, a, ctx):
                         ("flagged", "flagged"), ("repeat", "repeat")):
         if a.get(key) is not None:
             fields[target] = a[key]
+    if a.get("due") == "":
+        fields["start"] = ""                                  # no date any more
     if a.get("priority") is not None:
         raw = str(a["priority"]).strip().lower()
         fields["priority"] = int(raw) if raw.isdigit() else PRIORITY.get(raw, 0)
     if a.get("due"):
-        try:
-            todo._parse_due(str(a["due"]))
-        except ValueError as err:
-            raise CloudError("due: YYYY-MM-DD or YYYY-MM-DDTHH:MM.") from err
+        fields["due"] = todo.clean(a["due"])
+        if not fields["due"]:
+            raise CloudError("due: YYYY-MM-DD or YYYY-MM-DDTHH:MM.")
     from tasks_core.dav import DavError
     try:
         if not a.get("uid"):

@@ -136,11 +136,19 @@ Item {
         list.chosen = []
     }
 
+    function emptyTrash() {
+        purgeDialog.ask(app.t.trash_empty_title, app.plural("trash_empty_text", notes.items.length),
+                        [{ id: "cancel", text: app.t.cancel }, { id: "yes", text: app.t.delete_forever, kind: "danger" }],
+                        () => { notes.emptyTrash(); list.chosen = [] })
+    }
+
     Connections {
         target: app
         function onToast(message) { toast.show(message) }
         function onRaiseRequested() { win.bringUp() }
         function onShowRequested(ref) { const k = notes.resolve(ref); if (k) { win.openNote(k); win.bringUp() } }
+        // a link to one line of it
+        function onLineRequested(ref, words) { const k = notes.resolve(ref); if (k) { win.openNote(k); Qt.callLater(() => editor.showLine(words)); win.bringUp() } }
         function onActionRequested(action, value) {
             if (action === "new") { win.bringUp(); win.newNote() }
             else if (action === "daily") { win.bringUp(); win.daily() }
@@ -242,6 +250,7 @@ Item {
             onNewFrom: template => win.newFrom(template)
             onDailyRequested: win.daily()
             onDeleteRequested: keys => win.remove(keys)
+            onEmptyRequested: win.emptyTrash()
             onMoveRequested: keys => moveDialog.openFor(keys)
             onTasksRequested: key => tasksDialog.openFor(key)
             onShareRequested: key => shareDialog.openFor(key)
@@ -406,7 +415,7 @@ Item {
                 ["Ctrl+Maj+F", app.t.kb_find_all], ["Ctrl+,", app.t.settings], ["Ctrl+/ · F1", app.t.kb_help]] },
             { title: app.t.kb_writing, keys: [["Ctrl+B · Ctrl+I · Ctrl+U · Ctrl+Maj+X", app.t.kb_format], ["Ctrl+Maj+T · Ctrl+Maj+H · Ctrl+Maj+B", app.t.kb_blocks],
                 ["Ctrl+Maj+L", app.t.checklist], ["Ctrl+Maj+7 · Ctrl+Maj+8", app.t.kb_lists], ["Tab · Maj+Tab", app.t.kb_indent], ["Alt+↑ · Alt+↓", app.t.kb_move_line],
-                ["Ctrl+K", app.t.kb_link], ["Ctrl+Maj+K", app.t.link_to], ["Ctrl+Maj+M", app.t.margin], ["Ctrl+Alt+M", app.t.comment], ["Ctrl+Alt+R", app.t.remind.replace("…", "")], ["Ctrl+F", app.t.kb_find], ["Ctrl+H", app.t.replace]] }
+                ["Ctrl+K", app.t.kb_link], ["Ctrl+Maj+K", app.t.link_to], ["Ctrl+Maj+M", app.t.margin], ["Ctrl+Alt+M", app.t.comment], ["Ctrl+Alt+← · Ctrl+Alt+→", app.t.comment_prev + " · " + app.t.comment_next.toLowerCase()], ["Ctrl+Alt+R", app.t.remind.replace("…", "")], ["Ctrl+F", app.t.kb_find], ["Ctrl+H", app.t.replace]] }
         ]
     }
     QuickNote { id: quickNote }

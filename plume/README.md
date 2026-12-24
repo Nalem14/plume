@@ -1,9 +1,10 @@
 # Plume (bureau)
 
 Plume pour Windows, macOS et Linux : courrier, agenda, contacts, notes, tâches, mots de passe, Ornis et Meet (discussions et
-appels) du compte Orneos dans une seule app native, avec la Photothèque (ouverte depuis la grille des apps, pas depuis le rail)
-et la grille des autres apps du cloud, marquées d'un petit nuage : elles s'ouvrent dans le navigateur. Elle remplace l'ancien
-lanceur Electron.
+appels) du compte Orneos dans une seule app native, avec la Photothèque (ouverte depuis le panneau Apps, pas depuis le rail).
+Le bouton Apps ouvre le même panneau que le site et le cloud ([design/apps/README.md](../design/apps/README.md)) : recherche,
+apps épinglées du compte, familles ; les autres apps, marquées d'un petit nuage, s'ouvrent dans le navigateur, déjà connectées.
+Le rail, lui, ne change jamais. Plume remplace l'ancien lanceur Electron.
 
 La carte des lieux de la Photothèque demande QtLocation et son extension `geoservices` (tuiles OpenStreetMap) : `plume.spec`
 les garde. Ses vidéos s'ouvrent dans le lecteur de l'ordinateur (QtMultimedia en QML n'est pas embarqué).

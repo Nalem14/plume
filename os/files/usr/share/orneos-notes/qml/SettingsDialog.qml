@@ -31,6 +31,7 @@ ODialog {
     Label_ { text: app.t.paper }
     PaperPicker { Layout.fillWidth: true; value: desk.prefs.paper; onPicked: v => desk.setPref("paper", v) }
     OSwitch { text: app.t.spot_dates; checked: !!desk.prefs.spot; onToggled: desk.setPref("spot", checked) }
+    OSwitch { text: app.t.spell_check; checked: desk.prefs.spell !== false; onToggled: desk.setPref("spell", checked) }
     OSwitch { text: app.t.margin_auto; checked: !!desk.prefs.margin; onToggled: desk.setPref("margin", checked) }
     OSwitch { visible: ornis.canDictate; text: app.t.clean_voice; checked: !!desk.prefs.cleanVoice; onToggled: desk.setPref("cleanVoice", checked) }
     OSwitch { text: app.t.checked_last; checked: !!desk.prefs.checkedLast; onToggled: desk.setPref("checkedLast", checked) }
@@ -43,7 +44,7 @@ ODialog {
         Component.onCompleted: select(desk.prefs.sort)
         onActivated: desk.setPref("sort", currentValue)
     }
-    OSwitch { text: app.t.group_dates; checked: !!desk.prefs.group; onToggled: desk.setPref("group", checked) }
+    OSwitch { text: desk.prefs.sort === "title" ? app.t.group_letters : app.t.group_dates; checked: !!desk.prefs.group; onToggled: desk.setPref("group", checked) }
 
     Label_ { text: app.t.quick_folder }
     OComboBox {

@@ -6,8 +6,7 @@ reconnecting or signing out elsewhere shows here without a restart.
 """
 import json
 import os
-import time
-from datetime import date, datetime
+from datetime import datetime
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QGuiApplication
@@ -16,24 +15,21 @@ import cloud
 import system
 from qmlvalue import js_property
 from tasks_core.strings import language, strings
+from tasks_core.words import Words
 
 CONFIG = cloud.CFG.parent / "tasks.json"
+# what belongs to this computer; the settings of Tâches itself are the account's (wishes.py)
 PREFS = {
-    "view": "today",             # the list shown last
-    "default_list": "",          # where new tasks go from the smart lists
-    "collapsed": [],             # tasks whose subtasks are folded
-    "mail_todos": True,          # mails tagged « À faire » become tasks
     "notify": True,              # reminders as notifications
-    "morning": "09:00",          # « Aujourd'hui » reminders of tasks without a time: the summary of the day
-    "summary": True,
-    "search_done": False,
-    "badge": True,
-    "smart_lists": [],           # one's own smart lists: [{id, name, color, tags, lists, match, due, priority, flagged}]
-    "tiles": [],                 # the order of the cards of the side column
-    "tiles_hidden": [],          # the cards not shown
+    "badge": True,               # today's count on the icon
+    "last": {},                  # the page shown last
+    "focus": {},                 # « Se concentrer » under way
+    "work_hidden": "",           # the paused timer put away from the bar
+    "board": "",                 # the Kanban board last used
 }
-OWN = ("sort_", "show_done_", "sections_")
-# per list: "sort_<view>" (manual | due | priority | title | created), "show_done_<list>", "sections_<list>" (order)
+# what an older Tâches kept here: brought once to the account (wishes.bring), then left alone
+OLD = ("smart_lists", "tiles", "tiles_hidden", "default_list", "collapsed")
+OLD_START = ("sort_", "sections_")
 
 
 def initials(name):
@@ -62,7 +58,8 @@ class App(QObject):
         if not isinstance(self._config, dict):
             self._config = {}
         self._prefs = dict(PREFS)
-        self._prefs.update({k: v for k, v in self._config.items() if k in PREFS or k.startswith(OWN)})
+        self._prefs.update({k: v for k, v in self._config.items() if k in PREFS and isinstance(v, type(PREFS[k]))})
+        self.w = Words(self._lang)
         self._account = None
         self._profile = {}
         self._watcher = QFileSystemWatcher(self)
@@ -108,6 +105,19 @@ class App(QObject):
     def t(self):
         return self._t
 
+    @js_property(constant=True)
+    def words(self):
+        return self.w.table()
+
+    @Slot(str, "QVariantMap", result=str)
+    def say(self, key, values):
+        """A text of the web's own table with its blanks filled: app.say("nOfM", {n: 2, m: 5})."""
+        return self.w.say(key, **{k: int(v) if isinstance(v, float) and v.is_integer() else v for k, v in values.items()})
+
+    @Slot(str, int, result=str)
+    def count(self, key, n):
+        return self.w.count(key, n)
+
     @Property(str, constant=True)
     def lang(self):
         return self._lang
@@ -121,7 +131,7 @@ class App(QObject):
 
     @Slot(str, "QVariant")
     def setPref(self, key, value):
-        if key not in PREFS and not key.startswith(OWN):
+        if key not in PREFS:
             return
         value = value.toVariant() if hasattr(value, "toVariant") else value
         if self._prefs.get(key) == value:
@@ -131,19 +141,8 @@ class App(QObject):
         self._write()
         self.prefsChanged.emit()
 
-    def move_list_prefs(self, old, new):
-        """A list made here got its address in the cloud: what was set for it follows."""
-        for start in OWN:
-            if start + old in self._prefs:
-                self._prefs[start + new] = self._config[start + new] = self._prefs.pop(start + old)
-                self._config.pop(start + old, None)
-        if self._prefs.get("default_list") == old:
-            self._prefs["default_list"] = self._config["default_list"] = new
-        rules = self._prefs.get("smart_lists") or []
-        if any(old in (r.get("lists") or []) for r in rules if isinstance(r, dict)):
-            self._prefs["smart_lists"] = self._config["smart_lists"] = [
-                dict(r, lists=[new if h == old else h for h in r.get("lists") or []]) if isinstance(r, dict) else r for r in rules]
-        self._write()
+    def old_prefs(self):
+        return {k: v for k, v in self._config.items() if k in OLD or k.startswith(OLD_START)}
 
     def _write(self):
         try:
@@ -169,12 +168,12 @@ class App(QObject):
     # ---- the rest of the desktop -----------------------------------------------------------------------
     @Slot(str)
     def openUrl(self, url):
-        if url.startswith(("https://", "http://", "mailto:")):
+        if url.startswith(("https://", "http://", "mailto:", "tel:", "webcal:")):
             cloud.open_url(url)
 
     @Slot(str)
     def openCloud(self, path):
-        cloud.open_url(cloud.cloud_link(path or "/apps/tasks/"))
+        cloud.open_url(cloud.cloud_link(path or "/apps/orneos_tasks/"))
 
     @Slot(str)
     def openFile(self, path):
@@ -198,7 +197,7 @@ class App(QObject):
         system.spawn(cmd)
 
     def handle_args(self, args, activation_token=""):
-        """--show=UID, --new, --view=today|scheduled|…, --search=WORDS, --add TEXT (natural language, from
+        """--show=UID, --new, --view=day|week|all|list:<href>|…, --search=WORDS, --add TEXT (natural language, from
         KRunner), --add-json JSON (from Notes), --refresh (Plume tagged a mail « À faire »), --agent (no window:
         reminders only)."""
         show = "--agent" not in args
@@ -228,6 +227,20 @@ class App(QObject):
                 self.showRequested.emit(value)
             else:
                 self.actionRequested.emit(action, value)
+
+    @Slot(result=str)
+    def clipboard(self):
+        return QGuiApplication.clipboard().text()
+
+    @Slot(result=str)
+    def clipboardImage(self):
+        """A picture copied (a screenshot): kept in a file for Ornis to read, "" when there is none."""
+        image = QGuiApplication.clipboard().image()
+        if image.isNull():
+            return ""
+        path = system.CACHE / "tasks-pasted.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return str(path) if image.save(str(path)) else ""
 
     @Slot(result=str)
     def modifier(self):
@@ -262,50 +275,6 @@ class App(QObject):
         moment = datetime.fromtimestamp(int(timestamp))
         return system.clock12(moment).lower() if self.month_first else moment.strftime("%H:%M")
 
-    def date_short(self, day):
-        """« 12 nov. », « Nov 12 », « 12. Nov. » (and the year when it is not this one)."""
-        months = self._t["months"].split(",")
-        same = day.year == date.today().year
-        if self._lang == "en":
-            return f"{months[day.month - 1]} {day.day}" + ("" if same else f", {day.year}")
-        if self._lang == "de":
-            return f"{day.day}. {months[day.month - 1]}" + ("" if same else f" {day.year}")
-        return f"{day.day} {months[day.month - 1]}" + ("" if same else f" {day.year}")
-
-    @Slot(str, result=str)
-    def dateLabel(self, iso):
-        """« mardi 22 octobre » for the editor (iso: 2026-10-22 or 2026-10-22T18:00)."""
-        if not iso:
-            return ""
-        day = date.fromisoformat(iso[:10])
-        weekday = self._t["weekdays"].split(",")[day.weekday()]
-        delta = (day - date.today()).days
-        if delta == 0:
-            return self._t["today"]
-        if delta == 1:
-            return self._t["tomorrow"]
-        if delta == -1:
-            return self._t["yesterday"]
-        return f"{weekday} {self.date_short(day)}"
-
-    @Slot(int, result=str)
-    def short(self, timestamp):
-        """What the list shows: the time today, « Hier », the weekday this week, else the date."""
-        if not timestamp:
-            return ""
-        moment = datetime.fromtimestamp(int(timestamp))
-        today = date.today()
-        days = (today - moment.date()).days
-        if days <= 0:
-            return moment.strftime("%H:%M") if self._lang != "en" else system.clock12(moment).lower()
-        if days == 1:
-            return self._t["yesterday"]
-        if days < 7:
-            return self._t["weekdays"].split(",")[moment.weekday()]
-        if self._lang == "en":
-            return moment.strftime("%m/%d/%y")
-        return moment.strftime("%d/%m/%Y") if self._lang == "fr" else moment.strftime("%d.%m.%y")
-
     @Slot(int, result=str)
     def long(self, timestamp):
         """Above the note: « 20 octobre 2026 à 14:32 »."""
@@ -314,16 +283,3 @@ class App(QObject):
         moment = datetime.fromtimestamp(int(timestamp))
         clock = moment.strftime("%H:%M") if self._lang != "en" else system.clock12(moment)
         return self._t["date_at"].replace("%1", self._day(moment)).replace("%2", clock)
-
-    @Slot(int, result=str)
-    def ago(self, timestamp):
-        if not timestamp:
-            return ""
-        delta = time.time() - int(timestamp)
-        if delta < 60:
-            return self._t["ago_now"]
-        if delta < 3600:
-            return self._t["ago_minutes"].replace("%1", str(int(delta // 60)))
-        if delta < 86400:
-            return self._t["ago_hours"].replace("%1", str(int(delta // 3600)))
-        return self.short(timestamp)

@@ -59,6 +59,9 @@ Rectangle {
     }
     Shortcut { sequence: "Ctrl+Shift+M"; enabled: pane.visible && pane.key !== "" && !pane.trashed; onActivated: pane.toggleMargin() }
     Shortcut { sequence: "Ctrl+Alt+M"; enabled: pane.visible && pane.editable; onActivated: pane.comment() }
+    function stepComment(back) { if (!marginShown) marginWanted = true; Qt.callLater(() => text.beside.step(back)) }
+    Shortcut { sequence: "Ctrl+Alt+Left"; enabled: pane.visible && pane.key !== "" && !pane.trashed; onActivated: pane.stepComment(true) }
+    Shortcut { sequence: "Ctrl+Alt+Right"; enabled: pane.visible && pane.key !== "" && !pane.trashed; onActivated: pane.stepComment(false) }
     property bool focusMode: false
     property bool findOpen: false
     property bool replaceOpen: false
@@ -145,10 +148,12 @@ Rectangle {
     function headings() {
         const out = []
         let pos = 0, inside = false, first = true
+        const head = text.bodyStart()
         for (const line of text.area.text.split("\n")) {
+            if (pos < head) { pos += line.length + 1; continue }
             if (/^\s{0,3}(```|~~~)/.test(line)) inside = !inside
             else if (!inside) {
-                const m = line.match(/^\s{0,3}(#{1,4})\s+(.+)$/)
+                const m = line.match(/^\s{0,3}(#{1,6})\s+(.+)$/)
                 if (m && !(first && m[1].length === 1)) out.push({ level: m[1].length, title: m[2].replace(/[*_`~]/g, ""), pos: pos })
                 if (line.trim()) first = false
             }
@@ -205,6 +210,9 @@ Rectangle {
                             OMenuItem { text: app.t.fmt_title; iconName: "format"; onTriggered: text.setBlock("title") }
                             OMenuItem { text: app.t.fmt_heading; iconName: "format"; onTriggered: text.setBlock("heading") }
                             OMenuItem { text: app.t.fmt_subheading; iconName: "format"; onTriggered: text.setBlock("subheading") }
+                            OMenuItem { text: app.t.fmt_h4; iconName: "format"; onTriggered: text.setBlock("h4") }
+                            OMenuItem { text: app.t.fmt_h5; iconName: "format"; onTriggered: text.setBlock("h5") }
+                            OMenuItem { text: app.t.fmt_h6; iconName: "format"; onTriggered: text.setBlock("h6") }
                             OMenuItem { text: app.t.fmt_body; iconName: "note"; onTriggered: text.setBlock("body") }
                             Rectangle { width: parent.width; height: 1; color: pane.c.hairline }
                             OMenuItem { text: app.t.fmt_bold; hint: "Ctrl+B"; iconName: "bold"; onTriggered: text.wrap("**") }
@@ -235,6 +243,18 @@ Rectangle {
                     OButton { visible: !pane.tight; kind: "quiet"; implicitWidth: 36; iconName: "table"; tip: app.t.table; onClicked: { text.insertTable(); pane.focusText() } }
                     OButton {
                         id: insertButton
+                        OMenu {
+                            id: calloutMenu
+                            objectName: "calloutMenu"
+                            property string now              // the kind of the one the cursor is in
+                            y: insertButton.height + 6
+                            heading: app.t.fmt_callout
+                            subheading: now ? app.t.co_change : app.t.ins_callout
+                            Repeater {
+                                model: text.callouts
+                                OMenuItem { required property var modelData; menu: calloutMenu; text: modelData[2]; iconName: modelData[1]; hint: calloutMenu.now === modelData[0] ? "✓" : ""; onTriggered: { text.insertCallout(modelData[0]); pane.focusText() } }
+                            }
+                        }
                         kind: "quiet"; implicitWidth: 36; iconName: "image"; tip: app.t.attach
                         onClicked: insertMenu.open()
                         OMenu {
@@ -242,21 +262,26 @@ Rectangle {
                             maxListHeight: Math.max(240, pane.height - 70)
                             y: insertButton.height + 6
                             OMenuItem { text: app.t.attach; iconName: "image"; onTriggered: filePicker.open() }
+                            OMenuItem { text: app.t.drive_file; iconName: "cloud"; enabled: notes.online; onTriggered: driveDialog.start(pane.key) }
                             OMenuItem { visible: pane.tight; text: app.t.table; iconName: "table"; onTriggered: { text.insertTable(); pane.focusText() } }
                             OMenuItem { visible: ornis.canDictate; text: app.t.dictate; iconName: "mic"; onTriggered: pane.voiceRequested() }
                             OMenuItem { text: app.t.photo_text; iconName: "scan"; onTriggered: pane.photoRequested() }
                             OMenuItem { text: app.t.drawing; iconName: "edit"; onTriggered: pane.drawingRequested("") }
                             Rectangle { width: parent.width; height: 1; color: pane.c.hairline }
-                            OMenuItem { text: app.t.make_task; iconName: "checklist"; enabled: notes.online; onTriggered: pane.makeTask() }
+                            OMenuItem { text: app.t.make_task; iconName: "checklist"; enabled: notes.online; onTriggered: pane.newTask() }
+                            OMenuItem { text: app.t.new_event; iconName: "calendar"; enabled: notes.online; onTriggered: pane.newEvent() }
                             OMenuItem { text: app.t.remind; hint: "Ctrl+Alt+R"; iconName: "bell"; enabled: notes.online; onTriggered: Qt.callLater(pane.remind) }
                             OMenuItem { text: app.t.make_card; iconName: "kanban"; enabled: notes.online; onTriggered: { if (pane.takeLine()) win.makeCard(pane.key, pane.line); else win.makeCard(pane.key, {}) } }
                             Rectangle { width: parent.width; height: 1; color: pane.c.hairline }
-                            OMenuItem { text: app.t.fmt_callout; iconName: "info"; onTriggered: text.insertCallout() }
+                            OMenuItem { text: app.t.fmt_callout; iconName: "info"; hint: "›"; onTriggered: { calloutMenu.now = (text.calloutHere() || {}).kind || ""; Qt.callLater(calloutMenu.open) } }
                             OMenuItem { text: app.t.fmt_fold; iconName: "chevronDown"; onTriggered: text.insertFold() }
                             OMenuItem { text: app.t.fmt_footnote; iconName: "hash"; onTriggered: text.insertFootnote() }
                             OMenuItem { text: app.t.fmt_date; iconName: "calendar"; onTriggered: text.area.insert(text.area.cursorPosition, desk.dateWords() + " ") }
                             OMenuItem { text: app.t.fmt_rule; iconName: "rule"; onTriggered: text.insertBlock("\n---\n") }
-                            OMenuItem { text: app.t.fmt_codeblock; iconName: "code"; onTriggered: text.insertBlock("\n```\n\n```\n") }
+                            OMenuItem { text: app.t.fmt_codeblock; iconName: "code"; onTriggered: text.insertCode() }
+                            OMenuItem { text: app.t.fmt_math; iconName: "code"; onTriggered: text.wrap("$") }
+                            OMenuItem { text: app.t.diagram; iconName: "branch"; onTriggered: text.insertDiagram() }
+                            OMenuItem { text: app.t.template; iconName: "duplicate"; onTriggered: Qt.callLater(pane.pickTemplate) }
                         }
                     }
                     OButton { visible: !pane.tight; kind: "quiet"; implicitWidth: 36; iconName: "chat"; tip: app.t.comment + "  (Ctrl+Alt+M)"; onClicked: pane.comment() }
@@ -463,6 +488,7 @@ Rectangle {
             }
             visible: pane.key !== ""
             helper: editorHelper
+            extras: () => pane.inserts()
             readOnly: !pane.editable
             header: Column {
                 width: parent ? parent.width : 0
@@ -680,6 +706,8 @@ Rectangle {
             }
             }
         }
+        // its titles, one dash each, at the right edge of the text
+        TitleRail { z: 3; host: pane; note: text }
         }
 
         EmptyState {
@@ -748,6 +776,45 @@ Rectangle {
             }
         }
     }
+    // what « / » inserts here beside the blocks (NoteText.blocks), in the order of the web's
+    function inserts() {
+        const t = app.t, on = notes.online
+        return [
+            { icon: "image", label: t.ins_file, sub: t.ins_file_sub, run: () => filePicker.open() },
+            on ? { icon: "cloud", label: t.drive_file, sub: t.drive_file_sub, run: () => driveDialog.start(pane.key) } : null,
+            ornis.canDictate ? { icon: "mic", label: t.dictate, sub: t.ins_dictate, run: () => pane.voiceRequested() } : null,
+            { icon: "scan", label: t.photo_text, sub: t.ins_photo, run: () => pane.photoRequested() },
+            { icon: "edit", label: t.drawing, sub: t.ins_drawing, run: () => pane.drawingRequested("") },
+            { icon: "link", label: t.link_to, sub: t.ins_link, run: () => linkPicker.start() },
+            on ? { icon: "checklist", label: t.new_task, sub: t.ins_task, run: () => pane.newTask() } : null,
+            on ? { icon: "calendar", label: t.new_event, run: () => pane.newEvent() } : null,
+            on ? { icon: "kanban", label: t.new_card, run: () => win.makeCard(pane.key, pane.takeWords() ? pane.line : {}) } : null,
+            { icon: "duplicate", label: t.template, sub: t.ins_template, run: () => pane.pickTemplate() },
+            { icon: "ornis", label: t.ornis_write, sub: t.ins_write, run: () => pane.ornisRequested("write") },
+            { icon: "ornis", label: t.ornis_continue, sub: t.ins_continue, run: () => pane.ornisRequested("continue") },
+        ]
+    }
+    DriveDialog { id: driveDialog }
+    Connections { target: drive; function onTaken(key, md) { driveDialog.close(); if (key === pane.key) { text.insertAtCursor(md); pane.reload(); pane.focusText() } } }
+    function pickTemplate() {
+        const at = text.area.mapToItem(pane, text.area.cursorRectangle.x, text.area.cursorRectangle.y + text.area.cursorRectangle.height)
+        templateMenu.x = Math.max(8, Math.min(at.x, pane.width - templateMenu.width - 8)); templateMenu.y = at.y
+        templateMenu.open()
+    }
+    OMenu {
+        id: templateMenu
+        implicitWidth: 290
+        heading: app.t.template
+        Repeater {
+            model: notes.templates
+            OMenuItem { required property var modelData; text: modelData.title; iconName: modelData.own ? "note" : "sparkle"; onTriggered: { pane.noteText.insertBlock(notes.templateText(modelData.id) + "\n"); pane.focusText() } }
+        }
+    }
+    // a line that says something is the task as it is; on an empty one (or the title), its title and its day are asked
+    function takeWords() { takeLine(); if (!text.lineAt(text.area.cursorPosition).trim() || /^\s*#/.test(text.lineAt(text.area.cursorPosition))) line = {}; return !!line.text }
+    function newTask() { if (takeWords()) makeTask(); else remindDialog.startNew("task", line) }
+    function newEvent() { takeWords(); remindDialog.startNew("event", line) }
+
     // the line of the cursor becomes a task (at the date it says), or a reminder at a time chosen here
     property var line: ({})
     function takeLine() { text.flush(); line = desk.lineAt(text.area.text, text.area.cursorPosition); return !!line.text }
@@ -772,7 +839,11 @@ Rectangle {
         }
         OMenuItem { text: app.t.remind_choose; iconName: "calendar"; onTriggered: pane.chooseDate() }
     }
-    RemindDialog { id: remindDialog; onChosen: at => pane.remindAt(at) }
+    RemindDialog {
+        id: remindDialog
+        onChosen: at => pane.remindAt(at)
+        onMade: (kind, title, at, allDay) => kind === "event" ? desk.makeEvent(pane.key, pane.line.text || "", title, at, allDay) : desk.makeTask(pane.key, pane.line.text || "", title, at, allDay, false)
+    }
     OMenu {
         id: moreMenu
         implicitWidth: 270
@@ -792,15 +863,18 @@ Rectangle {
         id: shareMenu
         implicitWidth: 290
         OMenuItem { text: app.t.link_copy; iconName: "link"; onTriggered: notes.copyLinks([pane.key]) }
+        OMenuItem { visible: text.lineAt(text.area.cursorPosition).trim() !== ""; text: app.t.link_line; iconName: "link"; onTriggered: text.copyLine() }
         OMenuItem { text: app.t.share_people; iconName: "people"; enabled: notes.online; onTriggered: pane.shareRequested(pane.key) }
         OMenuItem { text: app.t.share_link; iconName: "share"; enabled: notes.online; onTriggered: notes.shareLink(pane.key) }
         OMenuItem { text: app.t.send_meet; iconName: "chat"; enabled: notes.online; onTriggered: { text.flush(); win.sendNote(pane.key) } }
         OMenuItem { text: app.t.share_mail; iconName: "mail"; onTriggered: notes.mail(pane.key) }
         OMenuItem { text: app.t.share_tasks; iconName: "checklist"; onTriggered: pane.tasksRequested(pane.key) }
-        OMenuItem { text: app.t.copy_text; iconName: "copy"; onTriggered: { text.area.selectAll(); text.area.copy(); text.area.deselect(); toastRequest(app.t.copied) } }
+        OMenuItem { text: app.t.copy_text; iconName: "copy"; onTriggered: { notes.copyPiece("", text.area.text.slice(text.bodyStart())); toastRequest(app.t.copied) } }
         Rectangle { width: parent.width; height: 1; color: pane.c.hairline }
         OMenuItem { text: app.t.print; hint: "Ctrl+P"; iconName: "pdf"; onTriggered: { text.flush(); notes.printNote(pane.key) } }
         OMenuItem { text: app.t.export_pdf; iconName: "pdf"; onTriggered: { exporter.kind = "pdf"; exporter.open() } }
+        OMenuItem { text: app.t.export_word; iconName: "document"; onTriggered: { exporter.kind = "docx"; exporter.open() } }
+        OMenuItem { text: app.t.export_html; iconName: "globe"; onTriggered: { exporter.kind = "html"; exporter.open() } }
         OMenuItem { text: app.t.export_md; iconName: "export"; onTriggered: { exporter.kind = "md"; exporter.open() } }
         OMenuItem { text: app.t.open_cloud; iconName: "cloud"; onTriggered: notes.openInCloud(pane.key) }
     }
@@ -833,12 +907,12 @@ Rectangle {
         id: exporter
         property string kind: "pdf"
         fileMode: FileDialog.SaveFile
-        title: kind === "pdf" ? app.t.export_pdf : app.t.export_md
-        nameFilters: kind === "pdf" ? ["PDF (*.pdf)"] : ["Markdown (*.md)"]
-        defaultSuffix: kind === "pdf" ? "pdf" : "md"
+        title: ({ pdf: app.t.export_pdf, docx: app.t.export_word, html: app.t.export_html, md: app.t.export_md })[kind]
+        nameFilters: [({ pdf: "PDF (*.pdf)", docx: "Word (*.docx)", html: "HTML (*.html)", md: "Markdown (*.md)" })[kind]]
+        defaultSuffix: kind
         currentFolder: Std.StandardPaths.writableLocation(Std.StandardPaths.DocumentsLocation)
-        selectedFile: Std.StandardPaths.writableLocation(Std.StandardPaths.DocumentsLocation) + "/" + encodeURIComponent(notes.exportName(pane.key).split(/[\\/]/).pop() + (kind === "pdf" ? ".pdf" : ".md"))
-        onAccepted: toastRequest(notes.exportFile(pane.key, selectedFile.toString()) ? app.t.exported : app.t.export_failed)
+        selectedFile: Std.StandardPaths.writableLocation(Std.StandardPaths.DocumentsLocation) + "/" + encodeURIComponent(notes.exportName(pane.key).split(/[\\/]/).pop() + "." + kind)
+        onAccepted: { text.flush(); notes.export(pane.key, selectedFile.toString()) }
     }
 
     // a picture or a file of the note: open, save, copy, take out
@@ -877,14 +951,16 @@ Rectangle {
     }
     function insertBelowTitle(content) {
         const t = text.area.text
-        const first = t.indexOf("\n")
+        const first = t.indexOf("\n", text.bodyStart())
         const at = first < 0 ? t.length : first
         text.area.insert(at, "\n\n" + content.trim() + "\n")
         text.flush()
     }
     function currentText() { return text.area.text }
     // a place of the note, from an answer or a card (words of a line)
-    function showLine(words) { if (words) { const at = desk.place(text.area.text, words); if (at.start !== undefined) { goTo(at.start); text.pointed = at.start; unpoint.restart() } } }
+    function showLine(words) { if (words) { const at = desk.place(text.area.text, words); if (at.start !== undefined) { goTo(at.start); text.pointed = at.start; unpoint.restart(); settle.restart() } } }
+    // a note just opened takes its height a moment later: the line is brought in sight again
+    Timer { id: settle; interval: 120; onTriggered: if (text.pointed >= 0) text.contentY = Math.max(0, Math.min(text.contentHeight - text.height, text.lineTop(text.pointed) - 30)) }
     Timer { id: unpoint; interval: 2600; onTriggered: text.pointed = -1 }
     function undo() { text.area.undo(); text.flush() }
 }

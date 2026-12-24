@@ -42,6 +42,7 @@ FocusScope {
     }
     ScrollView {
         id: scroll
+        focus: true                                         // a scope of its own: without it forceActiveFocus() stops here
         anchors.fill: parent
         anchors.margins: 1                                  // inside the border
         clip: true

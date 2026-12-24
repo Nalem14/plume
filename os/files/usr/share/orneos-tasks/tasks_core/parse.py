@@ -1,12 +1,14 @@
 """Natural language in the « Nouvelle tâche » field, like macOS: « Appeler Inès demain 18h !! #travail »
-gives the title « Appeler Inès », tomorrow at 18:00, medium priority, the tag travail. Dates, times,
+gives the title « Appeler Inès », tomorrow at 18:00, medium priority, the tag travail. Dates, times, durations (« 45 min »),
 repeats (« tous les 3 jours », « un samedi sur deux », « tous les mois le 5 »), a day of the month alone
 (« le 12 »), the end of the month, priorities (! !! !!!), #tags and @list, in French, English and German. The window shows what was
 understood as chips while one types; a chip can be removed to keep the words in the title.
 
-Pure Python: parse(text, lang, now) → {title, due, repeat, priority, tags, list, chips}.
+Pure Python: parse(text, lang, now) → {title, due, repeat, priority, tags, list, sign, minutes, chips, spans}. The same rules
+as the web (nextcloud/apps/orneos_tasks/js/tasks-parse.js), compared by os/tests/tasks/parity.sh: a change goes in both.
 """
 import calendar
+import functools
 import re
 import unicodedata
 from datetime import date, datetime, timedelta
@@ -64,6 +66,7 @@ def _number(word):
     return int(word) if word.isdigit() else NUMBERS.get(word, 0)
 
 
+@functools.lru_cache(maxsize=None)
 def rules(lang):
     """[(kind, regex, handler(match, today, now) → value)] for one language, the longest phrases first."""
     wd = WEEKDAYS[lang]
@@ -98,8 +101,12 @@ def rules(lang):
             ("date_n", r"\b(?:le )?(\d{1,2})[/.](\d{1,2})(?:[/.](\d{2,4}))?\b", "dm"),
             ("eom", r"\b(?:a la |en |pour la )?fin (?:du|de) mois\b", None),
             ("dom", r"\b(?:le |avant le |pour le )(\d{1,2}|1er)\b(?![a-z\d]| ?(?:h\b|h\d|:)|[/.]\d)", None),
+            # how long it takes: « 45 min », « pendant 2 h 30 », « 2 heures »
+            ("long", r"\b(?:pendant |durant )?(\d{1,3}) ?(?:min|minutes?)\b", 1),
+            ("long", r"\b(?:pendant |durant )(\d{1,2}|une) ?h(?:eures?)? ?(\d{2})?\b", 60),
+            ("long", r"\b(\d{1,2}|une) heures?\b", 60),
             # « 18h », « 18 h 30 », « 18:30 », never « Étape 2 : … »
-            ("time", r"\b(?:a |vers |pour )?(\d{1,2})(?: ?h ?(\d{2})?|:(\d{2}))\b", "uhr"),
+            ("time", r"\b(?:a |vers |pour )?(\d{1,2})(?: ?h(?: ?(\d{2})(?! ?min))?|:(\d{2}))\b", "uhr"),
             ("time_word", r"\b(?:a )?(midi|minuit)\b", None),
             ("part", r"\b(?:le |dans la |en )?(matin|apres-midi|soir)\b", None),
         ]
@@ -129,6 +136,8 @@ def rules(lang):
             ("eom", r"\b(?:at the |by the |by )?end of (?:the )?month\b", None),
             ("dom", r"\b(?:on |by )?the (\d{1,2})(?:st|nd|rd|th)\b", None),
             ("dom", r"\bon the (\d{1,2})\b(?! ?(?::|/|\d|am|pm))", None),
+            ("long", r"\b(?:for )?(\d{1,3}) ?(?:min|mins|minutes?)\b", 1),
+            ("long", r"\b(?:for )?(\d{1,2}|an) ?(?:h|hrs?|hours?)\b", 60),
             ("time", r"\b(?:at |by )?(\d{1,2})(?::(\d{2}))? ?(am|pm)\b", "ampm"),
             ("time", r"\b(?:at |by )?(\d{1,2}):(\d{2})\b", None),
             ("time_word", r"\b(?:at )?(noon|midnight)\b", None),
@@ -158,6 +167,8 @@ def rules(lang):
             ("date_n", r"\b(?:am )?(\d{1,2})\.(\d{1,2})\.(\d{2,4})?", "dm"),
             ("eom", r"\b(?:am |zum |bis )?(?:monatsende|ende des monats)\b", None),
             ("dom", r"\b(?:am |bis zum |zum )(\d{1,2})\.(?! ?\d)", None),
+            ("long", r"\b(\d{1,3}) ?(?:min|minuten?)(?: lang)?\b", 1),
+            ("long", r"\b(\d{1,2}|einer?) ?(?:std|stunden?)(?: lang)?\b", 60),
             ("time", r"\b(?:um )?(\d{1,2})(?::(\d{2}))? ?uhr(?: (\d{2}))?\b", "uhr"),
             ("time", r"\b(?:um )?(\d{1,2}):(\d{2})\b", None),
             ("part", r"\b(?:am )?(fruh|mittag|nachmittag|abend)s?\b", None),
@@ -171,20 +182,27 @@ def parse(text, lang="fr", now=None, keep=(), month_first=False):
     today = now.date()
     lang = lang if lang in WEEKDAYS else "fr"
     folded = fold(text)
+    # the kind of chip each character went to: the field colours what it understood
+    marks = [""] * len(text)
+    CHIP = {"repeat_every": "repeat", "repeat_other": "repeat", "repeat_day": "repeat", "repeat": "repeat", "long": "minutes",
+            "time": "time", "time_word": "time", "part": "time"}
     taken = [False] * len(text)
-    out = {"day": None, "time": None, "repeat": "", "priority": 0, "tags": [], "list": "", "chips": []}
+    out = {"day": None, "time": None, "repeat": "", "priority": 0, "tags": [], "list": "", "sign": "", "minutes": 0, "chips": []}
     wd = WEEKDAYS[lang]
     mo = MONTHS[lang]
+
+    mark = ["day"]
 
     def take(m, group=0):
         a, b = m.span(group)
         if any(taken[a:b]):
             return False
         for i in range(a, b):
-            taken[i] = True
+            taken[i], marks[i] = True, mark[0]
         return True
 
     for kind, pattern, value in rules(lang):
+        mark[0] = CHIP.get(kind, "day")
         for m in pattern.finditer(folded):
             if any(taken[m.start():m.end()]):
                 continue
@@ -278,6 +296,12 @@ def parse(text, lang="fr", now=None, keep=(), month_first=False):
                     found = found.replace(year=today.year + 1)
                 take(m)
                 out["day"] = found
+            elif kind == "long" and not out["minutes"] and "minutes" not in keep:
+                minutes = _number(m.group(1)) * value + int(m.group(2) or 0 if m.lastindex and m.lastindex > 1 else 0)
+                if not 1 <= minutes <= 1440:
+                    continue
+                take(m)
+                out["minutes"] = minutes
             elif kind == "time" and out["time"] is None and "time" not in keep:
                 hour = int(m.group(1))
                 minute = int(m.group(2) or (m.group(3) if value == "uhr" and m.lastindex >= 3 and m.group(3) else 0) or 0)
@@ -298,18 +322,22 @@ def parse(text, lang="fr", now=None, keep=(), month_first=False):
 
     # !, !!, !!! (alone), #tags and @list
     if "priority" not in keep:
+        mark[0] = "priority"
         for m in re.finditer(r"(?:(?<=\s)|^)(!{1,3})(?=\s|$)", text):
             if take(m):
                 out["priority"] = {1: 9, 2: 5, 3: 1}[len(m.group(1))]
                 break
     if "tags" not in keep:
+        mark[0] = "tags"
         for m in re.finditer(r"(?:(?<=\s)|^)#([^\W\d_][\w\-/]{0,40})", text, re.UNICODE):
             if take(m):
                 out["tags"].append(m.group(1))
     if "list" not in keep:
-        for m in re.finditer(r"(?:(?<=\s)|^)@([\w\-]{1,40})", text, re.UNICODE):
+        mark[0] = "list"
+        # « @ » is a list or a person, « / » a list: the window knows which
+        for m in re.finditer(r"(?:(?<=\s)|^)([@/])([\w\-]{1,40})(?=\s|$)", text, re.UNICODE):
             if take(m):
-                out["list"] = m.group(1)
+                out["sign"], out["list"] = m.group(1), m.group(2)
                 break
 
     if out["time"] and out["day"] is None:
@@ -326,16 +354,13 @@ def parse(text, lang="fr", now=None, keep=(), month_first=False):
     if out["day"] is not None:
         due = out["day"].isoformat() + (f"T{out['time']}" if out["time"] else "")
     out["due"] = due
-    for kind in ("day", "time", "repeat", "priority", "tags", "list"):
-        if kind in ("day", "time") and not out[kind]:
-            continue
-        if kind in ("repeat", "list") and not out[kind]:
-            continue
-        if kind == "priority" and not out[kind]:
-            continue
-        if kind == "tags" and not out[kind]:
-            continue
-        out["chips"].append(kind)
+    out["chips"] = [kind for kind in ("day", "time", "repeat", "minutes", "priority", "tags", "list") if out[kind]]
+    out["spans"] = []
+    for i, kind in enumerate(marks):
+        if kind and out["spans"] and out["spans"][-1][1] == i and out["spans"][-1][2] == kind:
+            out["spans"][-1][1] = i + 1
+        elif kind:
+            out["spans"].append([i, i + 1, kind])
     out.pop("day")
     out.pop("time")
     return out

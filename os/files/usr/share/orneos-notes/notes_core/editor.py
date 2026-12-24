@@ -14,6 +14,7 @@ import unicodedata
 
 import links
 from notes_core import tables as md_tables
+from notes_core.comments import front
 from qtext import units, whole
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QSyntaxHighlighter, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat
@@ -44,8 +45,12 @@ FOOT = re.compile(r"\[\^(?!comment-)[^\]\s]+\]:?")
 # the blocks of the cloud's editor: « ::: warn » … « ::: », « <details> » with its <summary>
 CALLOUT = re.compile(r"^\s{0,3}:::\s*(\w*)\s*$")
 FOLD = re.compile(r"^\s*</?(?:details|summary)>|</summary>\s*$", re.I)
-BOXES = {"warn": "saffronTint", "warning": "saffronTint", "error": "dangerTint", "success": "okTint"}
+BOXES = {"warn": "saffronTint", "warning": "saffronTint", "error": "dangerTint", "success": "okTint", "question": "prune"}
 IN_CODE, SEEN, IN_BOX = 1, 2, 4
+
+
+def front_lines(text):
+    return text[:front(text)].rstrip("\n").count("\n") + 1 if front(text) else 0
 
 
 def fold_chars(text):
@@ -64,6 +69,7 @@ class Highlighter(QSyntaxHighlighter):
         # what a line cannot tell alone, by line number (EditorHelper._look): ("row", height) of a table drawn by the
         # window, or ("text", marks open over several lines, spaces to hide in front of a list item's next lines)
         self.known = {}
+        self.front = 0            # how many lines the metadata of the file take, before the title
 
     def hide(self, start, length, base=None):
         """Marks out of the way (« # », « ** », a link's address): on the cursor's line they show, faded;
@@ -129,8 +135,12 @@ class Highlighter(QSyntaxHighlighter):
         inside = bool(previous & IN_CODE)
         box = previous & IN_BOX
         seen = bool(previous & SEEN)
-        first = not seen and bool(text.strip())
+        first = not seen and bool(text.strip()) and not RULE.match(text)
         mono = "JetBrains Mono"
+        if self.currentBlock().blockNumber() < self.front:
+            self.setFormat(0, len(text), self.fmt("faint", family=mono, size=self.size - 3))
+            self.setCurrentBlockState(0)      # the title is still to come
+            return
         if FENCE.match(text):
             self.setFormat(0, len(text), self.fmt("faint", family=mono, size=self.size - 2))
             self.setCurrentBlockState((0 if inside else IN_CODE) | SEEN | box)
@@ -372,6 +382,7 @@ class EditorHelper(QObject):
     and dots ({pos, kind: "check" | "done" | "bullet", indent})."""
     marksChanged = Signal()
     framesChanged = Signal()
+    codesChanged = Signal()
     tablesChanged = Signal()
 
     def __init__(self, theme, parent=None):
@@ -386,6 +397,7 @@ class EditorHelper(QObject):
         self._doc = None
         self._marks = []
         self._frames = []
+        self._codes = []
         self._size = 16
         self._rule = 0            # a ruled paper: the height of its lines (0: plain), so that the words sit on them
         theme.changed.connect(self._restyle)
@@ -575,6 +587,11 @@ class EditorHelper(QObject):
                 height = heights[k] if k < len(heights) else self._size * 1.4 + 16
                 known[table["first"] + k + (1 if k else 0)] = ("row", self._line_size(height))
             known[table["rule"]] = ("row", 1)
+        front, self._highlighter.front = self._highlighter.front, front_lines(self._doc.toPlainText())
+        if front != self._highlighter.front:
+            for n in range(max(front, self._highlighter.front) + 1):
+                if self._doc.findBlockByNumber(n).isValid():
+                    self._highlighter.rehighlightBlock(self._doc.findBlockByNumber(n))
         old, self._highlighter.known = self._highlighter.known, known
         if known != old:
             # a line added or removed above moved the numbers: old and new places alike
@@ -643,13 +660,20 @@ class EditorHelper(QObject):
             self._doc = self._quick_doc.textDocument()
         except RuntimeError:
             return
-        marks, pos, inside, frames, frame = [], 0, False, [], None
+        marks, pos, inside, frames, frame, codes = [], 0, False, [], None, []
         lines = units(self._doc.toPlainText()).split("\n")
         tables = self._read_tables(lines)
         drawn = {n for t in tables for n in range(t["first"], t["first"] + len(t["rows"]) + 1)}
+        head = front_lines(self._doc.toPlainText())
         for n, line in enumerate(lines):
-            if FENCE.match(line):
+            if n < head:
+                pass                           # the metadata of the file: no boxes there
+            elif FENCE.match(line):
                 inside = not inside
+                if inside:
+                    codes.append({"pos": pos, "from": pos + len(line) + 1, "to": -1, "lang": line.strip().lstrip("`~").strip()})
+                else:
+                    codes[-1]["to"] = max(codes[-1]["from"], pos - 1)
             elif not inside and n not in drawn:
                 for link in LINK.finditer(line):
                     if link.group(1) and not re.match(r"^[a-z][a-z0-9+.-]*:", link.group(3), re.I):
@@ -674,6 +698,10 @@ class EditorHelper(QObject):
                     if m:
                         marks.append({"pos": pos + len(m.group(1)), "kind": "bullet", "indent": len(m.group(1))})
             pos += len(line) + 1
+        codes = [c for c in codes if c["to"] >= 0]
+        if codes != self._codes:
+            self._codes = codes
+            self.codesChanged.emit()
         if frames != self._frames:
             self._frames = frames
             self.framesChanged.emit()
@@ -693,6 +721,11 @@ class EditorHelper(QObject):
     def frames(self):
         """The callouts (::: info … :::): [{pos, end, tint}], drawn behind the text by the window."""
         return self._frames
+
+    @Property("QVariantList", notify=codesChanged)
+    def codes(self):
+        """The closed blocks of code: [{pos (of ```), from, to (their text), lang}]."""
+        return self._codes
 
     @Property("QVariantList", notify=tablesChanged)
     def tables(self):

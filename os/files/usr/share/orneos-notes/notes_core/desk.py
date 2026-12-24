@@ -461,10 +461,16 @@ class Desk(Reach):
     @Slot(str, str, result="QVariantMap")
     def place(self, text, quote):
         """Where words quoted from a note are in its text (Qt positions): {start, end}, end 0 when only their line was found."""
-        here, words = units(text), units(quote)
-        at = here.find(words)
+        here, words = units(text), units(comments.without_refs(quote))
+        where, said_, last = [], [], 0                         # the text without the marks of its comments, and where each letter is
+        for m in list(comments.REF.finditer(here)) + [None]:
+            until = m.start() if m else len(here)
+            said_.append(here[last:until])
+            where += range(last, until)
+            last = m.end() if m else until
+        at = "".join(said_).find(words)
         if words and at >= 0:
-            return {"start": at, "end": at + len(words)}
+            return {"start": where[at], "end": where[at + len(words) - 1] + 1}
         said = _shown(quote)
         line = next((x for x in rows(text) if said and said in x["text"]), None)
         return {"start": line["pos"], "end": 0} if line else {}

@@ -43,13 +43,14 @@ import shiboken6  # noqa: E402
 from plume_core import VERSION  # noqa: E402
 from plume_core.agenda import Agenda  # noqa: E402
 from plume_core.app import MODULES, Plume  # noqa: E402
+from plume_core.apps import Apps  # noqa: E402
 from plume_core.mail import Mail  # noqa: E402
 from plume_core.news import News  # noqa: E402
 from plume_core.promo import Promo  # noqa: E402
 from plume_core.ornis import Ornis  # noqa: E402
 from plume_core.people import People  # noqa: E402
 from plume_core.richtext import RichText  # noqa: E402
-from plume_core.spell import Spell, Speller  # noqa: E402
+from spell import Spell, Speller  # noqa: E402
 from plume_core.store import Store  # noqa: E402
 from plume_core.suite import Suite, available  # noqa: E402
 from plume_core.sync import Sync  # noqa: E402
@@ -242,6 +243,7 @@ def main():
     suite = Suite(app, plume, [] if edition else None)
     news = News(plume, edition)
     promo = Promo(plume, edition)
+    apps = Apps(plume)
     # signing in: Orneos Connect on Orneos OS, the cloud's page in the browser elsewhere (account.py)
     signin = SignIn(plume.t, own=own)
     updater = Updater(VERSION, store.get("update_channel", "stable"))
@@ -349,7 +351,7 @@ def main():
     # `app` too: the shared components (design/qml-kit) read their texts from it, as in the other apps
     for name, obj in (("plume", plume), ("app", plume), ("theme", theme), ("agenda", agenda), ("people", people), ("mail", mail),
                       ("rich", rich), ("spell", spell), ("ornis", ornis), ("suite", suite), ("signin", signin), ("updater", updater),
-                      ("news", news), ("promo", promo)):
+                      ("news", news), ("promo", promo), ("apps", apps)):
         engine.rootContext().setContextProperty(name, obj)
     suite.set_engine(engine)
     engine.load(QUrl.fromLocalFile(str(HERE / "qml" / "Main.qml")))

@@ -25,7 +25,11 @@ PREFS = {
     "folder": "all",             # the folder shown last
     "expanded": [],              # folders open in the sidebar
     "empty_folders": [],         # folders made here that have no note yet (the cloud only knows folders with notes)
-    "spell": True,
+    "spell": True,               # « Vérifier l'orthographe pendant la frappe »
+    "spell_words": [],           # the personal dictionary, when Notes runs alone (in Plume, Plume's: spelling.py)
+    "card_board": "",            # the board and the column of the last card made from a note
+    "card_stack": "",
+    "mentions": [],              # [[note, person]]: those named in a note, told once it is in the cloud
     "capture": "",               # what is typed on the home and not noted yet
     "focus_mode": False,         # « Masquer les colonnes » (Ctrl+Maj+E): the editor alone
 }
@@ -44,6 +48,7 @@ class App(QObject):
     toast = Signal(str)
     raiseRequested = Signal()
     showRequested = Signal(str)             # a note to open (KRunner, --show, a link from Tâches)
+    lineRequested = Signal(str, str)     # a note, the words of the line to show in it
     actionRequested = Signal(str, str)      # "new" | "quick" | "folder" | "search" | "files", value
 
     def __init__(self):
@@ -187,8 +192,9 @@ class App(QObject):
         system.spawn(cmd)
 
     def handle_args(self, args, activation_token=""):
-        """--show ID, --new, --quick (Meta+N), --daily (the note of the day), --folder=PATH, --search=WORDS, --files FILE… (« Ajouter à Notes »)."""
+        """--show ID (--at WORDS: at this line), --new, --quick (Meta+N), --daily (the note of the day), --folder=PATH, --search=WORDS, --files FILE… (« Ajouter à Notes »)."""
         files, taking = [], False
+        line = next((a[5:] for a in args if a.startswith("--at=")), "")
         for arg in args:
             if taking and not arg.startswith("--"):
                 path = arg.removeprefix("file://")
@@ -197,7 +203,7 @@ class App(QObject):
                 continue
             taking = arg == "--files"
             if arg.startswith("--show="):
-                self.showRequested.emit(arg.split("=", 1)[1])
+                self.showNote(arg.split("=", 1)[1], line)
             elif arg in ("--new", "--quick", "--daily"):
                 self.actionRequested.emit(arg[2:], "")
             elif arg.startswith("--folder="):
@@ -210,6 +216,13 @@ class App(QObject):
             os.environ["XDG_ACTIVATION_TOKEN"] = activation_token
         if "--quick" not in args:
             self.raiseRequested.emit()
+
+    def showNote(self, ref, line=""):
+        """A note by its id or its key; line: the words of the one to go to."""
+        if line:
+            self.lineRequested.emit(ref, line)
+        else:
+            self.showRequested.emit(ref)
 
     @Slot(result=str)
     def modifier(self):

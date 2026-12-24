@@ -181,6 +181,14 @@ def copy_to_sync(paths):
     return copied
 
 
+def app_link(url):
+    """An app of the cloud at its own address (drive.orneos.eu/apps/files/…), signed in on the way: each address has its
+    own session. No #fragment (lost on redirect)."""
+    at = urllib.parse.urlsplit(url)
+    path = (at.path or "/") + ("?" + at.query if at.query else "")
+    return f"https://{at.netloc}/apps/user_oidc/login/1?redirectUrl=" + urllib.parse.quote(path, safe="/")
+
+
 def cloud_link(path):
     """SSO URL into the cloud. Path may include ?query; never use a #fragment (lost on redirect)."""
     if not path:
@@ -919,10 +927,8 @@ def mail_badge_owned():
         return False
 
 
-def talk_owner(pid):
-    """Meet (or Plume with its Meet module), while it runs, tells the chats and calls of Talk itself (a click
-    opens the conversation in the app): orneos-notify leaves those to it. None gives them back."""
-    path = STATE / "talk.notify.meet"
+def _hold(name, pid):
+    path = STATE / name
     try:
         if pid is None:
             if path.is_file() and path.read_text(encoding="utf-8").strip() == str(os.getpid()):
@@ -934,14 +940,35 @@ def talk_owner(pid):
         pass
 
 
-def talk_owned():
-    """True while a running Meet (or Plume) tells Talk's chats and calls."""
+def _held(name, *apps):
     try:
-        pid = int((STATE / "talk.notify.meet").read_text(encoding="utf-8").strip())
+        pid = int((STATE / name).read_text(encoding="utf-8").strip())
         cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
-        return b"meet" in cmdline or b"plume" in cmdline
+        return any(app in cmdline for app in apps)
     except (OSError, ValueError):
         return False
+
+
+def talk_owner(pid):
+    """Meet (or Plume with its Meet module), while it runs, tells the chats and calls of Talk itself (a click
+    opens the conversation in the app): orneos-notify leaves those to it. None gives them back."""
+    _hold("talk.notify.meet", pid)
+
+
+def talk_owned():
+    """True while a running Meet (or Plume) tells Talk's chats and calls."""
+    return _held("talk.notify.meet", b"meet", b"plume")
+
+
+def tasks_owner(pid):
+    """Tâches (or Plume with its Tâches module), while it runs, rings the reminders of the tasks itself (« Terminé »,
+    « Dans 1 h », even offline): orneos-notify leaves those of the cloud's bell to it. None gives them back."""
+    _hold("tasks.notify", pid)
+
+
+def tasks_owned():
+    """True while a running Tâches (or Plume) rings the reminders."""
+    return _held("tasks.notify", b"tasks", b"plume")
 
 
 def mail_badge(count, heavy=False):

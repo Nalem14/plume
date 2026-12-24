@@ -316,7 +316,7 @@ Item {
                     kind: "primary"; text: app.t.ornis_replace
                     onClicked: {
                         if (panel.part) {
-                            if (!panel.editor.replacePart(panel.part.start, panel.part.end, panel.part.text, String(panel.result))) {
+                            if (!panel.editor.replacePart(panel.part.start, panel.part.end, panel.part.text, ornis.carried(panel.part.text, String(panel.result)))) {
                                 win.toast.show(app.t.ornis_part_moved)
                                 return
                             }
@@ -325,7 +325,7 @@ Item {
                                 win.toast.show(app.t.ornis_note_changed)
                                 return
                             }
-                            panel.editor.replaceText(panel.result)
+                            panel.editor.replaceText(ornis.carried(panel.asked, String(panel.result)))
                         }
                         win.toast.show(app.t.ornis_replaced, app.t.undo, panel.back())
                         panel.close()

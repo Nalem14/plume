@@ -1,382 +1,300 @@
-// The side column: the app's kicker, the search, the smart lists as cards (SmartCard: a line glyph in the
-// list's colour, the count in the data face; « Aujourd'hui » carries the ring of the day), then « Mes listes »
-// and the tags, and at the foot the account and the settings (AccountBar, the same place in every app).
-// Tasks dragged onto a list move there; a list dragged among the others changes their order (in the cloud too).
+// The left column: search, the tiles, the lists (dragged to be ordered), the smart lists, who tasks are given to, the tags, the
+// trash; then the timer that runs, the state of the sync, the account and the settings. Everything here takes a dragged task.
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import QtQuick.Layouts
 import "components"
-import "components/colors.js" as Colors
+import "components/keys.js" as KeyNames
+import "look.js" as Look
 
 Rectangle {
     id: side
-    readonly property var c: theme.c
-    readonly property var counts: tasks.counts
-    signal toList()
-    signal newList()
-    signal editList(var list)
-    signal shareList(var list)
-    signal newSmart()
-    signal editSmart(var rule)
-    color: c.chrome
+    readonly property var s: tasks.side
+    readonly property bool compact: height < 640
+    property string aboveList: ""            // a list dragged: beside which one it would go
+    property bool below: false
+    color: theme.c.bg
 
-    function focusSearch() { search.forceActiveFocus(); search.selectAll() }
-    function setSearch(text) { search.text = text }
-
-    signal settingsRequested()
-
-    component Tile: SmartCard {
-        id: tile
-        property string view
-        readonly property bool active: tasks.view === view && tasks.query === ""
-        Layout.fillWidth: true
-        selected: active
-        onClicked: { search.text = ""; tasks.setView(view) }
-        DropArea {
-            anchors.fill: parent
-            keys: ["orneos/tasks"]
-            onDropped: drag => {
-                const keys = String(drag.getDataAsString("orneos/tasks")).split(",")
-                // after the drag (dragguard.py): rebuilt during it, the dragged row would be gone under Qt (macOS)
-                if (tile.view === "flagged") tasks.afterDrag("flagMany", [keys, true])
-                else if (tile.view === "today") tasks.afterDrag("setDue", [keys, "today"])
-                else if (tile.view === "completed") tasks.afterDrag("setDoneMany", [keys, true])
-                else if (tile.view === "scheduled") tasks.afterDrag("scheduleUndated", [keys])
-                drag.accept()
-            }
-        }
-    }
+    function folded(k) { return (s.folded || []).indexOf(k) >= 0 }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 14
-        anchors.topMargin: 12
         spacing: 0
-
-        Text {
-            textFormat: Text.PlainText
+        RowLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: 4; Layout.bottomMargin: 12; Layout.topMargin: 4
-            text: app.t.app_name
-            font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
-            font.capitalization: Font.AllUppercase; font.letterSpacing: 0.9
-            color: side.c.famOrganize
+            Layout.leftMargin: 16; Layout.rightMargin: 10; Layout.topMargin: 14
+            spacing: 10
+            Rectangle {
+                implicitWidth: 34; implicitHeight: 34; radius: 8; color: theme.c.saffronTint
+                Icon { anchors.centerIn: parent; name: "checklist"; size: 19; color: theme.c.famOrganize }
+            }
+            Say { Layout.fillWidth: true; text: app.words.app; font.pixelSize: 21; font.weight: Font.DemiBold; font.letterSpacing: -0.4 }
+            IconBtn { visible: ornis.usable; iconName: "ornis"; iconSize: 21; tone: theme.c.action; tip: app.words.addOrnis; onClicked: tasks.act("askOrnis", ["text"]) }
+            IconBtn { visible: win.narrow; iconName: "close"; tip: app.words.close; onClicked: win.drawer = false }
         }
-
-        OTextField {
-            id: search
+        AbstractButton {
+            id: find
             Layout.fillWidth: true
-            Layout.bottomMargin: 14
-            iconName: "search"
-            placeholderText: app.t.search
-            onTextChanged: tasks.setQuery(text)
-            Keys.onDownPressed: side.toList()
-            Keys.onReturnPressed: side.toList()
-        }
-
-        // the cards, in the order chosen in the settings (some may be hidden)
-        GridLayout {
-            Layout.fillWidth: true
-            columns: 2
-            rowSpacing: 8; columnSpacing: 8
-            visible: tasks.tiles.some(t => t.shown)
-            Repeater {
-                model: tasks.tiles.filter(t => t.shown)
-                Tile {
-                    required property var modelData
-                    readonly property var look: ({ today: ["today", side.c.famOrganize], scheduled: ["calendar", side.c.danger],
-                                                   all: ["inbox", side.c.famTools], flagged: ["flag", side.c.saffron],
-                                                   completed: ["done", side.c.ok], mail: ["mail", side.c.famCommunicate] })[modelData.view]
-                    readonly property int done: side.counts.done_today || 0
-                    readonly property int total: done + (side.counts.today || 0)
-                    view: modelData.view
-                    iconName: look[0]; tint: look[1]
-                    text: app.t["view_" + modelData.view]
-                    count: side.counts[modelData.view] || 0
-                    segments: modelData.view === "today" && total > 0
-                              ? Array.from({ length: total }, (_, i) => ({ from: i / total, to: (i + 1) / total,
-                                                                           color: i < done ? side.c.famOrganize : side.c.accentLine }))
-                              : null
+            Layout.leftMargin: 12; Layout.rightMargin: 12; Layout.topMargin: 12
+            implicitHeight: 38
+            hoverEnabled: true
+            focusPolicy: Qt.TabFocus
+            Accessible.name: app.words.search
+            onClicked: win.openPalette("")
+            background: Rectangle { radius: 6; color: theme.c.card; border.width: find.visualFocus ? 2 : 1; border.color: find.visualFocus ? theme.c.saffron : find.hovered ? theme.c.accentLine : theme.c.line }
+            contentItem: RowLayout {
+                spacing: 9
+                Icon { Layout.leftMargin: 10; name: "search"; size: 17; color: theme.c.muted }
+                Say { Layout.fillWidth: true; text: app.words.search; color: theme.c.muted }
+                Rectangle {
+                    Layout.rightMargin: 8
+                    implicitWidth: keyText.implicitWidth + 12; implicitHeight: 21; radius: 4; color: theme.c.card; border.width: 1; border.color: theme.c.line
+                    Say { id: keyText; anchors.centerIn: parent; text: KeyNames.keys(win.viewKeys ? "Ctrl+K" : "Ctrl+F"); font.family: "JetBrains Mono"; font.pixelSize: 11; color: theme.c.muted }
                 }
             }
         }
-
         Flickable {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.topMargin: 18
-            contentHeight: lower.implicitHeight
+            id: flick
+            Layout.fillWidth: true; Layout.fillHeight: true
+            Layout.topMargin: 10
+            contentHeight: col.height + 12
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-            ColumnLayout {
-                id: lower
-                width: parent.width
-                spacing: 2
-
-                // one's own smart lists
-                Text {
-                    textFormat: Text.PlainText
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 10; Layout.bottomMargin: 4
-                    visible: tasks.smartLists.length > 0
-                    text: app.t.smart_header
-                    font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
-                    font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
-                    color: side.c.muted
-                }
-                Repeater {
-                    model: tasks.smartLists
-                    AbstractButton {
-                        id: smartRow
-                        required property var modelData
-                        readonly property bool active: tasks.view === "smart:" + modelData.id && tasks.query === ""
-                        Layout.fillWidth: true
-                        implicitHeight: 38
-                        hoverEnabled: true
-                        Accessible.name: modelData.name
-                        onClicked: { search.text = ""; tasks.setView("smart:" + modelData.id) }
-                        background: Rectangle {
-                            radius: 8
-                            color: smartRow.active ? side.c.card : smartRow.hovered ? side.c.hover : "transparent"
-                            Band {
-                                visible: smartRow.active
-                                anchors { left: parent.left; top: parent.top; bottom: parent.bottom; topMargin: 8; bottomMargin: 8 }
-                                radius: 1.5
-                                color: Colors.display(smartRow.modelData.color || "#5B6B82", theme.dark)
+            ScrollBar.vertical: ScrollBar { policy: flick.contentHeight > flick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+            Column {
+                id: col
+                x: 12; y: 2; width: flick.width - 24
+                Grid {
+                    width: parent.width
+                    columns: 2; columnSpacing: 8; rowSpacing: 8
+                    Repeater {
+                        model: side.s.tiles || []
+                        AbstractButton {
+                            id: tile
+                            required property var modelData
+                            readonly property color tint: theme.c[modelData.tint === "saffron" ? "famOrganize" : modelData.tint] || theme.c.action
+                            width: (col.width - 8) / 2; height: 62
+                            hoverEnabled: true
+                            focusPolicy: Qt.TabFocus
+                            objectName: "tile:" + modelData.v
+                            Accessible.name: modelData.name + " " + modelData.n
+                            onClicked: win.go({ v: modelData.v })
+                            background: Item {
+                                RectangularShadow { anchors.fill: tileFace; radius: 8; blur: tile.hovered ? 14 : 4; offset.y: tile.hovered ? 5 : 1; color: theme.c.elev; opacity: 0.7 }
+                                Rectangle {
+                                    id: tileFace
+                                    anchors.fill: parent; radius: 8
+                                    color: tileDrop.lit ? theme.c.tint : tile.modelData.on ? (tile.modelData.tint === "saffron" ? theme.c.saffronTint : Look.mix(tile.tint, theme.c.card, theme.dark ? 0.2 : 0.11)) : theme.c.card
+                                    border.width: tile.modelData.on || tileDrop.lit || tile.visualFocus ? 2 : 1
+                                    border.color: tile.visualFocus ? theme.c.saffron : tileDrop.lit ? theme.c.action : tile.modelData.on ? tile.tint : theme.c.line
+                                }
                             }
+                            contentItem: Item {
+                                Icon { x: 11; y: 9; visible: tile.modelData.icon !== ""; name: tile.modelData.icon; size: 21; color: tile.tint }
+                                DayRing { x: 10; y: 8; width: 22; height: 22; visible: tile.modelData.icon === ""; n: side.s.ring ? side.s.ring.n : 0; k: side.s.ring ? side.s.ring.k : 0; lineWidth: 3 }
+                                Say { anchors.right: parent.right; anchors.rightMargin: 11; y: 9; text: tile.modelData.n; font.family: "JetBrains Mono"; font.pixelSize: 17; font.weight: Font.DemiBold }
+                                Say { x: 11; y: 36; width: parent.width - 20; text: tile.modelData.name; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            }
+                            DropSpot { id: tileDrop; anchors.fill: parent; target: tile.modelData.drop === "day" ? "day:" + win.today() : tile.modelData.drop }
                         }
-                        contentItem: RowLayout {
-                            spacing: 10
-                            Icon { Layout.leftMargin: 9; name: "sort"; size: 14; color: Colors.display(smartRow.modelData.color || "#5B6B82", theme.dark) }
-                            Text {
-                                Layout.fillWidth: true
-                                text: smartRow.modelData.name
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                font.family: "Schibsted Grotesk"; font.pixelSize: 14
-                                font.weight: smartRow.active ? Font.DemiBold : Font.Normal
-                                color: side.c.text
-                            }
-                            Text {
-                                textFormat: Text.PlainText
-                                Layout.rightMargin: 10
-                                text: side.counts["smart:" + smartRow.modelData.id] || ""
-                                font.family: "JetBrains Mono"; font.pixelSize: 12
-                                color: side.c.muted
-                            }
-                        }
-                        TapHandler { acceptedButtons: Qt.RightButton; onTapped: side.editSmart(smartRow.modelData) }
                     }
                 }
-                Item { visible: tasks.smartLists.length > 0; implicitHeight: 12 }
+                Item { width: 1; height: 8 }
+                Nav { visible: (side.s.mail || 0) > 0; iconName: "mail"; text: app.words.mailToDo; n: side.s.mail || 0; on: tasks.page.view === "mail"; onClicked: win.go({ v: "mail" }) }
+                Nav { iconName: "history"; text: app.words.review; n: side.s.stale || 0; on: tasks.page.view === "review"; onClicked: win.go({ v: "review" }) }
 
-                Text {
-                    textFormat: Text.PlainText
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 10; Layout.bottomMargin: 4
-                    text: app.t.my_lists
-                    font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
-                    font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
-                    color: side.c.muted
-                }
+                Head { k: "lists"; text: app.words.lists; tip: app.words.newList; onAdded: tasks.act("newList", []) }
                 Repeater {
-                    id: listRows
-                    model: tasks.lists
-                    AbstractButton {
-                        id: row
+                    model: side.folded("lists") ? [] : side.s.lists || []
+                    Nav {
+                        id: listRow
                         required property var modelData
-                        required property int index
-                        readonly property bool active: tasks.view === "list:" + modelData.href && tasks.query === ""
-                        Layout.fillWidth: true
-                        implicitHeight: 38
-                        hoverEnabled: true
-                        Accessible.name: modelData.name
-                        onClicked: { search.text = ""; tasks.setView("list:" + modelData.href) }
-                        background: Rectangle {
-                            radius: 8
-                            color: row.active ? side.c.card : (row.hovered || drop.containsDrag ? side.c.hover : "transparent")
-                            border.width: drop.containsDrag ? 1 : 0; border.color: row.modelData.color
-                            // a list dragged here lands just above this one
-                            Rectangle {
-                                visible: listDrop.containsDrag
-                                anchors.top: parent.top; anchors.topMargin: -2
-                                x: 8; width: parent.width - 16; height: 2; radius: 1
-                                color: side.c.accent
-                            }
-                            Band {
-                                visible: row.active
-                                anchors { left: parent.left; top: parent.top; bottom: parent.bottom; topMargin: 8; bottomMargin: 8 }
-                                radius: 1.5
-                                color: Colors.display(row.modelData.color, theme.dark)
-                            }
-                        }
-                        contentItem: RowLayout {
-                            spacing: 10
-                            Rectangle {
-                                Layout.leftMargin: 10
-                                implicitWidth: 11; implicitHeight: 11; radius: 3
-                                color: row.modelData.color
-                            }
-                            Text {
-                                textFormat: Text.PlainText
-                                Layout.fillWidth: true
-                                text: row.modelData.name
-                                elide: Text.ElideRight
-                                font.family: "Schibsted Grotesk"; font.pixelSize: 14
-                                font.weight: row.active ? Font.DemiBold : Font.Normal
-                                color: side.c.text
-                            }
-                            Icon { visible: !!row.modelData.shared; name: "people"; size: 14; color: side.c.muted }
-                            Rectangle {
-                                visible: row.modelData.pending
-                                implicitWidth: 6; implicitHeight: 6; radius: 3; color: side.c.saffron
-                            }
-                            Icon { visible: row.modelData.readonly; name: "lock"; size: 13; color: side.c.muted }
-                            Text {
-                                textFormat: Text.PlainText
-                                Layout.rightMargin: 10
-                                text: side.counts["list:" + row.modelData.href] || ""
-                                font.family: "JetBrains Mono"; font.pixelSize: 12
-                                color: side.c.muted
-                            }
-                        }
-                        TapHandler {
-                            acceptedButtons: Qt.RightButton
-                            onTapped: listMenu.openFor(row.modelData, row)
-                        }
-                        DropArea {
-                            id: drop
-                            anchors.fill: parent
-                            keys: ["orneos/tasks"]
-                            enabled: !row.modelData.readonly
-                            onDropped: drag => { tasks.afterDrag("move", [String(drag.getDataAsString("orneos/tasks")).split(","), row.modelData.href]); drag.accept() }
-                        }
-                        DropArea {
-                            id: listDrop
-                            anchors.fill: parent
-                            keys: ["orneos/list"]
-                            onDropped: drag => {
-                                const href = String(drag.getDataAsString("orneos/list"))
-                                if (href !== row.modelData.href) tasks.afterDrag("reorderList", [href, row.modelData.href])
-                                drag.accept()
-                            }
-                        }
-                        DragHandler { id: listDrag; target: null }
+                        objectName: "list:" + modelData.name
+                        dot: modelData.color
+                        text: modelData.board ? app.say("kanbanName", { n: modelData.name }) : modelData.name
+                        n: modelData.n; on: modelData.on
+                        faces: modelData.faces
+                        marks: (modelData.public ? ["globe"] : []).concat(modelData.readonly && !modelData.board ? ["lock"] : [], modelData.board ? ["kanban"] : [])
+                        target: modelData.readonly ? "" : "list:" + modelData.href
+                        lineAbove: side.aboveList === modelData.href && !side.below
+                        lineBelow: side.aboveList === modelData.href && side.below
+                        opacity: listDrag.active ? 0.4 : 1
+                        onClicked: win.go({ v: "list", list: modelData.href })
+                        onAsked: (x, y) => win.menus.show("list", [modelData.href], listRow, Qt.point(x, y))
+                        DragHandler { id: listDrag; target: null; enabled: listRow.modelData.mine && !listRow.modelData.board; onActiveChanged: if (active) win.prepareChip(listRow.modelData.name) }
                         Drag.active: listDrag.active
                         Drag.dragType: Drag.Automatic
                         Drag.supportedActions: Qt.MoveAction
-                        Drag.mimeData: ({ "orneos/list": row.modelData.href })
+                        Drag.imageSource: win.dragImage
+                        Drag.mimeData: ({ "orneos/list": modelData.href })
                         Drag.onDragStarted: tasks.dragStarted()
-                        Drag.onDragFinished: tasks.dragEnded()
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 14
-                    Layout.bottomMargin: 6
-                    visible: tasks.tags.length > 0
-                    Text {
-                        textFormat: Text.PlainText
-                        Layout.fillWidth: true
-                        Layout.leftMargin: 10
-                        text: app.t.tags
-                        font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
-                        font.capitalization: Font.AllUppercase; font.letterSpacing: 0.8
-                        color: side.c.muted
-                    }
-                }
-                Flow {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 6
-                    spacing: 6
-                    visible: tasks.tags.length > 0
-                    Repeater {
-                        model: tasks.tags
-                        AbstractButton {
-                            id: chip
-                            required property var modelData
-                            readonly property bool active: tasks.view === "tag:" + modelData.tag && tasks.query === ""
-                            implicitHeight: 26
-                            implicitWidth: chipText.implicitWidth + 18
-                            hoverEnabled: true
-                            onClicked: { search.text = ""; tasks.setView(active ? "all" : "tag:" + modelData.tag) }
-                            background: Rectangle {
-                                radius: 13
-                                color: chip.active ? side.c.action : chip.hovered ? side.c.hover : side.c.card
-                                border.width: chip.active ? 0 : 1; border.color: side.c.line
-                            }
-                            contentItem: Text {
-                                id: chipText
-                                textFormat: Text.PlainText
-                                text: "#" + chip.modelData.tag
-                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                                font.family: "Schibsted Grotesk"; font.pixelSize: 13
-                                color: chip.active ? side.c.actionText : side.c.text
-                            }
+                        Drag.onDragFinished: { side.aboveList = ""; tasks.dragEnded() }
+                        DropArea {
+                            anchors.fill: parent
+                            keys: ["orneos/list"]
+                            enabled: listRow.modelData.mine && !listRow.modelData.board
+                            onPositionChanged: drag => { side.aboveList = listRow.modelData.href; side.below = drag.y > height / 2 }
+                            onExited: if (side.aboveList === listRow.modelData.href) side.aboveList = ""
+                            onDropped: drop => { side.aboveList = ""; drop.accept(); tasks.afterDrag("dropList", [String(drop.getDataAsString("orneos/list")), listRow.modelData.href, side.below]) }
                         }
                     }
                 }
+
+                Head { k: "smart"; text: app.words.smartLists; tip: app.words.newSmart; onAdded: tasks.act("newSmart", []) }
+                Repeater {
+                    model: side.folded("smart") ? [] : side.s.smart || []
+                    Nav {
+                        id: smartRow
+                        required property var modelData
+                        iconName: "sort"; iconTone: modelData.color ? Look.ink(modelData.color, theme.c) : theme.c.muted
+                        text: modelData.name; n: modelData.n; on: modelData.on
+                        onClicked: win.go({ v: "smart", smart: modelData.id })
+                        onAsked: (x, y) => win.menus.show("smart", [modelData.id], smartRow, Qt.point(x, y))
+                    }
+                }
+                Repeater {
+                    model: side.folded("smart") ? [] : side.s.people || []
+                    Nav { required property var modelData; who: modelData; text: modelData.title; n: modelData.n; on: modelData.on; onClicked: win.go({ v: "who", who: modelData.id }) }
+                }
+
+                Head { visible: (side.s.tags || []).length > 0; k: "tags"; text: app.words.tags }
+                Flow {
+                    visible: !side.folded("tags") && (side.s.tags || []).length > 0
+                    x: 6; width: parent.width - 12; spacing: 6
+                    topPadding: 4; bottomPadding: 8
+                    Repeater {
+                        model: side.s.tags || []
+                        Chip {
+                            required property var modelData
+                            implicitHeight: 26
+                            text: "#" + modelData.tag; lit: modelData.on || tagDrop.lit; most: col.width - 14
+                            onClicked: win.go({ v: "tag", tag: modelData.tag })
+                            DropSpot { id: tagDrop; anchors.fill: parent; target: "tag:" + parent.modelData.tag }
+                        }
+                    }
+                }
+                Nav { iconName: "trash"; text: app.words.trash; n: side.s.trashed || 0; on: tasks.page.view === "trash"; onClicked: win.go({ v: "trash" }) }
             }
         }
-
-        RowLayout {
+        TimerBar { Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 12; Layout.topMargin: 4; Layout.bottomMargin: 8; visible: shown && !win.narrow }
+        AbstractButton {
+            id: status
             Layout.fillWidth: true
-            Layout.topMargin: 6; Layout.bottomMargin: 6
-            spacing: 2
-            OButton {
-                kind: "quiet"; iconName: "plus"; text: app.t.list_new
-                onClicked: side.newList()
-            }
-            Item { Layout.fillWidth: true }
-            OButton {
-                kind: "quiet"; implicitWidth: 34; iconName: "sort"; tip: app.t.smart_new
-                onClicked: side.newSmart()
+            Layout.leftMargin: 10; Layout.rightMargin: 10; Layout.bottomMargin: 2
+            implicitHeight: 30
+            hoverEnabled: true
+            focusPolicy: Qt.TabFocus
+            Accessible.name: words.text
+            onClicked: tasks.refresh()
+            background: Rectangle { radius: 6; color: status.hovered ? theme.c.hover : "transparent"; border.width: status.visualFocus ? 2 : 0; border.color: theme.c.saffron }
+            contentItem: RowLayout {
+                spacing: 8
+                Rectangle {
+                    Layout.leftMargin: 8
+                    implicitWidth: 8; implicitHeight: 8; radius: 4
+                    color: tasks.online ? theme.c.ok : theme.c.saffron
+                    SequentialAnimation on opacity {
+                        running: tasks.syncing && win.shown; loops: Animation.Infinite; alwaysRunToEnd: true
+                        NumberAnimation { to: 0.3; duration: 450 }
+                        NumberAnimation { to: 1; duration: 450 }
+                    }
+                }
+                Say {
+                    id: words
+                    Layout.fillWidth: true
+                    text: status.hovered && tasks.online ? app.words.syncNow : !tasks.online ? (tasks.pending > 0 ? app.count("offlineWait", tasks.pending) : app.words.offline) : tasks.syncing ? app.words.syncing : app.words.upToDate
+                    font.pixelSize: 13; color: theme.c.muted
+                }
             }
         }
-
         AccountBar {
             Layout.fillWidth: true
-            Layout.leftMargin: -4; Layout.rightMargin: -4; Layout.bottomMargin: -6
-            name: app.profile.name || ""
-            email: app.profile.email || ""
-            initials: app.profile.initials || ""
-            onSettingsRequested: side.settingsRequested()
-            OMenuItem { text: app.t.open_cloud; iconName: "cloud"; onTriggered: app.openCloud("/apps/tasks/") }
-            OMenuItem { text: app.t.open_notes; iconName: "note"; onTriggered: app.openNotes() }
-            OMenuItem { text: app.t.reconnect; iconName: "refresh"; onTriggered: app.openConnect() }
+            Layout.leftMargin: 10; Layout.rightMargin: 10
+            name: app.profile.name || ""; email: app.profile.email || ""; initials: app.profile.initials || ""
+            onSettingsRequested: win.go({ v: "settings" })
+            OMenuItem { text: app.words.importTitle; iconName: "import"; onTriggered: tasks.act("import", []) }
+            OMenuItem { text: app.words.shortcuts; iconName: "info"; onTriggered: tasks.act("showKeys", []) }
+            OMenuItem { text: app.t.open_cloud; iconName: "openExternal"; onTriggered: app.openCloud("") }
         }
     }
+    Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: theme.c.line }
 
-    OMenu {
-        id: listMenu
-        property var list: ({})
-        function openFor(l, item) {
-            list = l
-            const p = item.mapToItem(side, item.width - 40, item.height)
-            x = p.x; y = p.y
-            open()
-        }
-        OMenuItem { visible: !listMenu.list.readonly; text: app.t.list_edit; iconName: "edit"; onTriggered: side.editList(listMenu.list) }
-        OMenuItem { text: app.t.list_default; iconName: "check"; visible: !listMenu.list.readonly && tasks.defaultList !== listMenu.list.href; onTriggered: app.setPref("default_list", listMenu.list.href) }
-        // shared with me: the owner shares it, not me
-        OMenuItem { visible: !listMenu.list.readonly && !listMenu.list.owner && String(listMenu.list.href || "").indexOf("local:") !== 0; text: app.t.list_share; iconName: "share"; onTriggered: side.shareList(listMenu.list) }
-        OMenuItem { visible: tasks.lists.length > 1 && tasks.lists[0].href !== listMenu.list.href; text: app.t.list_up; iconName: "chevronLeft"; onTriggered: tasks.nudgeList(listMenu.list.href, -1) }
-        OMenuItem { visible: tasks.lists.length > 1 && tasks.lists[tasks.lists.length - 1].href !== listMenu.list.href; text: app.t.list_down; iconName: "chevronRight"; onTriggered: tasks.nudgeList(listMenu.list.href, 1) }
-        OMenuItem { text: app.t.open_cloud; iconName: "cloud"; onTriggered: app.openCloud("/apps/tasks/") }
-        OMenuItem {
-            visible: !listMenu.list.readonly
-            text: app.t.list_delete; iconName: "trash"
-            onTriggered: {
-                const l = listMenu.list
-                deleteDialog.ask(app.t.list_delete_title.replace("%1", l.name),
-                                 l.events ? app.t.list_delete_events : app.plural("list_delete_text", tasks.counts["list:" + l.href] || 0),
-                                 [{ id: "cancel", text: app.t.cancel }, { id: "yes", text: app.t.list_delete, kind: "danger" }],
-                                 () => tasks.deleteList(l.href))
+    component Head: RowLayout {
+        id: head
+        property string k
+        property string text
+        property string tip
+        signal added()
+        width: parent ? parent.width : 0
+        height: 40
+        spacing: 2
+        AbstractButton {
+            id: fold
+            Layout.fillWidth: true; Layout.leftMargin: 10; Layout.topMargin: 10
+            hoverEnabled: true
+            focusPolicy: Qt.TabFocus
+            Accessible.name: head.text
+            onClicked: tasks.act("fold", [head.k])
+            background: null
+            contentItem: Row {
+                spacing: 4
+                Say { text: head.text; font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.c.muted }
+                Icon { anchors.verticalCenter: parent.verticalCenter; visible: fold.hovered || fold.visualFocus || side.folded(head.k); name: side.folded(head.k) ? "chevronRight" : "chevronDown"; size: 13; color: theme.c.muted }
             }
         }
+        IconBtn { visible: head.tip !== ""; Layout.topMargin: 10; size: 26; iconSize: 16; iconName: "plus"; tip: head.tip; onClicked: head.added() }
     }
-    ChoiceDialog { id: deleteDialog }
+    component Nav: AbstractButton {
+        id: nav
+        property string iconName
+        property color iconTone: on ? theme.c.famOrganize : theme.c.muted
+        property string dot
+        property var who: null
+        property var faces: []
+        property var marks: []
+        property int n: 0
+        property bool on: false
+        property string target
+        property bool lineAbove: false
+        property bool lineBelow: false
+        signal asked(real x, real y)
+        width: parent ? parent.width : 0
+        height: 36
+        hoverEnabled: true
+        focusPolicy: Qt.TabFocus
+        Accessible.name: text + (n ? " " + n : "")
+        background: Item {
+            RectangularShadow { visible: nav.on; anchors.fill: navFace; radius: 6; blur: 10; offset.y: 3; color: theme.c.elev }
+            Rectangle {
+                id: navFace
+                anchors.fill: parent; radius: 6
+                color: navDrop.lit ? theme.c.tint : nav.on ? theme.c.card : nav.hovered ? Qt.alpha(theme.c.text, 0.05) : "transparent"
+                border.width: navDrop.lit || nav.visualFocus ? 2 : 0
+                border.color: nav.visualFocus ? theme.c.saffron : theme.c.action
+            }
+            Rectangle { visible: nav.lineAbove || nav.lineBelow; x: 6; y: nav.lineBelow ? parent.height - 1 : -1; width: parent.width - 12; height: 2; radius: 1; color: theme.c.action }
+        }
+        contentItem: RowLayout {
+            spacing: 10
+            Item {
+                Layout.leftMargin: 9
+                implicitWidth: 19; implicitHeight: 21
+                Icon { anchors.centerIn: parent; visible: nav.iconName !== ""; name: nav.iconName; size: 18; color: nav.iconTone }
+                Rectangle { anchors.centerIn: parent; visible: nav.dot !== ""; width: 11; height: 11; radius: 3; color: visible ? Look.ink(nav.dot, theme.c) : "transparent" }
+                Avatar { anchors.centerIn: parent; visible: !!nav.who; who: nav.who || ({}); size: 21; named: false }
+            }
+            Say { Layout.fillWidth: true; text: nav.text; font.weight: nav.on ? Font.DemiBold : Font.Medium }
+            Row {
+                visible: nav.faces.length > 0
+                spacing: 3
+                Repeater { model: nav.faces.slice(0, 3); Avatar { required property var modelData; who: modelData; size: 21 } }
+            }
+            Repeater { model: nav.marks; Icon { required property var modelData; name: modelData; size: 15; color: theme.c.muted } }
+            Say { visible: nav.n > 0; Layout.rightMargin: 10; text: nav.n; font.family: "JetBrains Mono"; font.pixelSize: 12; color: theme.c.muted }
+            Item { visible: nav.n <= 0; implicitWidth: 6; implicitHeight: 1 }
+        }
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.RightButton; onClicked: mouse => nav.asked(mouse.x, mouse.y) }
+        DropSpot { id: navDrop; anchors.fill: parent; target: nav.target }
+    }
 }

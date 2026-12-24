@@ -2,10 +2,13 @@
 // checklist marks and dots over the bullets. What is typed is saved a moment later (and at once when another
 // note opens). Return continues a list (renumbered), Tab indents it; a table is drawn and written in cell by cell
 // (NoteTable.qml). Ctrl+V of an image attaches it; text copied from a page or a mail keeps its formatting (as
-// Markdown; Ctrl+Maj+V: plain). « # » proposes the tags already used; Alt+↑/↓ move lines; a box or a dot drags.
+// Markdown; Ctrl+Maj+V: plain). « / », « [[ », « # » and « @ » propose what to put there (Choices.qml); misspelt words are
+// underlined (Waves.qml), the right button corrects them; Alt+↑/↓ move lines; a box or a dot drags.
 import QtQuick
 import QtQuick.Controls
 import "components"
+import "emoji.js" as Emoji
+import "palette.js" as Palette
 
 Flickable {
     id: flick
@@ -137,6 +140,8 @@ Flickable {
     Timer { id: saveTimer; interval: 500; onTriggered: flick.flush() }
 
     // ---- editing helpers (all through insert/remove, so Ctrl+Z undoes them) --------------------------------
+    // where the title begins: after the metadata of the file (--- … ---), when it has some
+    function bodyStart() { const m = area.text.startsWith("---") ? /^---[ \t]*\n(?:[\s\S]*?\n)?---[ \t]*(?:\n+|$)/.exec(area.text) : null; return m ? m[0].length : 0 }
     function lineStart(pos) { return area.text.lastIndexOf("\n", pos - 1) + 1 }
     function lineEnd(pos) { const i = area.text.indexOf("\n", pos); return i < 0 ? area.text.length : i }
     function lineAt(pos) { return area.text.slice(lineStart(pos), lineEnd(pos)) }
@@ -171,6 +176,7 @@ Flickable {
             if (kind === "title") return "# " + body.trim()
             if (kind === "heading") return "## " + body.trim()
             if (kind === "subheading") return "### " + body.trim()
+            if (/^h[456]$/.test(kind)) return "#".repeat(kind[1]) + " " + body.trim()
             if (kind === "bullet") return indent + "- " + body
             if (kind === "number") return indent + (i + 1) + ". " + body
             if (kind === "quote") return indent + "> " + body
@@ -263,7 +269,26 @@ Flickable {
         replaceRange(from, to, lead + before + words + after + tail)
         area.select(from + lead.length + before.length, from + lead.length + before.length + words.length)
     }
-    function insertCallout() { insertAround("::: info\n", "\n:::", "") }
+    // the callout the cursor is in: {pos, end (of its first line), close, closeEnd, kind}, or null
+    function calloutHere() {
+        const at = area.cursorPosition, re = /^\s{0,3}:::[ \t]*(\w*)[ \t]*$/gm
+        let m, open = null
+        while ((m = re.exec(area.text)) !== null) {
+            if (m[1]) { if (m.index > at) return null; open = { pos: m.index, end: m.index + m[0].length, kind: m[1] } }
+            else if (open) { if (m.index + m[0].length >= at) return Object.assign(open, { close: m.index, closeEnd: m.index + m[0].length }); open = null }
+        }
+        return null
+    }
+    // a callout of this kind; in one already, its kind changes, and the same again takes the frame away (as on the web)
+    function insertCallout(kind) {
+        kind = kind || "info"
+        const box = calloutHere()
+        if (!box) { insertAround("::: " + kind + "\n", "\n:::", ""); return }
+        const at = area.cursorPosition, first = "::: " + kind, inside = area.text.slice(Math.min(box.end + 1, box.close), Math.max(box.end + 1, box.close) - 1)
+        replaceRange(box.pos, box.closeEnd, box.kind === kind ? inside : first + area.text.slice(box.end, box.closeEnd))
+        area.cursorPosition = Math.max(box.pos, Math.min(area.length, at + (box.kind === kind ? box.pos - box.end - 1 : first.length - (box.end - box.pos))))
+    }
+    readonly property var callouts: [["info", "info", app.t.co_info], ["success", "done", app.t.co_success], ["warn", "warning", app.t.co_warn], ["error", "priority", app.t.co_error], ["question", "chat", app.t.co_question]]
     function insertFold() {
         insertAround("<details>\n<summary>" + app.t.fold_title + "</summary>\n\n", "\n\n</details>", "")
         const at = area.text.lastIndexOf("<summary>", area.selectionStart)
@@ -286,9 +311,10 @@ Flickable {
     }
     function insertTable() {
         const text = "\n| " + app.t.table_col + " 1 | " + app.t.table_col + " 2 |\n|---|---|\n|  |  |\n"
+        const from = lineStart(area.cursorPosition)
         insertBlock(text)
         // its first title, ready to be typed over
-        const at = area.text.indexOf(text.trim(), Math.max(0, area.cursorPosition - 2))
+        const at = area.text.indexOf(text.trim(), from)
         const table = tables.findIndex(t => t.pos === at)
         if (table >= 0) editCell(table, 0, 0, true, true)
     }
@@ -452,6 +478,14 @@ Flickable {
         let row = block.row, col = Math.min(here.col, width - 1)
         // under the header, a row goes after the rule
         if (what === "row") { if (row + 1 < rows.length && isRule(rows[row + 1])) row++; rows.splice(row + 1, 0, Array(width).fill("")); row++ }
+        else if (what === "rowAbove" && row > 0) rows.splice(row, 0, Array(width).fill(""))
+        else if (what === "columnBefore") rows.forEach(r => r.splice(col, 0, isRule(r) ? "---" : ""))
+        else if (what === "left" || what === "center" || what === "right") rows.forEach(r => { if (isRule(r)) r[col] = { left: "---", center: ":-:", right: "--:" }[what] })
+        else if (what === "sortUp" || what === "sortDown") {
+            const from = rows.findIndex(isRule) + 1, body = rows.splice(from)
+            sortRows(body, col, what === "sortDown")
+            body.forEach(r => rows.push(r))
+        }
         else if (what === "column") { rows.forEach(r => r.splice(col + 1, 0, isRule(r) ? "---" : "")); col++ }
         else if (what === "deleteRow" && row > 0 && !isRule(rows[row]) && rows.length > 2) { rows.splice(row, 1); row = Math.min(row, rows.length - 1) }
         else if (what === "deleteColumn" && width > 1) { rows.forEach(r => r.splice(col, 1)); col = Math.max(0, col - 1) }
@@ -467,6 +501,20 @@ Flickable {
         closeCell()
         layoutTable(block, rows, row, col, 0)
         if (what !== "deleteTable") Qt.callLater(flick.enterTable)
+    }
+    // by numbers (« 1 250,50 € », « 12 % ») when the whole column holds some, else by words; the empty cells stay last
+    function sortRows(rows, col, down) {
+        const said = r => String(r[col] || "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*\*|__|~~|==|`/g, "").trim()
+        const number = s => {
+            let n = s.replace(/[\s\u00a0\u202f'’€$£%]/g, "")
+            if (/,\d+$/.test(n) && n.lastIndexOf(",") > n.lastIndexOf(".") && (n.match(/,/g).length === 1)) n = n.replace(/\./g, "").replace(",", ".")
+            else n = n.replace(/,/g, "")
+            return /^[-+]?\d+(\.\d+)?$/.test(n) ? Number(n) : NaN
+        }
+        const all = rows.map((r, i) => ({ r: r, i: i, s: said(r), n: number(said(r)) })), full = all.filter(x => x.s !== "")
+        const counts = full.length > 0 && full.every(x => !isNaN(x.n))
+        full.sort((a, b) => (counts ? a.n - b.n : folded(a.s).localeCompare(folded(b.s)) || a.s.localeCompare(b.s)) * (down ? -1 : 1) || a.i - b.i)
+        full.concat(all.filter(x => x.s === "")).forEach((x, i) => rows[i] = x.r)
     }
     function inTable() { return isTable(lineAt(area.cursorPosition)) }
 
@@ -662,29 +710,136 @@ Flickable {
         renumberAt(area.cursorPosition)
     }
 
-    // ---- « # »: the tags already used -----------------------------------------------------------------------------
-    property var tagChoices: []
-    property int tagPick: 0
-    property int tagFrom: -1
-    function updateTags() {
-        if (readOnly || !area.activeFocus || area.selectionStart !== area.selectionEnd) { tagChoices = []; return }
-        const at = area.cursorPosition
-        const before = area.text.slice(lineStart(at), at)
-        const m = before.match(/(^|\s)#([^\s#`()\[\]]{1,40})$/)
-        if (!m) { tagChoices = []; return }
-        const typed = m[2].toLowerCase()
-        tagFrom = at - m[2].length
-        tagChoices = notes.allTags.map(t => t.tag).filter(t => t.startsWith(typed) && t !== typed).slice(0, 6)
-        tagPick = 0
+    // ---- what opens while typing: « / » to insert, « [[ » to link a note, « # » the tags, « @ » the people ----------
+    property var choices: []                 // [{icon, label, sub, text (put there) or run()}]
+    property int choicePick: 0
+    property int choiceFrom: -1              // where the « / » is
+    property string choiceKind: ""
+    property int choiceOff: -1               // closed with Échap: not again at the same place
+    property var extras: () => []            // what the window around can insert too (Editor.qml): files, tasks, Ornis…
+    readonly property var openers: [/(?:^|\s)(\/)([^\s\/\\()\[\]{}<>"]{0,30})$/, /(?:^|[\s(])(\[\[)([^\[\]\n]{0,60})$/, /(?:^|[\s(])(@)([^\s@()\[\]][^@()\[\]\n]{0,40}|)$/, /(?:^|\s)(#)([^\s#`()\[\]]{1,40})$/, /(?:^|[\s(])(:)([A-Za-zÀ-ÿ_+]{2,24}|)$/]
+    property int emojiAt: -1                 // « Émoji » chosen in the menu: the usual ones, before anything is typed
+    function folded(words) { return String(words).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase() }
+    function inCode(pos) { return (area.text.slice(0, pos).match(/^\s{0,3}(```|~~~)/gm) || []).length % 2 === 1 }
+    function closeChoices() { if (choices.length) choices = []; choiceKind = "" }
+    function updateChoices() {
+        if (readOnly || !area.activeFocus || area.selectionStart !== area.selectionEnd) { closeChoices(); return }
+        const at = area.cursorPosition, before = area.text.slice(lineStart(at), at)
+        let m = null
+        for (const re of openers) if ((m = before.match(re))) break
+        if (m && m[1] === "@" && m[2].split(" ").length > 2) m = null
+        const from = m ? at - m[1].length - m[2].length : -1
+        if (m && m[1] === ":" && !m[2] && emojiAt !== from) m = null           // « Liste : » is no emoji
+        if (!m || from === choiceOff || inCode(at)) { if (!m) choiceOff = -1; closeChoices(); return }
+        choiceOff = -1
+        const typed = m[2], f = folded(typed)
+        choiceKind = m[1]; choiceFrom = from; choicePick = 0
+        if (m[1] === "/") choices = blocks().concat(extras()).filter(i => i && folded(i.label).indexOf(f) >= 0)
+        else if (m[1] === "#") choices = notes.allTags.map(t => t.tag).filter(t => folded(t).indexOf(f) >= 0 && folded(t) !== f).slice(0, 8).map(t => ({ icon: "hash", label: "#" + t, text: "#" + t + " " }))
+        else if (m[1] === ":") choices = typed ? Emoji.search(typed, 8).map(e => ({ face: e.emoji, label: e.code.replace(/_/g, " "), text: e.emoji + " " }))
+                                               : Emoji.POPULAR.map(e => ({ face: e, label: Emoji.codeOf(e).replace(/[:_]/g, " ").trim(), text: e + " " }))
+        else if (m[1] === "@") choices = key ? notes.people(key, typed).map(personChoice) : []
+        else {
+            const words = typed.trim()
+            choices = notes.named(words, key).map(n => ({ icon: "note", label: n.title, sub: n.folder, run: () => putLink(n.key) }))
+                .concat(words ? [{ icon: "plus", label: app.t.create_note.replace("%1", words), run: () => putLink(notes.createNamed(words, key)) }] : [])
+        }
     }
-    function takeTag(i) {
-        const tag = tagChoices[i]
-        if (!tag) return
-        const after = area.text[area.cursorPosition] === " " ? "" : " "
-        replaceRange(tagFrom, area.cursorPosition, tag + after)
-        area.cursorPosition = tagFrom + tag.length + 1
-        tagChoices = []
+    function personChoice(p) { return { icon: "user", label: p.name, sub: p.id === p.name ? "" : p.id, text: "@[" + p.name.replace(/[\[\]]/g, "") + "](mention://user/" + encodeURIComponent(p.id) + ") ", run: () => { flush(); notes.mentioned(key, p.id) } } }
+    Connections {
+        target: notes
+        // who the cloud knows under this exact name comes a moment later
+        function onPeopleFound(typed, rows) {
+            if (flick.choiceKind !== "@" || flick.area.text.slice(flick.choiceFrom + 1, flick.area.cursorPosition) !== typed) return
+            const have = flick.choices.map(c => c.text)
+            flick.choices = flick.choices.concat(rows.map(flick.personChoice).filter(c => have.indexOf(c.text) < 0))
+        }
     }
+    function putLink(noteKey) { const md = noteKey ? notes.noteLink(noteKey) : ""; if (md) area.insert(area.cursorPosition, md + " ") }
+    function takeChoice(i) {
+        const item = choices[i], from = choiceFrom
+        if (!item) return
+        closeChoices()
+        replaceRange(from, area.cursorPosition, item.text || "")
+        area.cursorPosition = from + (item.text || "").length
+        area.forceActiveFocus()
+        if (item.run) item.run()
+    }
+    // the blocks every text can take (the note, the journal, a quick note)
+    function blocks() {
+        const t = app.t
+        return [
+            { icon: "checklist", label: t.checklist, sub: t.ins_todo, run: () => setBlock("check") },
+            { icon: "format", label: t.fmt_heading, sub: t.ins_heading, run: () => setBlock("heading") },
+            { icon: "format", label: t.fmt_subheading, run: () => setBlock("subheading") },
+            { icon: "format", label: t.fmt_h4, run: () => setBlock("h4") },
+            { icon: "listBullet", label: t.fmt_bullets, run: () => setBlock("bullet") },
+            { icon: "listNumber", label: t.fmt_numbers, run: () => setBlock("number") },
+            { icon: "table", label: t.table, sub: t.ins_table, run: () => insertTable() },
+            { icon: "info", label: t.fmt_callout, sub: t.ins_callout, run: () => insertCallout() },
+        ].concat(callouts.slice(1).map(k => ({ icon: k[1], label: k[2], sub: t.fmt_callout, run: () => insertCallout(k[0]) })), [
+            { icon: "quote", label: t.fmt_quote, run: () => setBlock("quote") },
+            { icon: "chevronDown", label: t.fmt_fold, sub: t.ins_fold, run: () => insertFold() },
+            { icon: "code", label: t.fmt_codeblock, run: () => insertCode() },
+            { icon: "rule", label: t.fmt_rule, run: () => insertBlock("\n---\n") },
+            { icon: "smile", label: t.emoji, sub: t.ins_emoji, run: () => askEmoji() },
+            { icon: "calendar", label: t.fmt_date, text: desk.dateWords() + " " },
+            { icon: "code", label: t.fmt_math, sub: t.ins_math, run: () => wrap("$") },
+            { icon: "branch", label: t.diagram, sub: t.ins_diagram, run: () => insertDiagram() },
+            { icon: "hash", label: t.fmt_footnote, run: () => insertFootnote() },
+        ])
+    }
+    function askEmoji() {
+        const at = area.cursorPosition, before = at > 0 ? area.text[at - 1] : "\n"
+        emojiAt = at + (/[\s(]/.test(before) ? 0 : 1)
+        area.insert(at, emojiAt > at ? " :" : ":")
+        area.forceActiveFocus()
+        updateChoices()
+    }
+    readonly property var languages: ["bash", "c", "cpp", "csharp", "css", "dockerfile", "go", "html", "ini", "java", "javascript", "json", "kotlin", "markdown", "mermaid", "php", "python", "ruby", "rust", "sql", "swift", "typescript", "xml", "yaml"]
+    function setLanguage(code, lang) {
+        const line = lineAt(code.pos), m = line.match(/^\s*(`+|~+)/)
+        if (m) replaceRange(code.pos, code.pos + line.length, m[0] + lang)
+    }
+    // the cursor inside, ready to write
+    function insertCode() {
+        const from = lineStart(area.cursorPosition)
+        insertBlock("\n```\n\n```\n")
+        const at = area.text.indexOf("```\n\n```", from)
+        if (at >= 0) area.cursorPosition = at + 4
+    }
+    function insertDiagram() { insertBlock("\n```mermaid\nflowchart LR\n  A[" + app.t.step.replace("%1", 1) + "] --> B[" + app.t.step.replace("%1", 2) + "]\n```\n") }
+
+    // ---- the menu of the right button: corrections, copy and paste, the link to the line ---------------------------
+    property var misspelt: ({})
+    property var linkHere: null
+    function correct(words) { replaceRange(misspelt.start, misspelt.end, words); area.cursorPosition = misspelt.start + words.length; area.forceActiveFocus() }
+    function copy(cut) {
+        const from = area.selectionStart, to = area.selectionEnd
+        if (from === to) return
+        notes.copyPiece(key, area.text.slice(from, to))
+        if (cut && !readOnly) { replaceRange(from, to, ""); area.cursorPosition = from }
+    }
+    function paste(plain) {
+        if (readOnly) return
+        const piece = plain ? "" : notes.pastePiece(key)
+        if (piece) { const from = area.selectionStart; replaceRange(from, area.selectionEnd, piece); area.cursorPosition = from + piece.length; return }
+        const link = plain ? "" : notes.pasteLinks(key)
+        if (link) {
+            if (area.selectionStart !== area.selectionEnd) area.remove(area.selectionStart, area.selectionEnd)
+            insertLinkAt(area.cursorPosition, link)
+            return
+        }
+        const md = plain ? "" : notes.pasteImage(key)
+        if (md) { insertAtCursor(md); return }
+        // a page, a mail, a document: their titles, bold, lists and links come as Markdown
+        const rich = plain ? "" : notes.pasteRich()
+        if (!rich) { area.paste(); return }
+        const at = area.selectionStart
+        replaceRange(at, area.selectionEnd, rich)
+        area.cursorPosition = Math.min(area.length, at + rich.length)
+    }
+    function copyLine() { const said = desk.lineAt(area.text, area.cursorPosition).text; flush(); if (said) notes.copyLine(key, said) }
 
     function continueList(event) {
         const at = area.cursorPosition
@@ -752,7 +907,7 @@ Flickable {
                         x: area.leftPadding - 14; width: area.width - area.leftPadding - area.rightPadding + 28
                         y: at.y - 5; height: to.y + to.height - at.y + 10
                         radius: 8
-                        color: flick.c[modelData.tint]
+                        color: flick.c[modelData.tint] || (theme.dark ? Palette.dark : Palette.light).tints[modelData.tint]
                     }
                 }
                 Rectangle {
@@ -777,7 +932,7 @@ Flickable {
             }
             Timer { id: findTimer; interval: 150; onTriggered: flick.refind(false) }
             onCursorRectangleChanged: if (activeFocus) flick.ensureVisible(cursorRectangle)
-            onCursorPositionChanged: { if (flick.helper && activeFocus) flick.helper.setCursor(cursorPosition); if (activeFocus) Qt.callLater(area.settleCursor); Qt.callLater(flick.updateTags) }
+            onCursorPositionChanged: { if (flick.helper && activeFocus) flick.helper.setCursor(cursorPosition); if (activeFocus) Qt.callLater(area.settleCursor); Qt.callLater(flick.updateChoices) }
             onActiveFocusChanged: {
                 if (flick.helper) flick.helper.setCursor(activeFocus ? cursorPosition : -1)
                 if (activeFocus) Qt.callLater(area.settleCursor)
@@ -803,7 +958,7 @@ Flickable {
             }
 
             function handleReturn(event) {
-                if (flick.tagChoices.length) { flick.takeTag(flick.tagPick); event.accepted = true; return }
+                if (flick.choices.length) { flick.takeChoice(flick.choicePick); event.accepted = true; return }
                 if (!flick.readOnly && !(event.modifiers & Qt.ShiftModifier) && flick.inTable()) { event.accepted = flick.tableReturn(); return }
                 flick.continueList(event)
                 if (event.accepted) flick.renumberAt(area.cursorPosition)
@@ -811,7 +966,7 @@ Flickable {
             Keys.onReturnPressed: event => handleReturn(event)
             Keys.onEnterPressed: event => handleReturn(event)
             Keys.onTabPressed: event => {
-                if (flick.tagChoices.length) { flick.takeTag(flick.tagPick); event.accepted = true; return }
+                if (flick.choices.length) { flick.takeChoice(flick.choicePick); event.accepted = true; return }
                 if (flick.readOnly) { event.accepted = false; return }
                 if (flick.tableTab(false)) { event.accepted = true; return }
                 event.accepted = flick.indentList(false) || (area.insert(area.cursorPosition, "\t"), true)
@@ -824,17 +979,17 @@ Flickable {
                 flick.renumberAt(area.cursorPosition)
             }
             Keys.onUpPressed: event => {
-                if (flick.tagChoices.length) { flick.tagPick = (flick.tagPick + flick.tagChoices.length - 1) % flick.tagChoices.length; event.accepted = true }
+                if (flick.choices.length) { flick.choicePick = (flick.choicePick + flick.choices.length - 1) % flick.choices.length; event.accepted = true }
                 else if ((event.modifiers & Qt.AltModifier) && !flick.readOnly) { flick.moveLines(false); event.accepted = true }
                 else { flick.byArrow = true; event.accepted = false }
             }
             Keys.onDownPressed: event => {
-                if (flick.tagChoices.length) { flick.tagPick = (flick.tagPick + 1) % flick.tagChoices.length; event.accepted = true }
+                if (flick.choices.length) { flick.choicePick = (flick.choicePick + 1) % flick.choices.length; event.accepted = true }
                 else if ((event.modifiers & Qt.AltModifier) && !flick.readOnly) { flick.moveLines(true); event.accepted = true }
                 else { flick.byArrow = true; event.accepted = false }
             }
             Keys.onEscapePressed: event => {
-                if (flick.tagChoices.length) { flick.tagChoices = []; event.accepted = true }
+                if (flick.choices.length) { flick.choiceOff = flick.choiceFrom; flick.closeChoices(); event.accepted = true }
                 else event.accepted = false
             }
             // the editor's own keys go before the shortcuts of the window around it (Plume: Ctrl+K is its palette)
@@ -858,28 +1013,15 @@ Flickable {
                         return
                     }
                 }
-                if (event.matches(StandardKey.Paste) && !flick.readOnly) {
-                    const link = notes.pasteLinks(flick.key)
-                    if (link) {
-                        if (area.selectionStart !== area.selectionEnd) area.remove(area.selectionStart, area.selectionEnd)
-                        flick.insertLinkAt(area.cursorPosition, link)
-                        event.accepted = true
-                        return
-                    }
-                    const md = notes.pasteImage(flick.key)
-                    if (md) { flick.insertAtCursor(md); event.accepted = true; return }
-                    // a page, a mail, a document: their titles, bold, lists and links come as Markdown
-                    const rich = notes.pasteRich()
-                    if (rich) {
-                        const at = area.selectionStart
-                        flick.replaceRange(at, area.selectionEnd, rich)
-                        area.cursorPosition = Math.min(area.length, at + rich.length)
-                        event.accepted = true
-                    }
+                if (event.key === Qt.Key_Menu || event.key === Qt.Key_F10 && shift) {
+                    flick.openMenu(area.cursorPosition, area.cursorRectangle.x, area.cursorRectangle.y + area.cursorRectangle.height)
+                    event.accepted = true
                     return
                 }
+                if ((event.matches(StandardKey.Copy) || event.matches(StandardKey.Cut)) && area.selectedText) { flick.copy(event.matches(StandardKey.Cut)); event.accepted = true; return }
+                if (event.matches(StandardKey.Paste) && !flick.readOnly) { flick.paste(false); event.accepted = true; return }
                 if (!ctrl || flick.readOnly) return
-                if (shift && event.key === Qt.Key_V) { area.paste(); event.accepted = true; return }
+                if (shift && event.key === Qt.Key_V) { flick.paste(true); event.accepted = true; return }
                 if (event.key === Qt.Key_B && !shift) { flick.wrap("**"); event.accepted = true }
                 else if (event.key === Qt.Key_U && !shift) { flick.wrap("__"); event.accepted = true }
                 else if (event.key === Qt.Key_I) { flick.wrap("*"); event.accepted = true }
@@ -905,9 +1047,18 @@ Flickable {
                     else notes.openImage(flick.key, decodeURIComponent(link.url))
                 }
             }
+            // our own menu (the style's one knows nothing of the pictures, the links and the spelling)
+            ContextMenu.menu: null
+            TapHandler { acceptedButtons: Qt.RightButton; onTapped: point => { const at = area.positionAt(point.position.x, point.position.y); if (flick.tableAt(at) < 0) flick.openMenu(at, point.position.x, point.position.y) } }
+            Waves { id: waves; field: area; view: flick; offset: column.y + area.y; on: !flick.readOnly && desk.prefs.spell !== false }
             Repeater {
                 model: flick.tables.length
                 NoteTable { note: flick }
+            }
+            // a block of code: its language and « Copier », at its top right
+            Repeater {
+                model: flick.helper ? flick.helper.codes : []
+                delegate: CodeBar { note: flick }
             }
             // round boxes over "- [ ] " and dots over "- "
             Repeater {
@@ -1002,43 +1153,39 @@ Flickable {
         color: flick.c.accent
     }
 
-    // the tags already used, under the « #… » being typed
-    Rectangle {
-        id: tagPopup
-        visible: flick.tagChoices.length > 0
-        readonly property rect at: { area.layoutTick; return area.cursorRectangle }
-        x: Math.min(area.x + at.x, flick.width - width - 8)
-        y: area.y + at.y + at.height + 4
-        z: 10
-        width: 220
-        height: tagColumn.implicitHeight + 8
-        radius: 10
-        color: flick.c.overlay
-        border.width: 1; border.color: flick.c.overlayLine
-        Column {
-            id: tagColumn
-            x: 4; y: 4
-            width: parent.width - 8
-            Repeater {
-                model: flick.tagChoices
-                Rectangle {
-                    required property string modelData
-                    required property int index
-                    width: tagColumn.width; height: 30; radius: 7
-                    color: index === flick.tagPick ? flick.c.tint : (tagHover.hovered ? flick.c.hover : "transparent")
-                    Text {
-                        textFormat: Text.PlainText
-                        anchors.verticalCenter: parent.verticalCenter
-                        x: 10
-                        text: "#" + parent.modelData
-                        font.family: "Schibsted Grotesk"; font.pixelSize: 14
-                        color: index === flick.tagPick ? flick.c.tintText : flick.c.text
-                    }
-                    HoverHandler { id: tagHover }
-                    TapHandler { onTapped: flick.takeTag(parent.index) }
-                }
-            }
+    Choices { note: flick }
+    // at the right button (or the Menu key)
+    function openMenu(at, x, y) {
+        misspelt = waves.on ? spell.wordAt(area.textDocument, at) : ({})
+        linkHere = linkAt(at)
+        if (area.selectionStart === area.selectionEnd || at < area.selectionStart || at > area.selectionEnd) { area.deselect(); area.cursorPosition = at }
+        area.forceActiveFocus()
+        wordMenu.x = x; wordMenu.y = y
+        wordMenu.open()
+    }
+    OMenu {
+        id: wordMenu
+        objectName: "wordMenu"
+        parent: area
+        implicitWidth: 340
+        readonly property bool wrong: !!flick.misspelt.word
+        readonly property bool chosen: area.selectionStart !== area.selectionEnd
+        Repeater {
+            model: wordMenu.wrong ? flick.misspelt.suggestions : []
+            OMenuItem { required property string modelData; text: modelData; iconName: "check"; onTriggered: flick.correct(modelData) }
         }
+        OMenuItem { visible: wordMenu.wrong && !flick.misspelt.suggestions.length; enabled: false; text: app.t.spell_none; iconName: "info" }
+        OMenuItem { visible: wordMenu.wrong; text: app.t.spell_add.replace("%1", flick.misspelt.word || ""); iconName: "book"; onTriggered: spell.add(flick.misspelt.word) }
+        OMenuItem { visible: wordMenu.wrong; text: app.t.spell_ignore; iconName: "eyeOff"; onTriggered: spell.ignore(flick.misspelt.word) }
+        Rectangle { visible: wordMenu.wrong; width: parent ? parent.width : 0; height: visible ? 1 : 0; color: flick.c.hairline }
+        OMenuItem { visible: !!flick.linkHere && !/^mention:/.test(flick.linkHere.url); text: app.t.link_open; iconName: "openExternal"; onTriggered: flick.openRef(flick.linkHere.url) }
+        OMenuItem { visible: wordMenu.chosen && !flick.readOnly; text: app.t.cut; hint: "Ctrl+X"; iconName: "draft"; onTriggered: flick.copy(true) }
+        OMenuItem { visible: wordMenu.chosen; text: app.t.copy; hint: "Ctrl+C"; iconName: "copy"; onTriggered: flick.copy(false) }
+        OMenuItem { visible: !flick.readOnly; text: app.t.paste; hint: "Ctrl+V"; iconName: "import"; onTriggered: flick.paste(false) }
+        OMenuItem { visible: !flick.readOnly; text: app.t.paste_plain; hint: "Ctrl+Maj+V"; iconName: "import"; onTriggered: flick.paste(true) }
+        OMenuItem { text: app.t.select_all; hint: "Ctrl+A"; iconName: "check"; onTriggered: area.selectAll() }
+        Rectangle { visible: lineItem.visible; width: parent ? parent.width : 0; height: visible ? 1 : 0; color: flick.c.hairline }
+        OMenuItem { id: lineItem; visible: flick.key !== "" && !/^(trash|deleted):/.test(flick.key) && flick.lineAt(area.cursorPosition).trim() !== ""; text: app.t.link_line; iconName: "link"; onTriggered: flick.copyLine() }
     }
 
     // a click under the text puts the cursor at its end

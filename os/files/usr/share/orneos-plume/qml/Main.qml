@@ -216,7 +216,7 @@ ApplicationWindow {
         if (id.indexOf("go_") === 0)
             plume.open(id.slice(3), "")
         else if (id === "apps")
-            apps.open()
+            appsPanel.open()
         else if (id === "shortcuts")
             win.openShortcuts()
         else if (id.indexOf("set:") === 0)
@@ -256,7 +256,7 @@ ApplicationWindow {
         spacing: 0
 
         Rail { Layout.fillHeight: true; visible: !plume.edition
-               onAppsRequested: apps.open()
+               onAppsRequested: appsPanel.open()
                onLinkDropped: (mod, items) => {
                    const it = items[0] || {}
                    if (mod === "calendar")
@@ -293,9 +293,10 @@ ApplicationWindow {
                 id: updateBar
                 Layout.fillWidth: true
                 readonly property bool on: updater.state === "ready"
-                readonly property bool ornis: suite.ornisPanel && plume.module !== "ornis" && plume.connected
+                // on every module, Ornis too: a strip that came and went would push the whole view up and down
+                readonly property bool strip: suite.ornisPanel && plume.connected
                 visible: implicitHeight > 0
-                implicitHeight: on ? 46 : ornis ? 40 : 0
+                implicitHeight: on ? 46 : strip ? 40 : 0
                 Behavior on implicitHeight { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
                 clip: true
                 color: win.c.chrome
@@ -305,7 +306,7 @@ ApplicationWindow {
                     id: searchPill
                     objectName: "searchPill"
                     readonly property real room: stripRight.x - 28
-                    visible: updateBar.ornis && room > 150
+                    visible: updateBar.strip && room > 150
                     width: Math.min(420, room)
                     x: Math.max(14, Math.min((parent.width - width) / 2, stripRight.x - width - 14))
                     anchors.verticalCenter: parent.verticalCenter
@@ -403,11 +404,14 @@ ApplicationWindow {
                         ToolTip.delay: 500
                         ToolTip.text: updater.replaces ? plume.t.update_restart_hint : plume.t.update_install
                     }
-                    // Ornis beside the module shown (Ctrl+J): the agent with what is open (a message, an event, a contact)
+                    // Ornis beside the module shown (Ctrl+J): the agent with what is open (a message, an event, a contact).
+                    // On Ornis itself there is nothing to put beside: hidden, its place kept so that the search does not move
                     AbstractButton {
                         id: ornisToggle
                         objectName: "ornisToggle"
-                        visible: updateBar.ornis
+                        visible: updateBar.strip
+                        enabled: plume.module !== "ornis"
+                        opacity: enabled ? 1 : 0
                         implicitHeight: 34
                         implicitWidth: 34
                         hoverEnabled: true
@@ -531,7 +535,7 @@ ApplicationWindow {
 
     SettingsDialog { id: settings }
     ChoiceDialog { id: autoSummaryQuestion }
-    AppsPanel { id: apps }
+    AppsPanel { id: appsPanel; onSearchRequested: text => commandPalette.openWith(text) }
     // "Quoi de neuf": the Orneos announcements not read yet, once (news.py; Plume and Courrier only)
     NewsDialog { ready: win.visible && win.active && win.visibility !== Window.Minimized && plume.connected }
 }

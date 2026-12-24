@@ -3,6 +3,8 @@ come with them: they run as long as the app (or Plume) does, window or not."""
 import json
 from pathlib import Path
 
+import alerts
+import cloud
 from module import Bundle
 from tasks_core.app import App
 from tasks_core.library import Library
@@ -18,6 +20,8 @@ def build(qt):
     app = App()
     library = Library(app)
     ornis = Ornis(app)
+    library.ornis = ornis
+    library.chime.connect(lambda long: alerts.settings()["sound"] != "none" and alerts.play("message" if long else "soft"))
 
     def open_task(key):
         app.raiseRequested.emit()                # first: the view exists for what follows
@@ -39,6 +43,7 @@ def build(qt):
             library.refresh()
     app.actionRequested.connect(act)
     qt.aboutToQuit.connect(library.shutdown)
+    qt.aboutToQuit.connect(lambda: cloud.tasks_owner(None))
 
     def on_active():
         if library.stale(60):

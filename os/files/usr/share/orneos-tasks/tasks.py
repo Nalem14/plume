@@ -1,14 +1,15 @@
 #!/usr/bin/python3
-"""Tâches: the tasks and reminders of the Orneos account as a native app (Orneos OS), like macOS Reminders.
+"""Tâches: the tasks and reminders of the Orneos account as a native app (Orneos OS, and a module of
+Plume), with the same pages as tasks.orneos.eu: the rule of the day, the week, lists, boards, timelines, the review.
 
 The lists live in the cloud (CalDAV, the same as the cloud's Tasks app and the phone); this app keeps a copy,
 so everything works offline and changes go up when the network is back. It opens with the app password of
-Orneos Connect, nothing to type. Smart lists, subtasks, dates in plain words, repeats, flags, tags, Ornis,
+Orneos Connect, nothing to type. Dates in plain words, steps, repeats, a timer, sections, smart lists, Ornis,
 the mails tagged « À faire » in Plume, and the tasks sent from Notes.
 
 It stays in the session (started at login with --agent): reminders come even with the window closed. One
 instance: a second launch hands its arguments over (and opens the window, unless it only adds a task).
-Usage: orneos-tasks [--agent | --new | --show=UID | --view=today|scheduled|all|flagged|completed|mail |
+Usage: orneos-tasks [--agent | --new | --show=UID | --view=day|week|all|important|now|done|mail|list:HREF |
                      --search=WORDS | --add "Appeler Inès demain 18h" | --add-json JSON | --refresh]
 """
 import sys

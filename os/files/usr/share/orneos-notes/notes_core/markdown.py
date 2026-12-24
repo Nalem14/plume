@@ -1,6 +1,7 @@
 """What a note's Markdown says without drawing it: its title (the first line, like on macOS), the line shown
 under it in the list, its #tags, checklist progress, the images it shows and the tasks it lists."""
 import re
+from functools import lru_cache
 
 from notes_core import comments, tables
 
@@ -17,7 +18,7 @@ _INLINE = [
     (re.compile(r"\[\^[^\]\s]+\]"), ""),                         # the number of a footnote
     (re.compile(r"`([^`]+)`"), r"\1"),
 ]
-_BLOCK = re.compile(r"^\s*(?::::.*|</?details>)\s*$", re.I)
+_BLOCK = re.compile(r"^\s*(?::::.*|</?details>|-{3,}|\*{3,}|_{3,})\s*$", re.I)
 _TAGS = re.compile(r"</?(?:details|summary)>", re.I)
 TAG = re.compile(r"(?:(?<=\s)|^)#([^\W\d_][\w\-/]{0,40})", re.UNICODE)
 CHECK = re.compile(r"^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$")
@@ -40,9 +41,12 @@ def plain(line):
 
 
 def lines_outside_code(content):
-    """(index, line) of the lines that are not inside a ``` block."""
+    """(index, line) of the lines that are not inside a ``` block, nor in the metadata of the file."""
     inside = False
+    head = (content or "")[:comments.front(content)].count("\n")
     for i, line in enumerate((content or "").split("\n")):
+        if i < head:                                          # the metadata of the file
+            continue
         if FENCE.match(line):
             inside = not inside
             continue
@@ -52,7 +56,7 @@ def lines_outside_code(content):
 
 def title_of(content):
     """The first line with words in it, without its marks ("# Courses" → "Courses")."""
-    for line in (content or "").split("\n"):
+    for line in (content or "")[comments.front(content):].split("\n"):
         text = plain(line)
         if text:
             return text[:TITLE_MAX].strip()
@@ -77,6 +81,12 @@ def preview(content, limit=160):
 
 
 def tags(content):
+    """The #tags of a note (see _tags), kept: a list asks for them again at every redraw"""
+    return list(_tags(content))
+
+
+@lru_cache(maxsize=512)
+def _tags(content):
     """The #tags of a note, without the # and in lower case, each once (headings are not tags: "# Titre")."""
     found = []
     for _i, line in lines_outside_code(content):
@@ -167,12 +177,17 @@ def remove_tag(content, tag):
 
 def read(content):
     """The text as one reads it, without the comments of its margin (what is printed, sent, given to Ornis)."""
-    return comments.without_refs(comments.split(content)[0])
+    return comments.bare(content)
+
+
+def carry(before, after):
+    """What Ornis wrote in place of a note or of a passage, with the metadata and the comments it was not shown."""
+    return comments.carry(before, after, lambda line: re.findall(r"[^\W_]+", plain(line).lower()))
 
 
 def body(content):
     """The text after the title."""
-    lines = (content or "").split("\n")
+    lines = (content or "")[comments.front(content):].split("\n")
     for i, line in enumerate(lines):
         if plain(line):
             return "\n".join(lines[i + 1:]).lstrip("\n")
@@ -183,9 +198,10 @@ def add_tag(content, tag):
     """#tag at the end of the note (on its line of tags when it has one)."""
     if tag.lower() in tags(content):
         return content
-    text = (content or "").rstrip()
+    text, tail = comments.split(content)                  # the threads of its comments stay the end of the file
+    text = text.rstrip()
     last = text.split("\n")[-1]
-    return text + (" #" if re.fullmatch(r"(#[^\W\d_][\w\-/]*\s*)+", last) else "\n\n#") + tag + "\n"
+    return text + (" #" if re.fullmatch(r"(#[^\W\d_][\w\-/]*\s*)+", last) else "\n\n#") + tag + "\n" + ("\n" + tail.lstrip("\n") if tail else "")
 
 
 def said(content):

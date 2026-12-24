@@ -2,12 +2,12 @@
 """Orneos cloud apps in the start menu: one icon (site sprite glyph on its family tile) and one .desktop
 launcher per app, opened through the cloud's single sign-on.
 
-Order and colours follow the cloud rail (nextcloud/apps/orneos/js/orneos.js, css/orneos.css): one colour per group,
-the rail colour of that group — Essentials Klein, Documents vert-de-gris, Organize safran, Photos teal, Tools Prusse,
-Workspace prune (Config::appFamily on the site).
+The list is the one of the « Apps » panel everywhere (design/apps/catalogue.json: names, addresses, families), copied
+beside this file as apps-catalogue.json by tools/apps-panel.py: never edit the copy. One colour per family: Essentials
+Klein, Documents vert-de-gris, Organize safran, Photos teal, Tools Prusse, Workspace prune (Config::appFamily).
 
-The same list goes to usr/share/orneos/apps.json, for the grid of apps of Plume (the cloud apps it has no
-module for open in the browser, signed in), with the icons in usr/share/icons/hicolor/scalable/apps.
+It goes on to usr/share/orneos/apps.json, for the « Apps » panel of Plume (the apps it has no module for open in the
+browser, signed in), with the icons in usr/share/icons/hicolor/scalable/apps.
 
 Usage: apps.py <public_html/assets/img/icons.svg> <dest root>
 """
@@ -15,41 +15,37 @@ import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
 from icons import tile          # the tile shared by every Orneos app icon
 
-CLOUD = "https://app.orneos.eu"
-SSO = CLOUD + "/apps/user_oidc/login/1?redirectUrl="   # Config::cloudLink(), OIDC_PROVIDER_ID = 1
+CATALOGUE = json.loads(Path(__file__).with_name("apps-catalogue.json").read_text(encoding="utf-8"))
+CLOUD_HOST = "app.orneos.eu"
+# the native apps that have their own name on the computer (en / fr / de)
+OWN_NAMES = {"mail": ("Mail", "Courrier", "E-Mail"), "photos": ("Photos", "Photothèque", "Fotos")}
+PANEL_ONLY = ("help", "fitnesshub")          # in Plume's panel, without an entry in the start menu
 
-# group, key, cloud path or full URL, names en / fr / de, family, sprite id when it differs from the key
-APPS = [
-    ("home", "mail", "/apps/mail/", "Mail", "Courrier", "E-Mail", "communicate", None),
-    ("home", "calendar", "/apps/calendar/", "Calendar", "Agenda", "Kalender", "communicate", None),
-    ("home", "meet", "/apps/spreed/", "Meet", "Meet", "Meet", "communicate", None),
-    ("home", "contacts", "/apps/contacts/", "Contacts", "Contacts", "Kontakte", "communicate", None),
-    ("docs", "office-text", "/apps/office/text-md", "Text", "Texte", "Text", "docs", "notes"),
-    ("docs", "office-docs", "/apps/office/documents", "Docs", "Docs", "Docs", "docs", "files"),
-    ("docs", "office-sheets", "/apps/office/spreadsheets", "Sheets", "Calcul", "Tabellen", "docs", "tables"),
-    ("docs", "office-slides", "/apps/office/presentations", "Slides", "Diapos", "Folien", "docs", "presentation"),
-    ("docs", "office-board", "/apps/office/whiteboard-whiteboard", "Board", "Tableau", "Board", "docs", "whiteboard"),
-    ("docs", "files", "/apps/files/", "Drive", "Drive", "Drive", "docs", None),
-    ("organize", "notes", "/apps/notes/", "Notes", "Notes", "Notizen", "organize", None),
-    ("organize", "tasks", "/apps/tasks/", "Tasks", "Tâches", "Aufgaben", "organize", None),
-    ("organize", "kanban", "/apps/kanban/", "Kanban", "Kanban", "Kanban", "organize", "deck"),
-    ("organize", "appointments", "/apps/appointments/", "Appointments", "Rendez-vous", "Termine", "organize", None),
-    ("organize", "forms", "/apps/forms/", "Forms", "Formulaires", "Formulare", "organize", None),
-    ("organize", "tables", "/apps/tables/", "Spreadsheet", "Tableur", "Tabellen", "organize", None),
-    ("media", "photos", "/apps/photos/", "Photos", "Photothèque", "Fotos", "media", None),
-    ("media", "memories", "/apps/memories/", "Memories", "Souvenirs", "Erinnerungen", "media", None),
-    ("tools", "assistant", "/apps/assistant/", "Ornis", "Ornis", "Ornis", "tools", "ornis"),
-    ("tools", "passwords", "/apps/passwords/", "Passwords", "Mots de passe", "Passwörter", "tools", None),
-    ("tools", "bookmarks", "/apps/bookmarks/", "Favourites", "Favoris", "Favoriten", "tools", None),
-    ("tools", "news", "/apps/news/", "News", "News", "News", "tools", None),
-    ("tools", "analytics", "/apps/analytics/", "Analytics", "Analytics", "Analytics", "tools", None),
-    ("tools", "search", "https://search.orneos.eu/", "Search", "Recherche", "Suche", "tools", None),
-    ("space", "activity", "/apps/activity/", "Activity", "Activité", "Aktivität", "space", None),
-    ("space", "announcements", "/apps/announcementcenter/", "Announcements", "Centre d'annonces", "Ankündigungen", "space", None),
-]
+
+def in_cloud(app):
+    """An app of the cloud (Office's pages included): signed in on the way; Search, Help and the partners are not."""
+    return bool(app["cloud"]) or urlsplit(app["url"]).netloc == CLOUD_HOST
+
+
+def signed(app):
+    """The app at its own address, through the single sign-on of that address (cloud.app_link, the same)."""
+    if not in_cloud(app):
+        return app["url"]
+    at = urlsplit(app["url"])
+    return f"https://{at.netloc}/apps/user_oidc/login/1?redirectUrl={quote(at.path or '/', safe='/')}"
+
+
+def glyph_of(sprite, app):
+    m = re.search(rf'<symbol id="{re.escape(app["icon"])}" viewBox="0 0 24 24">(.*?)</symbol>', sprite, re.S)
+    if not m:
+        sys.exit(f"apps.py: no '{app['icon']}' glyph in the sprite ({app['id']})")
+    glyph = re.sub(r"var\(--meet-accent, [^)]+\)", "#F0A202", m.group(1))  # Meet: the lens of its camera in saffron
+    return re.sub(r"var\(--ai-accent, ([^)]+)\)", r"\1", glyph)            # Qt SVG has no var()
+
 
 # Rail colours of the cloud (css/orneos.css, light theme): tile background, glyph
 FAMILY = {
@@ -128,27 +124,25 @@ def main():
 
     # The launcher sorts apps into the same groups (eu.orneos.launcher/contents/code/families.js).
     families = (Path(__file__).resolve().parent.parent / "files/usr/share/plasma/plasmoids/eu.orneos.launcher/contents/code/families.js").read_text()
-    for group, key, *_ in APPS:
+    listed = [a for a in CATALOGUE["apps"] if a["id"] not in PANEL_ONLY]
+    for group, key in ((a["group"], a["id"]) for a in listed):
         if not re.search(rf'(?:^|[\s{{,])"?{re.escape(key)}"?: "{group}"', families):
             sys.exit(f"apps.py: '{key}' is not in group '{group}' in the launcher's families.js")
     for key in list(PLUME) + list(NATIVE):
         if f'"{key}"' not in families.split("const NATIVE", 1)[1].split("\n", 1)[0]:
             sys.exit(f"apps.py: '{key}' opens on the computer but families.js shows it as a cloud app")
 
-    for group, key, target, en, fr, de, family, glyph_id in APPS:
-        glyph_id = glyph_id or key
-        m = re.search(rf'<symbol id="{glyph_id}" viewBox="0 0 24 24">(.*?)</symbol>', sprite, re.S)
-        if not m:
-            sys.exit(f"apps.py: no '{glyph_id}' glyph in the sprite")
-        bg, fg = FAMILY[family]
-        glyph = re.sub(r"var\(--meet-accent, [^)]+\)", "#F0A202", m.group(1))  # Meet: the lens of its camera in saffron
-        glyph = re.sub(r"var\(--ai-accent, ([^)]+)\)", r"\1", glyph).replace("currentColor", fg)  # Qt SVG has no var()
+    for app in listed:
+        key, group = app["id"], app["group"]
+        en, fr, de = OWN_NAMES.get(key) or (app["names"][lang] for lang in ("en", "fr", "de"))
+        bg, fg = FAMILY[app["family"]]
+        glyph = glyph_of(sprite, app).replace("currentColor", fg)
         (icons / f"eu.orneos.{key}.svg").write_text(tile(bg, glyph, key))
 
         # Mail, calendar and contacts open Courrier, Agenda and Contacts; passwords, notes, tasks and photos open
         # Mots de passe, Notes, Tâches and Photos (all native, same ids as the web shortcuts were: the dock pins follow); the web
         # stays one right-click away. The others open the cloud through the single sign-on.
-        web = target if target.startswith("https://") else SSO + target
+        web = signed(app)
         # in quotes: the « ? » of the sign-on address is a reserved character of Exec (desktop entry spec)
         quoted = '"' + web.replace("%", "%%") + '"'
         native = key in PLUME or key in NATIVE
@@ -235,11 +229,11 @@ Categories=Network;{KIND.get(key, '')}X-Orneos;X-Orneos-{group};
              '<path d="M9.5 13.5h5" stroke="#F0A202"/></g>')
     (icons / "eu.orneos.plume.svg").write_text(tile(FAMILY["communicate"][0], plume, "plume"))
 
-    # the grid of Plume: groups in order, then each app with its names, its address and its family
+    # the « Apps » panel of Plume: the same list as the site's and the cloud's, each app with its drawing
     catalogue = {
-        "groups": [{"key": g, "names": {"en": en, "fr": fr, "de": de}} for g, (en, fr, de) in GROUPS.items()],
-        "apps": [{"key": key, "group": group, "url": target, "family": family, "names": {"en": en, "fr": fr, "de": de}}
-                 for group, key, target, en, fr, de, family, _ in APPS],
+        **{k: CATALOGUE[k] for k in ("search", "default_pins", "groups", "actions")},
+        "apps": [{**{k: v for k, v in app.items() if k != "cloud"}, "cloud": in_cloud(app), "glyph": glyph_of(sprite, app)}
+                 for app in CATALOGUE["apps"]],
     }
     share = root / "usr/share/orneos"
     share.mkdir(parents=True, exist_ok=True)

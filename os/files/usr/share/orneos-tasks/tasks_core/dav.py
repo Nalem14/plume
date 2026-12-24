@@ -1,5 +1,6 @@
 """CalDAV for Tâches (Plume's client, for the lists that hold tasks): discovery, incremental sync (RFC 6578),
-multiget, PUT and DELETE, and the lists themselves (MKCALENDAR, PROPPATCH).
+multiget, PUT, MOVE and DELETE, the lists themselves (MKCALENDAR, PROPPATCH), their members and public link, the trash, and
+the events of the agendas (for the day and the week).
 
 One keep-alive HTTPS connection per client (a TLS handshake per request would cost more than the
 requests themselves). Calls run on the sync worker thread, never on the UI thread.
@@ -9,6 +10,9 @@ import ssl
 import urllib.parse
 import xml.etree.ElementTree as ET
 from base64 import b64encode
+from datetime import datetime, timezone
+
+from tasks_core import todo
 
 D, C, CARD, CS, APPLE, OC, NC = (
     "DAV:", "urn:ietf:params:xml:ns:caldav", "urn:ietf:params:xml:ns:carddav", "http://calendarserver.org/ns/",
@@ -16,12 +20,15 @@ D, C, CARD, CS, APPLE, OC, NC = (
 XMLNS = (f'xmlns:d="{D}" xmlns:c="{C}" xmlns:card="{CARD}" xmlns:cs="{CS}" xmlns:a="{APPLE}" '
          f'xmlns:oc="{OC}" xmlns:nc="{NC}"')
 BATCH = 50
+# a list without a colour gets one from its address, the same as on the web
+PALETTE = ("#4F72E8", "#2F9D86", "#B0559D", "#3A93B5", "#F0A202", "#D9512F")
 
 
 class DavError(Exception):
     def __init__(self, status, message=""):
         super().__init__(f"{status} {message}".strip())
         self.status = status
+        self.full = status == 403 and message == "MKCALENDAR"    # the cloud keeps 30 agendas and lists for an account, the trash counted
 
 
 def q(ns, tag):
@@ -41,6 +48,7 @@ class Client:
         self.user = user
         self._auth = "Basic " + b64encode(f"{user}:{password}".encode()).decode()
         self._timeout = timeout
+        self.keep_days = 0                 # how long the trash keeps a list or a task, read with the lists
         self._conn = None
 
     # ---- transport ----------------------------------------------------------------------------------
@@ -120,14 +128,16 @@ class Client:
         return calendars, books
 
     def collections(self, home, kind="tasks"):
-        """The calendars that hold tasks (VTODO) under home."""
+        """The calendars that hold tasks (VTODO) under home. Read at the same time: `agendas`, the ones that hold events
+        ([{href, uri, name, color, enabled}]), and `trashed`, the lists in the trash ([{href, name, color, at}])."""
         body = (f'<d:propfind {XMLNS}><d:prop><d:resourcetype/><d:displayname/><a:calendar-color/><a:calendar-order/>'
                 '<c:supported-calendar-component-set/><d:sync-token/><cs:getctag/><d:current-user-privilege-set/>'
-                '<oc:owner-principal/><nc:owner-displayname/><cs:source/></d:prop></d:propfind>')
+                '<oc:owner-principal/><nc:owner-displayname/><cs:source/><oc:calendar-enabled/><oc:invite/><cs:publish-url/>'
+                '<nc:deleted-at/><nc:trash-bin-retention-duration/></d:prop></d:propfind>')
         status, doc = self._xml("PROPFIND", home, body, "1")
         if doc is None:
             raise DavError(status, "PROPFIND collections")
-        found = []
+        found, self.agendas, self.trashed = [], [], []
         home_path = self.path(home).rstrip("/")
         for resp in doc.findall(q(D, "response")):
             href = (resp.findtext(q(D, "href")) or "").strip()
@@ -138,14 +148,26 @@ class Client:
                 if "200" in (propstat.findtext(q(D, "status")) or ""):
                     for prop in propstat.find(q(D, "prop")) or []:
                         props[prop.tag] = prop
+            kept = text(props.get(q(NC, "trash-bin-retention-duration")))
+            if kept.isdigit():
+                self.keep_days = round(int(kept) / 86400)
             rtype = props.get(q(D, "resourcetype"))
             types = {child.tag for child in rtype} if rtype is not None else set()
             subscribed = q(CS, "subscribed") in types
-            if q(C, "calendar") not in types or subscribed:
-                continue
+            href = href if href.endswith("/") else href + "/"
+            uri = urllib.parse.unquote(href.rstrip("/").split("/")[-1])
+            name, color = text(props.get(q(D, "displayname"))) or uri, (text(props.get(q(APPLE, "calendar-color"))) or "")[:7]
+            color = color or PALETTE[sum(map(ord, uri)) % len(PALETTE)]
             comps = props.get(q(C, "supported-calendar-component-set"))
             names = {comp.get("name") for comp in comps} if comps is not None else {"VEVENT"}
-            if "VTODO" not in names:
+            if q(NC, "deleted-calendar") in types:
+                if "VTODO" in names:
+                    self.trashed.append({"href": href, "name": name, "color": color, "at": moment(text(props.get(q(NC, "deleted-at"))))})
+                continue
+            if "VEVENT" in names and (subscribed or q(C, "calendar") in types):
+                self.agendas.append({"href": href, "uri": uri, "name": name, "color": color,
+                                     "enabled": text(props.get(q(OC, "calendar-enabled"))) != "0"})
+            if q(C, "calendar") not in types or subscribed or "VTODO" not in names:
                 continue
             privileges = props.get(q(D, "current-user-privilege-set"))
             granted = {p.tag for p in privileges.iter()} if privileges is not None else {q(D, "write")}
@@ -153,16 +175,21 @@ class Client:
             owner = props.get(q(OC, "owner-principal"))
             owner_text = (owner.text or "").strip() if owner is not None else ""
             shared = bool(owner_text) and owner_text.rstrip("/").split("/")[-1] != self.user
+            owner_uid = urllib.parse.unquote(owner_text.rstrip("/").split("/")[-1])
+            owner_name = text(props.get(q(NC, "owner-displayname"))) if shared else ""
+            if owner_name and name.endswith(f" ({owner_name})"):
+                name = name[:-len(owner_name) - 3]
+            link = props.get(q(CS, "publish-url"))
+            public = "".join(link.itertext()).strip().rstrip("/").rsplit("/", 1)[-1] if link is not None else ""
             found.append({
-                "href": href if href.endswith("/") else href + "/",
-                "name": text(props.get(q(D, "displayname"))) or href.rstrip("/").split("/")[-1],
-                "color": (text(props.get(q(APPLE, "calendar-color"))) or "")[:7],
+                "href": href, "name": name, "color": color,
                 "order": int(text(props.get(q(APPLE, "calendar-order"))) or 0) if (text(props.get(q(APPLE, "calendar-order"))) or "0").lstrip("-").isdigit() else 0,
                 "sync_token": text(props.get(q(D, "sync-token"))),
                 "ctag": text(props.get(q(CS, "getctag"))),
                 "readonly": not writable,
                 "shared": shared,
-                "owner_name": text(props.get(q(NC, "owner-displayname"))) if shared else "",
+                "owner_name": owner_name, "owner_uid": owner_uid if shared else "", "public": public,
+                "shares": [m for m in members(props.get(q(OC, "invite"))) if not (m["type"] == "user" and m["id"] == (owner_uid or self.user))],
                 "events": "VEVENT" in names,
             })
         return found
@@ -256,6 +283,12 @@ class Client:
             raise DavError(status, "GET")
         return headers.get("etag", ""), raw.decode("utf-8", "replace")
 
+    def move(self, href, target):
+        """The object itself goes to another list (a copy and a removal would leave it in the trash)."""
+        status, _, _ = self.request("MOVE", href, None, {"Destination": f"{self.scheme}://{self.host}{self.path(target)}", "Overwrite": "F"})
+        if status not in (201, 204):
+            raise DavError(status, "MOVE")
+
     def make_list(self, home, slug, name, color):
         """A new list (a calendar for tasks only). Returns its href; an existing one of that name is reused."""
         href = self.path(home).rstrip("/") + "/" + slug + "/"
@@ -288,16 +321,7 @@ class Client:
         status, doc = self._xml("PROPFIND", href, f'<d:propfind {XMLNS}><d:prop><oc:invite/></d:prop></d:propfind>', "0")
         if doc is None:
             raise DavError(status, "PROPFIND invite")
-        found = []
-        for user in doc.iter(q(OC, "user")):
-            principal = (user.findtext(q(D, "href")) or "").strip()
-            access = user.find(q(OC, "access"))
-            name = (user.findtext(q(OC, "common-name")) or "").strip()
-            if principal:
-                found.append({"principal": principal.removeprefix("principal:"), "name": name or principal.rstrip("/").split("/")[-1],
-                              "readOnly": access is not None and access.find(q(OC, "read-write")) is None,
-                              "group": "/groups/" in principal})
-        return found
+        return members(doc.find(f".//{q(OC, 'invite')}"))
 
     def share(self, href, principal, read_only):
         access = "" if read_only else "<oc:read-write/>"
@@ -314,6 +338,68 @@ class Client:
         if status not in (200, 204):
             raise DavError(status, "unshare")
 
+    def publish(self, href, on):
+        """The list seen by anyone who has its link. Returns the token of the link, "" once closed."""
+        tag = "publish-calendar" if on else "unpublish-calendar"
+        status, _, _ = self.request("POST", href, f'<?xml version="1.0" encoding="utf-8"?><cs:{tag} {XMLNS}/>',
+                                    {"Content-Type": "application/xml; charset=utf-8"})
+        if status not in (200, 202, 204):
+            raise DavError(status, tag)
+        if not on:
+            return ""
+        status, doc = self._xml("PROPFIND", href, f'<d:propfind {XMLNS}><d:prop><cs:publish-url/></d:prop></d:propfind>', "0")
+        link = doc.find(f".//{q(CS, 'publish-url')}") if doc is not None else None
+        return "".join(link.itertext()).strip().rstrip("/").rsplit("/", 1)[-1] if link is not None else ""
+
+    # ---- the trash (the cloud keeps what was deleted some time) ---------------------------------------------------------
+    def trash(self, home):
+        """[{title, href, at, list (a whole list), color, from (its list's uri), done, uid}], the last deleted first."""
+        self.collections(home)
+        out = [{"title": l["name"], "href": l["href"], "at": l["at"], "list": True, "color": l["color"], "from": "", "done": False, "uid": ""}
+               for l in self.trashed]
+        body = (f'<c:calendar-query {XMLNS}><d:prop><c:calendar-data/><d:getetag/><nc:deleted-at/><nc:calendar-uri/><nc:source-calendar-uri/></d:prop>'
+                '<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VTODO"/></c:comp-filter></c:filter></c:calendar-query>')
+        status, doc = self._xml("REPORT", self.path(home).rstrip("/") + "/trashbin/objects", body, "1")
+        for resp in doc.findall(q(D, "response")) if doc is not None else []:
+            task = todo.index(resp.findtext(f".//{q(C, 'calendar-data')}") or "")
+            if task:
+                out.append({"title": task["title"], "href": (resp.findtext(q(D, "href")) or "").strip(), "list": False, "color": "",
+                            "at": moment(resp.findtext(f".//{q(NC, 'deleted-at')}") or ""), "done": task["done"], "uid": task["uid"],
+                            "from": resp.findtext(f".//{q(NC, 'calendar-uri')}") or resp.findtext(f".//{q(NC, 'source-calendar-uri')}") or ""})
+        return sorted(out, key=lambda x: -x["at"])
+
+    def restore(self, home, href):
+        status, _, _ = self.request("MOVE", href, None, {"Destination": f"{self.scheme}://{self.host}{self.path(home).rstrip('/')}/trashbin/restore/file"})
+        if status not in (201, 204):
+            raise DavError(status, "restore")
+
+    def purge(self, href, is_list=False):
+        """Gone for good."""
+        status, _, _ = self.request("DELETE", href, None, {"X-NC-CalDAV-No-Trashbin": "1"} if is_list else {})
+        if status not in (200, 204, 404):
+            raise DavError(status, "purge")
+
+    # ---- the agenda ------------------------------------------------------------------------------------------------------
+    def events(self, agendas, start, end):
+        """The events of these agendas between two moments (epoch), repeated ones written out: todo.events with `cal`, the
+        agenda's address. One that cannot be read (a broken subscription) does not hide the others."""
+        def utc(at):
+            return datetime.fromtimestamp(at, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        body = (f'<c:calendar-query {XMLNS}><d:prop><c:calendar-data><c:expand start="{utc(start)}" end="{utc(end)}"/></c:calendar-data></d:prop>'
+                f'<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="{utc(start)}" end="{utc(end)}"/>'
+                '</c:comp-filter></c:comp-filter></c:filter></c:calendar-query>')
+        out, seen = [], set()
+        for agenda in agendas:
+            _, doc = self._xml("REPORT", agenda["href"], body, "1")
+            for node in doc.iter(q(C, "calendar-data")) if doc is not None else []:
+                for e in todo.events(node.text or ""):
+                    key = (e["uid"], e["start_ts"])
+                    if key in seen or e["start_ts"] >= end or (e["end_ts"] <= start and e["start_ts"] < start):
+                        continue
+                    seen.add(key)
+                    out.append({**e, "cal": agenda["uri"]})
+        return sorted(out, key=lambda e: (e["start_ts"], -e["end_ts"]))
+
     def delete(self, href, etag=None):
         headers = {"If-Match": etag} if etag else {}
         status, _, _ = self.request("DELETE", href, None, headers)
@@ -323,6 +409,29 @@ class Client:
 
 def prefix(ns):
     return {D: "d", C: "c", CARD: "card", CS: "cs", APPLE: "a", OC: "oc", NC: "nc"}[ns]
+
+
+def members(invite):
+    """[{principal, type (user, group, circle), id, name, readOnly, group}] of who a list is shared with."""
+    found = []
+    for user in invite.iter(q(OC, "user")) if invite is not None else []:
+        principal = (user.findtext(q(D, "href")) or "").strip().removeprefix("principal:")
+        kind, _, ref = principal.strip("/").removeprefix("principals/").partition("/")
+        access = user.find(q(OC, "access"))
+        if ref:
+            ref = urllib.parse.unquote_plus(ref)
+            found.append({"principal": principal, "type": kind.removesuffix("s"), "id": ref, "group": kind != "users",
+                          "name": (user.findtext(q(OC, "common-name")) or "").strip() or ref,
+                          "readOnly": access is not None and access.find(q(OC, "read-write")) is None})
+    return found
+
+
+def moment(value):
+    """« 2026-12-23T10:00:00+01:00 » → seconds, 0 for anything else."""
+    try:
+        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        return 0
 
 
 def text(node):

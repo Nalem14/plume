@@ -17,7 +17,7 @@ from urllib.parse import quote
 from PySide6.QtCore import Property, QObject, Qt, Signal, Slot
 
 import cloud
-from notes_core import markdown
+from notes_core import comments, markdown
 
 TASK = "core:text2text:chat"
 LIMIT = 14000
@@ -160,6 +160,9 @@ class Ornis(QObject):
         write {ask} | voice, and for a passage (part: true) rephrase and free {ask} too. data.text: the note, or the passage."""
         data = {k: (v.toVariant() if hasattr(v, "toVariant") else v) for k, v in dict(data).items()}
         again = bool(data.pop("again", False))                  # « Refaire »: another answer, not the one kept
+        for part in ("text", "before"):
+            if data.get(part):
+                data[part] = comments.bare(str(data[part]))
         text = str(data.get("text") or "")
         if len(text) > LIMIT:
             # the answer takes the place of the text: cut, the end of the note would go with it
@@ -299,6 +302,11 @@ class Ornis(QObject):
         if status not in (200, 100) or not isinstance(said, dict):
             raise _Refused(429 if status == 402 else status)
         return str(said.get("text") or "").strip()
+
+    @Slot(str, str, result=str)
+    def carried(self, before, after):
+        """What Ornis wrote in place of this text, with its comments and its metadata"""
+        return markdown.carry(before, after)
 
     @Slot(str, result=int)
     def photo(self, path):

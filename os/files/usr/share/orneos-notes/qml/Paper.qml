@@ -15,7 +15,7 @@ Item {
         area.layoutTick; note.tables
         if (step <= 0 || kind === "plain") return []
         const at = pos => area.positionToRectangle(Math.min(pos, area.length)).y, out = []
-        const first = area.text.indexOf("\n")
+        const first = area.text.indexOf("\n", note.bodyStart())
         let from = first < 0 ? area.height : at(first + 1)
         for (const t of note.tables) {
             const top = at(t.pos)

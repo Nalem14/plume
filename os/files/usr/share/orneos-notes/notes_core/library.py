@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QMimeData, QObject, Property, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QFont, QGuiApplication, QImage, QPageSize, QPdfWriter, QTextDocument
 from PySide6.QtNetwork import QNetworkInformation
 
@@ -30,7 +30,7 @@ import cloud
 import system
 import links
 from dragguard import DragGuard
-from notes_core import comments, markdown
+from notes_core import comments, markdown, page
 from notes_core.api import Api, ApiError
 from notes_core.merge import merge
 from notes_core.store import Store
@@ -67,6 +67,7 @@ class Library(QObject):
     done = Signal(str, bool, str)    # what, ok, message
     sharesChanged = Signal(str)      # the people a note is shared with (its key)
     recipientsReady = Signal("QVariantList")
+    peopleFound = Signal(str, "QVariantList")        # what was typed after « @ », who the cloud knows under that name
     versionsReady = Signal(str, "QVariantList")      # a note's earlier versions (its key)
     imageReady = Signal(str, str)                    # a note, an image of it on this computer
     versionReady = Signal(str, str, str)             # key, version, its text
@@ -290,6 +291,9 @@ class Library(QObject):
         for key, note in self._notes.items():
             if key in before and before[key] != note["content"]:
                 self.noteUpdated.emit(key)
+        self._settle_links()
+        if not error:
+            self._tell_mentions()
         if self._folder == "trash" and not error:
             self.loadTrash()
         if (self._sharing is None or self._folder == "shared") and not error:
@@ -297,6 +301,44 @@ class Library(QObject):
         if self._queued:
             self._queued = False
             self.refresh()
+
+    @Slot(str, str)
+    def mentioned(self, key, uid):
+        """Someone named in a note (« @ »): told as the web does, once what one writes is in the cloud."""
+        waiting = [m for m in self._app.pref("mentions") if m != [key, uid]]
+        self._app.setPref("mentions", waiting + [[key, uid]])
+
+    def _tell_mentions(self):
+        waiting = self._app.pref("mentions")
+        if not waiting:
+            return
+        later, now = [], []
+        for key, uid in waiting:
+            n = self._notes.get(key)
+            if n is None or f"(mention://user/{urllib.parse.quote(uid, safe='')})" not in n["content"]:
+                continue                                    # taken back meanwhile
+            (now if n["rid"] else later).append([key, uid])
+        self._app.setPref("mentions", later)
+        for key, uid in now:
+            rid = self._notes[key]["rid"]
+            self._job("mention", lambda api, r=rid, u=uid: api.mine("POST", f"/notes/{int(r)}/mention", {"user": u}), quiet=True)
+
+    def _settle_links(self):
+        """A note linked before the cloud had it (« [[ » and its « Créer la note », or offline) is named by its key here: now
+        that it has its number, by its address, which opens everywhere."""
+        known = {n["key"]: n["rid"] for n in self._notes.values() if n["rid"]}
+        for n in list(self._notes.values()):
+            if "orneos://note/" not in n["content"] or n["readonly"]:
+                continue
+            def address(m):
+                rid = known.get(m.group(1))
+                return links.note_url(self._server(), rid, "", urllib.parse.unquote(m.group(2) or "")) if rid else m.group(0)
+            text = re.sub(r"orneos://note/([\w-]+)(?:\?at=([^\s)]*))?(?=\))", address, n["content"])
+            if text != n["content"]:
+                self._store.edit(n["key"], content=text)
+                self._reload()
+                self.noteUpdated.emit(n["key"])
+                self._soon.start()
 
     def shutdown(self):
         if self._store is not None and self._store.pending_count() and self._online:
@@ -439,8 +481,11 @@ class Library(QObject):
     def _section(self, n, sort):
         if n["favorite"]:
             return "pinned", self._app.t["pinned"]
-        if not self._app.pref("group_dates") or sort == "title":
+        if not self._app.pref("group_dates"):
             return "notes", self._app.t["notes"]
+        if sort == "title":
+            letter = self._letter(n)
+            return "l" + letter, letter
         stamp = n["created"] if sort == "created" else n["modified"]
         day = datetime.fromtimestamp(stamp or 0).date()
         today = date.today()
@@ -457,6 +502,12 @@ class Library(QObject):
         if day.year == today.year:
             return f"m{day.month:02d}", months[day.month - 1].capitalize()
         return f"y{day.year}", str(day.year)
+
+    @staticmethod
+    def _letter(n):
+        """The letter a note is filed under (É under E), « # » for what starts with a digit or a sign."""
+        first = fold(re.sub(r"^[\W_]+", "", markdown.title_of(n["content"]) or n["title"]))[:1]
+        return first.upper() if first.isalpha() else "#"
 
     def _thumb(self, n):
         for _alt, ref in markdown.images(n["content"]):
@@ -495,7 +546,8 @@ class Library(QObject):
         chosen = [n for n in self._notes.values() if self._in(n, folder)
                   and (not words or all(w in fold(n["content"] + " " + n["category"]) for w in words))]
         if sort == "title":
-            chosen.sort(key=lambda n: fold(markdown.title_of(n["content"]) or n["title"]))
+            by_letter = bool(self._app.pref("group_dates")) and not words
+            chosen.sort(key=lambda n: (self._letter(n) if by_letter else "", re.sub(r"^[\W_]+", "", fold(markdown.title_of(n["content"]) or n["title"]))))
         else:
             chosen.sort(key=lambda n: -(n["created"] if sort == "created" else n["modified"]))
         if not words:
@@ -931,9 +983,15 @@ class Library(QObject):
                     for k in local:
                         self._store.db.execute("DELETE FROM notes WHERE key = ?", (k,))
             self._job("purge", job, lambda _r: (self._reload(), self.loadTrash()), undo=self.loadTrash)
-        for href in hrefs:
-            self._job("purge", lambda api, h=href: api.purge(h), lambda _r: None, undo=self.loadTrash)
+        if hrefs:
+            self._job("purge", lambda api: [api.purge(href) for href in hrefs], undo=self.loadTrash)
         self._rebuild()
+        self.trashChanged.emit()
+
+    @Slot()
+    def emptyTrash(self):
+        """« Vider »: everything « Récemment supprimées » shows, for good (the notes only: the rest of the cloud's trash stays)."""
+        self.purge([row["key"] for row in self._trash_rows()])
 
     @staticmethod
     def _trash_item(n, trash, notes_path):
@@ -1025,6 +1083,45 @@ class Library(QObject):
                             "title": markdown.title_of(n["content"]) or self._app.t["untitled"]})
         return out
 
+    @Slot(str, str)
+    def copyLine(self, key, line):
+        """The link to a line of the note: it opens there, here and on the web."""
+        n = self._notes.get(key)
+        if n and line:
+            QGuiApplication.clipboard().setText(links.note_url(self._server(), n["rid"], key, line))
+            self._app.toast.emit(self._app.t["link_copied"])
+
+    @Slot(str, result=str)
+    def noteLink(self, key):
+        """A note as Markdown, for « [[ »: its title, linked."""
+        found = self._note_links([key])
+        return links.markdown(found[0]) if found else ""
+
+    @Slot(str, str, result="QVariantList")
+    def named(self, words, but):
+        """The notes « [[ » proposes: those whose title or text has the words, the titles first; the latest when nothing is
+        typed. [{key, title, folder}]."""
+        said = fold(words).split()
+        found = []
+        for n in self._notes.values():
+            if n["key"] == but or not n["content"].strip():
+                continue
+            title = markdown.title_of(n["content"]) or n["title"]
+            if all(w in fold(title) for w in said):
+                found.append((0, -n["modified"], n["key"], title, n["category"]))
+            elif all(w in fold(n["content"]) for w in said):
+                found.append((1, -n["modified"], n["key"], title, n["category"]))
+        return [{"key": key, "title": title or self._app.t["untitled"], "folder": folder.replace("/", " › ")} for _r, _m, key, title, folder in sorted(found)[:8]]
+
+    @Slot(str, str, result=str)
+    def createNamed(self, title, beside):
+        """« Créer la note « … » » of « [[ »: made in the folder of the note one writes in, which stays open. Its key."""
+        if self._store is None or not title.strip():
+            return ""
+        key = self._store.create("# " + title.strip() + "\n", (self._notes.get(beside) or {}).get("category") or "")
+        self._changed_here()
+        return key
+
     @Slot("QVariantList", result="QVariantMap")
     def dragData(self, keys):
         """A dragged note: its key for the sidebar's folders, a link for another note, Tâches or anything else."""
@@ -1079,7 +1176,9 @@ class Library(QObject):
         """A link of the note: a note opens here, a mail in Plume, a task in Tâches, anything else in the browser."""
         kind, ref = links.parse(url)
         if kind == "note" and self.resolve(ref):
-            self._app.showRequested.emit(ref)
+            self._app.showNote(ref, links.note_line(url))
+        elif url.startswith("mention:"):
+            return                                # a person: nothing to open
         elif kind:
             links.open_link(url)
         else:
@@ -1088,6 +1187,30 @@ class Library(QObject):
     @Slot(str, result="QVariantList")
     def linkCandidates(self, query):
         return links.search(query, self._server())
+
+    PIECE = "application/x-orneos-note-piece"
+
+    @Slot(str, str)
+    def copyPiece(self, key, text):
+        """Words of a note, copied or cut: without the marks of its comments, which only this note takes back (a line moved)."""
+        data = QMimeData()
+        data.setText(comments.without_refs(text))
+        if data.text() != text:
+            data.setData(self.PIECE, QByteArray((key + "\n" + text).encode()))
+        QGuiApplication.clipboard().setMimeData(data)
+
+    @Slot(str, result=str)
+    def pastePiece(self, key):
+        data = QGuiApplication.clipboard().mimeData()
+        if data is None or not data.hasFormat(self.PIECE):
+            return ""
+        note, _, text = bytes(data.data(self.PIECE).data()).decode("utf-8", "replace").partition("\n")
+        return text if note == key else ""
+
+    @Slot(str)
+    def copyText(self, text):
+        """A block of code, as it is."""
+        QGuiApplication.clipboard().setText(text)
 
     @Slot(str, result=str)
     def pasteImage(self, key):
@@ -1307,6 +1430,21 @@ class Library(QObject):
         self._job("recipients", find, lambda rows: self.recipientsReady.emit(
             [r for r in rows if (r["type"], r["with"]) not in taken and not (r["type"] == 0 and r["with"] == me)]), quiet=True)
 
+    @Slot(str, str, result="QVariantList")
+    def people(self, key, typed):
+        """Who « @ » proposes: the people the note is shared with, at once; then (peopleFound) those the cloud knows by this
+        name (it only gives an exact one: AGENTS.md, « Groupes »). [{id, name}]"""
+        me, said = (self._app.account() or ("", ""))[1], fold(typed)
+        got = [{"id": r["with"], "name": r["name"]} for r in self.shares(key) if r["type"] == 0]
+        owner = (self._sharing[1] if self._sharing else {}).get(int((self._notes.get(key) or {}).get("rid") or 0)) or {}
+        if owner.get("uid"):
+            got.insert(0, {"id": owner["uid"], "name": owner["owner"] or owner["uid"]})
+        if len(typed.strip()) >= 2 and self._online:
+            def then(rows):
+                self.peopleFound.emit(typed, [{"id": r["with"], "name": r["name"]} for r in rows if r["type"] == 0 and r["with"] != me])
+            self._job("people", lambda api: api.sharees(typed.strip()), then, quiet=True)
+        return [p for p in got if p["id"] != me and (said in fold(p["name"]) or said in fold(p["id"]))][:8]
+
     @Slot(str, int, str, str, bool)
     def shareWith(self, key, share_type, share_with, name, editable):
         """Shown at once under « Partagée avec »; the cloud follows (a refusal comes back in a dialog)."""
@@ -1378,9 +1516,61 @@ class Library(QObject):
         folder = Path.home() / ("Documents" if (Path.home() / "Documents").is_dir() else "")
         return str(folder / title)
 
+    def _title(self, n):
+        return markdown.title_of(n["content"]) or n["title"] or self._app.t["untitled"]
+
+    def _pictures(self, n, word=False):
+        """The images of a note kept on this computer, for page.py: {address: (bytes, type, width, height)}; word: as PNG when
+        they are neither a PNG nor a JPEG (Word reads no other everywhere)."""
+        out = {}
+        for _alt, ref in markdown.images(n["content"]):
+            found = self._local_attachment(n, ref) if markdown.is_attachment(ref) else None
+            if found is None or ref in out:
+                continue
+            data, kind = Path(found).read_bytes(), mimetypes.guess_type(urllib.parse.unquote(ref))[0] or "image/png"
+            image = QImage.fromData(data)
+            if word and kind not in ("image/png", "image/jpeg") and not image.isNull():
+                packed = QByteArray()
+                buffer = QBuffer(packed)
+                buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+                image.save(buffer, "PNG")
+                data, kind = packed.data(), "image/png"
+            out[ref] = (data, kind, image.width(), image.height())
+        return out
+
+    def _with_pictures(self, key, then):
+        """then() once the images of the note are on this computer (read from the cloud when they never were); those that
+        cannot be read are left out."""
+        n = self._notes.get(key)
+        missing = [ref for _alt, ref in markdown.images(n["content"]) if markdown.is_attachment(ref) and self._local_attachment(n, ref) is None] if n else []
+        if not missing or not n["rid"] or not self._online:
+            then()
+            return
+
+        def fetch(api):
+            for ref in missing:
+                try:
+                    data = api.attachment(n["rid"], urllib.parse.unquote(ref))
+                except ApiError as error:
+                    if error.status == 0:
+                        return
+                    continue
+                target = self._cache_path(n["rid"], ref)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+        self._job("export", fetch, lambda _r: then(), quiet=True, undo=then)
+
+    @Slot(str, str)
+    def export(self, key, path):
+        """« Exporter »: the kind of file is that of its name. Says when it is done."""
+        def write():
+            ok = self.exportFile(key, path)
+            self.done.emit("export", ok, self._app.t["exported" if ok else "export_failed"])
+        self._with_pictures(key, write)
+
     @Slot(str, str, result=bool)
     def exportFile(self, key, path):
-        """A note as Markdown (.md, the cloud's own file) or as PDF, with its images."""
+        """A note as Markdown (.md, the cloud's own file), as PDF, as a web page (.html) or for Word (.docx), with its images."""
         n = self._notes.get(key)
         path = QUrl(path).toLocalFile() if path.startswith("file:") else path
         if not n or not path:
@@ -1403,6 +1593,10 @@ class Library(QObject):
                 writer.setCreator("Orneos Notes")
                 doc.setPageSize(writer.pageLayout().paintRectPixels(144).size().toSizeF())
                 doc.print_(writer)
+            elif path.lower().endswith((".html", ".htm")):
+                Path(path).write_text(page.page(n["content"], self._title(n), self._app.lang, self._pictures(n)), encoding="utf-8")
+            elif path.lower().endswith(".docx"):
+                Path(path).write_bytes(page.word(n["content"], self._title(n), self._pictures(n, word=True)))
             else:
                 Path(path).write_text(n["content"], encoding="utf-8")
             return True
@@ -1425,12 +1619,13 @@ class Library(QObject):
 
     # ---- notes that link to this one -------------------------------------------------------------------------
     def _backlinks(self, n):
-        marks = ["orneos://note/" + n["key"]]
+        mark = "orneos://note/" + re.escape(n["key"]) + r"(?![\w-])"
         if n["rid"]:
-            marks += [f"/apps/notes/note/{int(n['rid'])})", f"/apps/notes/#/note/{int(n['rid'])})"]
+            mark += rf"|(?:/apps/notes/(?:#/)?note|/apps/orneos_notes/n|notes\.orneos\.eu/n)/{int(n['rid'])}(?!\d)"
+        mark = re.compile(mark)
         out = []
         for other in self._notes.values():
-            if other["key"] != n["key"] and any(m in other["content"] for m in marks):
+            if other["key"] != n["key"] and mark.search(other["content"]):
                 out.append({"key": other["key"], "title": markdown.title_of(other["content"]) or self._app.t["untitled"],
                             "modified": other["modified"]})
         return sorted(out, key=lambda x: -x["modified"])[:12]
@@ -1631,10 +1826,13 @@ class Library(QObject):
         for old in folder.glob("*.pdf"):
             old.unlink(missing_ok=True)
         path = folder / (Path(self.exportName(key)).name + ".pdf")
-        if self.exportFile(key, str(path)):
-            self._app.openFile(str(path))
-        else:
-            self.done.emit("print", False, self._app.t["export_failed"])
+
+        def write():
+            if self.exportFile(key, str(path)):
+                self._app.openFile(str(path))
+            else:
+                self.done.emit("print", False, self._app.t["export_failed"])
+        self._with_pictures(key, write)
 
     # ---- attachments: open, save, copy -----------------------------------------------------------------------------
     def _with_attachment(self, key, ref, then):
@@ -1711,20 +1909,27 @@ class Library(QObject):
         return (text.replace("{date}", self._app._day(today))
                 .replace("{time}", today.strftime("%H:%M")))
 
+    def _template(self, template):
+        """What a template says, its {date} and {time} filled in."""
+        if template.startswith("builtin:"):
+            return self._fill(self._app.t.get("template_" + template[8:] + "_text", ""))
+        n = self._notes.get(template)
+        return self._fill(comments.without_refs(comments.split(n["content"])[0])) if n else ""
+
+    @Slot(str, result=str)
+    def templateText(self, template):
+        """A template put in the note one writes in: without its title."""
+        return markdown.body(self._template(template)).strip()
+
     @Slot(str, result=str)
     def createFrom(self, template):
         """A new note from a template, in the folder shown (never in « Modèles » itself)."""
         if self._store is None:
             return ""
-        if template.startswith("builtin:"):
-            content = self._app.t.get("template_" + template[8:] + "_text", "")
-        else:
-            n = self._notes.get(template)
-            content = n["content"] if n else ""
         folder = self._folder[7:] if self._folder.startswith("folder:") else ""
         if folder == self._template_folder():
             folder = ""
-        key = self._store.create(self._fill(content), folder)
+        key = self._store.create(self._template(template), folder)
         if self._folder not in ("all", "folder:" + folder):
             self._folder = "folder:" + folder
             self.folderChanged.emit()

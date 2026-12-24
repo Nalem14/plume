@@ -84,7 +84,7 @@ class Reach(QObject):
             return ""
         parts = []
         for i, n in enumerate(among):
-            text = comments.split(n["content"])[0]
+            text = comments.without_refs(comments.split(n["content"])[0])
             parts.append(f"## {self._title(n)}\n\n{markdown.body(text).strip()}" if i else text.strip())
         key = self.store.create("\n\n".join(parts) + "\n", among[0]["category"])
         self._notes._changed_here()
@@ -93,7 +93,7 @@ class Reach(QObject):
     @Slot("QVariantList", result=str)
     def together(self, keys):
         """The text of several notes, for Ornis to sum up."""
-        return "\n\n".join(f"# {self._title(n)}\n{markdown.body(comments.split(n['content'])[0])}" for n in self._picked(keys))[:SAID]
+        return "\n\n".join(f"# {self._title(n)}\n{markdown.body(markdown.read(n['content']))}" for n in self._picked(keys))[:SAID]
 
     @Slot("QVariantList", str, result=str)
     def summed(self, keys, answer):
@@ -168,7 +168,7 @@ class Reach(QObject):
         """A copy in the folder « Modèles »."""
         n = self._notes._notes.get(key)
         if n and self.store:
-            self.store.create(comments.split(n["content"])[0], self._notes._template_folder())
+            self.store.create(comments.without_refs(comments.split(n["content"])[0]), self._notes._template_folder())
             self._notes._changed_here()
             self._told(self._app.t["template_made"])
 

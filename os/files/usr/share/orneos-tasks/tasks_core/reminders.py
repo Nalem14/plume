@@ -11,6 +11,7 @@ prints the action chosen), the badge through the Unity launcher API that Plasma'
 the task; the count goes to the tray and the app's icon (badgeChanged).
 """
 import html
+import os
 import subprocess
 import threading
 import time
@@ -18,6 +19,7 @@ from datetime import datetime, timedelta
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
+import cloud
 import system
 
 try:
@@ -57,7 +59,9 @@ class Reminders(QObject):
 
     @Slot()
     def check(self):
-        if not self._app.pref("notify"):
+        rings = bool(self._app.pref("notify"))
+        cloud.tasks_owner(os.getpid() if rings else None)     # the cloud's bell does not say them a second time here
+        if not rings:
             return
         store = self._library.store()
         if store is None:

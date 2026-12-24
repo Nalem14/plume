@@ -1,5 +1,5 @@
 """Plume, the suite: Notes, Tâches, Mots de passe, Ornis, Meet and the Photothèque as modules of the same window, beside
-mail, calendar and contacts. The Photothèque opens from the grid of apps, not from the rail (GRID).
+mail, calendar and contacts. The Photothèque opens from the « Apps » panel, not from the rail (GRID).
 
 Each module is the app itself (its bundle: the same objects and the same view as its own window), made the first
 time it is needed, its view in its own QML context (its "app", "theme"… hide Plume's names of the same kind).
@@ -11,8 +11,6 @@ reminders of the session) is asked to leave them to Plume; an app open in its ow
 the module only offers to bring that window up.
 """
 import importlib
-import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -30,14 +28,9 @@ from plume_core.store import fold
 MODULES = {"meet": ("orneos-meet", "meet_core"), "notes": ("orneos-notes", "notes_core"),
            "tasks": ("orneos-tasks", "tasks_core"), "passwords": ("orneos-passwords", "passwords_core"),
            "ornis": ("orneos-ornis", "ornis_core"), "photos": ("orneos-photos", "photos_core")}
-GRID = ("photos",)                               # modules opened from the grid of apps (the rail keeps the daily ones)
+GRID = ("photos",)                               # modules opened from the « Apps » panel (apps.py) (the rail keeps the daily ones)
 STARTED = ("tasks", "meet", "ornis")             # made with Plume: the reminders, the calls that ring
 BACKGROUND = ("--refresh", "--add", "--add-json", "--agent")
-# written by os/tools/apps.py (PLUME_CATALOGUE: the tests' own)
-CATALOGUE = Path(os.environ.get("PLUME_CATALOGUE") or system.SHARE / "orneos" / "apps.json")
-# cloud apps Plume shows itself: not in the grid (the assistant is the Ornis module)
-SHOWN = {"mail": "mail", "calendar": "calendar", "contacts": "contacts", "notes": "notes", "tasks": "tasks",
-         "passwords": "passwords", "assistant": "ornis", "meet": "meet", "photos": "photos"}
 NATIVE_ICONS = {"photos": "image"}               # the glyph of a module of the grid (Plume's icons.js)
 
 
@@ -108,7 +101,7 @@ class Suite(QObject):
 
     @Property("QVariantList", constant=True)
     def grid(self):
-        """The modules opened from the grid, not the rail: [{key, name, icon, glyph}] (their own window's name)."""
+        """The modules opened from the « Apps » panel, not the rail: [{key, name, icon, glyph}] (their own window's name)."""
         out = []
         for kind in GRID:
             if kind in self._kinds:
@@ -116,26 +109,6 @@ class Suite(QObject):
                 out.append({"key": kind, "name": (getattr(self._plume, "_t", None) or {}).get(kind, kind), "glyph": NATIVE_ICONS.get(kind, "apps"),
                             "icon": QUrl.fromLocalFile(str(icon)).toString() if icon.is_file() else ""})
         return out
-
-    @Property("QVariantList", constant=True)
-    def apps(self):
-        """The grid: [{name, apps: [{key, name, url, icon}]}] by group, from the list of Orneos OS (apps.json)."""
-        try:
-            catalogue = json.loads(CATALOGUE.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        lang = self._plume.lang
-        mine = set(self._plume.modules)
-        icons = system.SHARE / "icons" / "hicolor" / "scalable" / "apps"
-        groups = []
-        for group in catalogue.get("groups", []):
-            apps = [{"key": a["key"], "name": a["names"].get(lang) or a["names"]["en"], "url": a["url"],
-                     "icon": QUrl.fromLocalFile(str(icons / f"eu.orneos.{a['key']}.svg")).toString()}
-                    for a in catalogue.get("apps", [])
-                    if a.get("group") == group["key"] and SHOWN.get(a["key"]) not in mine]
-            if apps:
-                groups.append({"name": group["names"].get(lang) or group["names"]["en"], "apps": apps})
-        return groups
 
     def _set_badge(self, kind, count):
         if self._badges.get(kind) != count:

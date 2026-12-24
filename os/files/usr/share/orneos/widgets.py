@@ -89,6 +89,8 @@ def read_mail(acc):
 
 
 def load_file(name, path):
+    if "plume_core" in str(path) and str(SHARE / "orneos-plume") not in sys.path:
+        sys.path.append(str(SHARE / "orneos-plume"))      # ical.py takes fold() from its own package
     spec = importlib.util.spec_from_loader(name, SourceFileLoader(name, str(path)))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -927,12 +929,28 @@ def add_note(acc, text, folder=""):
 
 
 
+def read_pins(acc, cached=False, wanted=None):
+    """The pinned apps of the account (pins.py), for the launcher: its copy at once, then the cloud's; wanted: the new
+    list, comma separated. Never chosen: the default ones, as in the cloud."""
+    import pins
+    if wanted is not None:
+        before = pins.kept(acc)[0]
+        now = pins.clean(wanted.split(","))
+        pins.keep(acc, now, waiting=True)
+        if pins.send(acc, now) == "refused":
+            pins.keep(acc, before)
+    found = pins.kept(acc)[0] if cached or wanted is not None else pins.read(acc)
+    if found is None:
+        found = json.loads((SHARE / "orneos/apps.json").read_text(encoding="utf-8"))["default_pins"]
+    return {"ready": True, "state": "ready", "pins": found}
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument("kind", choices=("agenda", "tasks", "complete", "mail", "notes", "assistant", "favorites", "team",
                                          "news", "news-catalog", "news-follow", "news-read", "account", "weather", "weather-place",
-                                         "photos", "meet", "files", "deck", "brief", "notes-add"))
+                                         "photos", "meet", "files", "deck", "brief", "notes-add", "pins", "pins-set"))
     parser.add_argument("--start")
     parser.add_argument("--folder", default="")
     parser.add_argument("--days", type=int, default=7)
@@ -941,6 +959,7 @@ def main():
     parser.add_argument("--identity")
     parser.add_argument("--source", default="all")
     parser.add_argument("--unread", action="store_true")
+    parser.add_argument("--cached", action="store_true")
     parser.add_argument("--lang", default="en")
     parser.add_argument("--url", default="")
     parser.add_argument("--address", default="")
@@ -978,6 +997,8 @@ def main():
                 result = read_deck(acc)
             elif args.kind == "brief":
                 result = read_brief(acc)
+            elif args.kind in ("pins", "pins-set"):
+                result = read_pins(acc, args.cached, args.text if args.kind == "pins-set" else None)
             elif args.kind == "photos":
                 result = read_photos(acc, args.source if args.source != "all" else "recent")
             elif args.kind == "account":

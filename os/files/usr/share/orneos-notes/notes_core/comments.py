@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 BLOCK = re.compile(r"^\[\^(comment-[\w-]+)\]:[ \t]*(.*)$")
 REF = re.compile(r"\[\^(comment-[\w-]+)\](?!:)")
 AUTHOR = re.compile(r"^\s*[-*+]\s+(?:@\[((?:\\.|[^\]])*)\]\(mention://user/([^)]*)\)|@(\S[^*]*?))?\s*(?:\*\(([^)]*)\)\*)?\s*$")
+FRONT = re.compile(r"---[ \t]*\n(?:[\s\S]*?\n)?---[ \t]*(?:\n+|$)")
 MENTION = re.compile(r"@\[((?:\\.|[^\]])*)\]\(mention://user/[^)]*\)")
 FENCE = re.compile(r"^\s{0,3}(```|~~~)")
 
@@ -177,3 +178,52 @@ def resolve(content, ref):
 
 def without_refs(text):
     return REF.sub("", text or "")
+
+
+def front(text):
+    """How long the metadata at the head of the file are (--- … ---, kept by the cloud's editor), 0 when there are none."""
+    m = FRONT.match(text or "")
+    return m.end() if m else 0
+
+
+def bare(text):
+    """What Ornis reads of a note: neither the metadata of its file nor the comments of its margin."""
+    body = split(text)[0]
+    return without_refs(body[front(body):])
+
+
+def carry(before, after, words):
+    """The text that replaces a note (or a passage) with the metadata and the comments of the one before: each comment on
+    the line that says most of the same words, after the same ones when they are still there. words(line): a line's words."""
+    body, tail = split(before)
+    head = body[:front(body)]
+    out = after or ""
+    out = without_refs(out[front(out):] if head else out)
+    lines, refs = body[len(head):].split("\n"), []
+    for i, line in enumerate(lines):
+        for m in REF.finditer(line):
+            refs.append((m.group(0), without_refs(line), without_refs(line[:m.start()]), i / len(lines)))
+    if not refs:
+        return head + out
+    to, code, rows, skip = out.split("\n"), False, [], out[:front(out)].count("\n")
+    for i, line in enumerate(to[skip:], skip):
+        if FENCE.match(line):
+            code = not code
+        elif not code and words(line):
+            rows.append((i, words(line)))
+    if not rows:
+        return head + out
+    for ref, line, near, part in reversed(refs):
+        mine = words(line)
+        score, at = max(((sum(w in there for w in mine) / max(len(mine), len(there), 1), -i) for i, there in rows))
+        at = -at if score >= 0.2 else rows[min(len(rows) - 1, int(part * len(rows)))][0]
+        target, pos = to[at], -1
+        for size in (24, 12, 5):
+            some = near[-size:]
+            if pos < 0 and len(some.strip()) > 2 and some in target:
+                pos = target.index(some) + len(some)
+        if pos < 0:
+            pos = len(re.sub(r"\s*\|?\s*$", "", target))
+        to[at] = target[:pos] + ref + target[pos:]
+    out = "\n".join(to)
+    return head + (out.rstrip("\n") + "\n\n" + tail.strip("\n") + "\n" if tail else out)

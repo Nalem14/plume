@@ -6,6 +6,7 @@ other. Change both together (os/tests/notes/coretest.py compares them case by ca
 import re
 import unicodedata
 from datetime import datetime, timedelta
+from functools import lru_cache
 
 MONTHS = [["janvier", "janv", "january", "jan", "januar", "jänner"], ["fevrier", "fevr", "february", "feb", "februar"],
           ["mars", "march", "mar", "marz", "maerz"], ["avril", "avr", "april", "apr"], ["mai", "may"],
@@ -100,6 +101,7 @@ FORMS = [
 ]
 
 
+@lru_cache(maxsize=8192)
 def _flat(text):
     """Lower case, no accent, letter for letter: a place found here is the same place in the text"""
     out = []

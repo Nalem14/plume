@@ -102,6 +102,8 @@ Popup {
         if (searching.running) search()
         run(current)
     }
+    // the words already typed elsewhere (the « Apps » panel, « Chercher plus loin »)
+    function openWith(text) { open(); field.text = text; search() }
     function move(by) { const n = results.length; if (n) current = (current + by + n) % n }
     function run(index) {
         const item = results[index]

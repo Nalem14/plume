@@ -4,7 +4,9 @@ from pathlib import Path
 from module import Bundle
 from notes_core.app import App
 from notes_core.capture import Capture
+from notes_core import spelling
 from notes_core.desk import Desk
+from notes_core.drive import Drive
 from notes_core.editor import EditorHelper
 from notes_core.library import Library
 from notes_core.ornis import Ornis
@@ -27,5 +29,6 @@ def build(qt, quick=False):
             library.refresh()
 
     context = {"app": app, "theme": theme, "notes": library, "desk": desk, "ornis": ornis, "capture": capture,
+               "spell": spelling.build(app), "drive": Drive(app, library),
                "editorHelper": EditorHelper(theme), "quickHelper": EditorHelper(theme), "journalHelper": EditorHelper(theme), "startQuick": quick}
     return Bundle("notes", app, context, QML / "NotesView.qml", QML / "Main.qml", on_active)
