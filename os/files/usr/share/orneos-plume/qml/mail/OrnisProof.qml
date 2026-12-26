@@ -64,7 +64,8 @@ Item {
         if (looks >= most || rules.plain(text).trim().length < 25 || !mailornis.ready || OrnisMail.neverRead(addressees)) return
         looks++
         mine.done = false
-        const d = { uiLang: plume.lang, now: new Date(), to: addressees.map(a => OrnisMail.who(OrnisMail.person(a))).join(", "), subject: mailSubject, text: text, context: writer.context, files: names }
+        const one = OrnisMail.aid("tone") && writer.tone.one ? rules.toneNames(writer.tone.known, writer.tone.one) : {}
+        const d = { uiLang: plume.lang, called: one.said ? one.name : "", now: new Date(), to: addressees.map(a => OrnisMail.who(OrnisMail.person(a))).join(", "), subject: mailSubject, text: text, context: writer.context, files: names }
         mine.request = OrnisMail.ask(rules.proofPrompt(d), 20, answer => {
             mine.found = (rules.parseProof(rules.clean(answer), d) || []).filter(x => x.type !== "meeting" || agenda.clash(x.start, x.end || ""))
             mine.done = true

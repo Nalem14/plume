@@ -373,6 +373,7 @@ ColumnLayout {
     readonly property var reg: chat.region
     readonly property var regGlobal: (reg.regions || {}).global || {}
     readonly property string regCur: reg.region || "eu"
+    readonly property bool regAsk: !!panel.reg.needs_consent || !!panel.reg.needs_tasks_consent
     readonly property bool regShown: !!regGlobal.available || regCur === "global"
     function regWho(providers) {
         return (providers || []).map(p => p.country_name ? p.name + " (" + p.country_name + ")" : p.name).join(", ")
@@ -418,9 +419,9 @@ ColumnLayout {
             }
             Text {
                 textFormat: Text.PlainText
-                visible: !!panel.reg.needs_consent
+                visible: panel.regAsk
                 Layout.fillWidth: true
-                text: app.t.region_consent
+                text: panel.reg.needs_consent ? app.t.region_consent : app.t.region_tasks_consent
                 wrapMode: Text.Wrap
                 font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
                 color: panel.c.saffronInk || panel.c.saffron
@@ -435,7 +436,7 @@ ColumnLayout {
             Accessible.name: app.t.region_title
             onActivated: {
                 const v = currentValue
-                if (v === panel.regCur && !(v === "global" && panel.reg.needs_consent))
+                if (v === panel.regCur && !(v === "global" && panel.regAsk))
                     return
                 if (v === "eu")
                     chat.setRegion("eu", [])

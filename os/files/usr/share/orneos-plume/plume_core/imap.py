@@ -212,6 +212,27 @@ def has_calendar(structure):
     return found
 
 
+_FIRST, _MORE = 1200, 32768         # bytes read of a message for its preview; of a page whose beginning says nothing
+# HTML left in a preview: a tag cut by the end of what was read, the end of a comment
+_LEFT = re.compile(r"(?i)<(?:!|/?(?:html|head|body|meta|title|style|script|table|tbody|tr|td|div|span|p|a|img|br|center|font|link|h[1-6])(?![\w-]))|--+>\s*$")
+# what newsletters put after their first words so that nothing else shows there
+_PADDING = re.compile("(?:[\u034f\u00ad\u200b\u200c\u200e\u200f\u2007\ufeff]\\s*)+(?=\\s|$)")
+
+
+def broken_preview(text):
+    return bool(text and _LEFT.search(text))
+
+
+def _html_words(text):
+    """The words of a page, even cut anywhere: neither its head, its styles, its comments nor a tag without its end"""
+    text = re.sub(r"(?s)<!--.*?(?:-->|$)", " ", text)
+    text = re.sub(r"(?is)<(style|script|head|title)(?![\w-])[^>]*(?:>.*?(?:</\1\s*>|$)|$)", " ", text)
+    text = re.sub(r"(?s)</?[a-zA-Z!][^>]*(?:>|$)", " ", text)
+    text = re.sub(r"--+>", " ", text)
+    import html as html_lib
+    return html_lib.unescape(re.sub(r"&[#\w]{0,8}$", "", text))
+
+
 def decode_preview(raw, encoding, charset, subtype):
     if raw is None:
         return ""
@@ -225,15 +246,16 @@ def decode_preview(raw, encoding, charset, subtype):
             data = base64.b64decode(data[: len(data) - len(data) % 4] or b"")
         elif encoding == "quoted-printable":
             import quopri
-            data = quopri.decodestring(data)
+            data = quopri.decodestring(re.sub(rb"=[0-9A-Fa-f]?$", b"", data))
     except Exception:
         pass
-    text = data.decode(charset if charset else "utf-8", "replace")
-    if subtype == "html":
-        text = re.sub(r"(?is)<(style|script|head)[^>]*>.*?</\1>", " ", text)
-        text = re.sub(r"<[^>]+>", " ", text)
-        import html as html_lib
-        text = html_lib.unescape(text)
+    try:
+        text = data.decode(charset or "utf-8", "replace")
+    except LookupError:                                 # a charset nobody knows
+        text = data.decode("utf-8", "replace")
+    if subtype == "html" or _LEFT.search(text):       # some senders put their page in the plain text too
+        text = _html_words(text)
+    text = _PADDING.sub(" ", text)
     lines = [l for l in text.splitlines() if l.strip() and not l.lstrip().startswith(">")]
     return re.sub(r"\s+", " ", " ".join(lines)).strip().rstrip("\ufffd")[:220]
 
@@ -243,6 +265,8 @@ _RAW_BASE64 = re.compile(r"[A-Za-z0-9+/]{40,}={0,2}( [A-Za-z0-9+/]{4,}={0,2})*")
 
 def repair_preview(text):
     """A preview stored raw by Plume before 1.16.2 (base64 not decoded): decoded as UTF-8 text."""
+    if broken_preview(text):                            # kept before 1.43.2: the sync reads it again (Mail._mend_previews)
+        return re.sub(r"\s+", " ", _html_words(text)).strip()
     if not text or not _RAW_BASE64.fullmatch(text):
         return text
     fixed = decode_preview(text.encode(), "base64", "utf-8", "plain")
@@ -404,6 +428,9 @@ class Connection:
             records = fetch_items(data)
             wanted = {}
             for rec in records:
+                # a flag changed on another device comes among the answers, alone: not a message (an empty line in the list)
+                if not rec.get("UID") or not any(k.startswith("BODY[HEADER") for k in rec):
+                    continue
                 head = next((v for k, v in rec.items() if k.startswith("BODY[HEADER")), b"") or b""
                 msg = email.message_from_bytes(head if isinstance(head, bytes) else head.encode(), policy=policy.default)
                 structure = rec.get("BODYSTRUCTURE")
@@ -448,18 +475,32 @@ class Connection:
         by_part = {}
         for uid, part in wanted.items():
             by_part.setdefault(part, []).append(uid)
-        index = {i["uid"]: i for i in items}
+        index, longer = {i["uid"]: i for i in items}, {}
         for (number, encoding, charset, sub), uids in by_part.items():
             ids = ",".join(str(u) for u in uids)
             try:
-                data = self._ok(self.imap.uid("FETCH", ids, f"(UID BODY.PEEK[{number}]<0.1200>)"), "FETCH preview")
+                data = self._ok(self.imap.uid("FETCH", ids, f"(UID BODY.PEEK[{number}]<0.{_FIRST}>)"), "FETCH preview")
             except MailError:
                 continue
             for rec in fetch_items(data):
                 raw = next((v for k, v in rec.items() if k.startswith("BODY[")), None)
                 uid = int(rec.get("UID") or 0)
                 if uid in index:
-                    index[uid]["preview"] = decode_preview(raw, encoding, charset, sub)
+                    index[uid]["preview"] = said = decode_preview(raw, encoding, charset, sub)
+                    if len(said) < 24 and len(raw or b"") >= _FIRST:
+                        longer.setdefault((number, encoding, charset, sub), []).append(uid)
+        # a page that begins with its styles: its words come later
+        for (number, encoding, charset, sub), uids in longer.items():
+            for at in range(0, len(uids), 20):
+                try:
+                    data = self._ok(self.imap.uid("FETCH", ",".join(str(u) for u in uids[at:at + 20]), f"(UID BODY.PEEK[{number}]<0.{_MORE}>)"), "FETCH preview")
+                except MailError:
+                    break
+                for rec in fetch_items(data):
+                    raw = next((v for k, v in rec.items() if k.startswith("BODY[")), None)
+                    uid = int(rec.get("UID") or 0)
+                    if uid in index:
+                        index[uid]["preview"] = decode_preview(raw, encoding, charset, sub) or index[uid]["preview"]
 
     def message(self, uid):
         """The whole message (bytes), without marking it read."""
@@ -495,7 +536,9 @@ class Connection:
             ids = ",".join(map(str, uids[chunk:chunk + 500]))
             data = self._ok(self.imap.uid("FETCH", ids, "(UID FLAGS)"), "FETCH flags")
             for rec in fetch_items(data):
-                out[int(rec.get("UID") or 0)] = {f.lower() for f in (rec.get("FLAGS") or []) if isinstance(f, str)}
+                if not rec.get("UID"):
+                    continue                # told on its own by the server (read on another device): these lines have no uid
+                out[int(rec["UID"])] = {f.lower() for f in (rec.get("FLAGS") or []) if isinstance(f, str)}
         return out
 
     def flags(self, uids, flag, on):

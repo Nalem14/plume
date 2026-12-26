@@ -123,6 +123,9 @@ QtObject {
     property int toneRevision: 0
     property var few: ({})               // box|key: how many messages there were, not enough (-1: no answer from Ornis)
     property var learning: ({})
+    // the person's names, whatever the mailbox; who a card is about (none for the general tone or a group)
+    function me() { return Array.from(mail.account.identities || []).map(i => ({ label: i.name || "", email: i.email })) }
+    function about(key, label) { return key === "*" || key.indexOf(",") > 0 ? null : { label: label || "", email: key } }
     function cards(box) { toneRevision; return plain(mailornis.tones(box || "orneos")) || {} }
     function now() { return Math.floor(Date.now() / 1000) }
     // reads a few messages sent to `key` (an address, several, "*") and writes the card: done(card), or done(null) with
@@ -136,7 +139,7 @@ QtObject {
             if (texts.length < rules.TONE_MIN) { few[at] = texts.length; end(0, null); return }
             const old = cards(box)[key]
             ask(rules.tonePrompt({ uiLang: plume.lang, wish: more.wish || (old && old.wish) || "", messages: texts }), more.asked ? 90 : 45, answer => {
-                const fresh = rules.parseTone(answer, texts)
+                const fresh = rules.parseTone(answer, texts, me(), about(key, more.label || (old && old.label)))
                 if (!fresh) throw { kind: "unclear" }
                 const card = rules.mergeTone(old, fresh)
                 card.at = now(); card.count = texts.length
@@ -152,7 +155,8 @@ QtObject {
         if (!aid("tone") || !mailornis.ready) return
         const known = cards(box), keys = to.slice(0, 3).map(a => [rules.toneKey([a.email]), a.label === a.email ? "" : a.label])
         const all = rules.toneKey(to.concat(cc).map(a => a.email)), size = all.split(",").length
-        if (size > 1 && size <= 6) keys.push([all, ""])
+        // one person: their own card decides, whoever is in copy
+        if (to.length > 1 && size <= 6) keys.push([all, ""])
         keys.push(["*", ""])
         keys.splice(0, keys.length, ...keys.filter(k => k[0] === "*" || !neverRead(k[0].split(","))))
         let some = false
@@ -169,13 +173,10 @@ QtObject {
         const all = aid("tone") ? cards(box) : {}
         return rules.pickTone(to, cc, all, all["*"] || null, choice || "auto")
     }
-    function toneLines(p, to) {
-        const one = p.who || (to && to.length === 1 ? to[0] : null)
-        return rules.toneLines(p, one ? rules.names(one.label, one.email) : {})
-    }
-    function toneMark(p) { return p ? [p.mode, p.key || "", p.careful ? p.careful.email.toLowerCase() : "", p.plural ? 1 : 0].join("|") : "" }
+    function toneLines(p) { return rules.toneLines(p) }
+    function toneMark(p) { return rules.toneMark(p) }
     function quoted(s) { return rules.quoted(s, plume.lang) }
-    function short_(card) { return [card.address ? quoted(card.address) : "", card.length || ""].filter(x => x).join(", ") }
+    function short_(card) { return rules.toneShort(card, plume.lang) }
     // « Votre ton avec Inès : « tu », court. »
     function toneSaid(p) {
         if (p.mode === "neutral") return t("toneNeutral")
@@ -187,8 +188,8 @@ QtObject {
         return p.careful ? s + " " + t("toneCareful", { n: p.careful.label }) : s
     }
     // the card says {name}: the person reads and writes the first name itself, « (prénom) » when there is none
-    function toneNames(key, label) {
-        const c = key === "*" || key.indexOf(",") > 0 ? {} : rules.names(label, key)
+    function toneNames(key, label, card) {
+        const w = about(key, label), c = w ? rules.toneNames(card, w) : {}
         return [[c.lastname || "(" + t("toneLastName") + ")", "{lastname}"], [c.name || "(" + t("toneFirstName") + ")", "{name}"]]
     }
     function toneShown(v, names) { return names.reduce((s, x) => s.split(x[1]).join(x[0]), String(v || "")) }
@@ -211,7 +212,7 @@ QtObject {
     }
 
     // « 3 850 € », « 10 h »: never cut at the end of a line
-    function whole(s) { return String(s || "").replace(/(\d) (?=\d{3}(?!\d))/g, "$1\u00a0").replace(/(\d) (?=[€$£%h](?![a-zà-ÿ]))/gi, "$1\u00a0") }
+    function whole(s) { return rules.whole(s) }
     function esc(s) { return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
     // light Markdown → rich text with its bold only
     function richBold(md) { return rules.runs(whole(md)).map(r => r.bold ? "<b>" + esc(r.text) + "</b>" : esc(r.text)).join("") }

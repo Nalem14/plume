@@ -265,7 +265,7 @@ class MessageList(QAbstractListModel):
         return self._rows[index.row()].get(ROLES[i]) if 0 <= i < len(ROLES) else None
 
     def set_rows(self, rows):
-        if [r["messageId"] for r in rows] == [r["messageId"] for r in self._rows]:
+        if [(r["messageId"], r["section"]) for r in rows] == [(r["messageId"], r["section"]) for r in self._rows]:
             for i, row in enumerate(rows):
                 if row != self._rows[i]:
                     self._rows[i] = row
@@ -273,13 +273,17 @@ class MessageList(QAbstractListModel):
             return
         # a message came, moved up or left: the other lines stay where they are (a reset would lose the place in a
         # long list and the line the keyboard is on). Another list altogether: all of it again.
-        wanted, had = {r["messageId"] for r in rows}, {r["messageId"] for r in self._rows}
+        # A line whose section changed leaves and comes back: Qt never follows a section in place (« Aujourd'hui » after
+        # midnight, a new favourite: a heading over nothing, or over the lines of another; os/tests/plume/listtest.py).
+        place = {r["messageId"]: r["section"] for r in rows}
+        wanted = set(place)
+        had = {r["messageId"] for r in self._rows if place.get(r["messageId"], r["section"]) == r["section"]}
         if not had or len(wanted & had) * 2 < max(len(wanted), len(had)):
             self.beginResetModel()
             self._rows = list(rows)
             self.endResetModel()
             return
-        self.remove(had - wanted)
+        self.remove({r["messageId"] for r in self._rows} - (wanted & had))
         for i, row in enumerate(rows):
             at = i if i < len(self._rows) and self._rows[i]["messageId"] == row["messageId"] else \
                 self.index_of(row["messageId"]) if row["messageId"] in had else -1
@@ -1471,8 +1475,12 @@ class Mail(QObject):
                 except imap.MailError:
                     stats = {}
             row = local.get(f["path"])
+            total, unseen = stats.get("messages", 0), stats.get("unseen", 0)
+            if row is not None and any(p == f["path"] for p, _uid in set().union(*self._queued(key))):
+                now = self._folder(row["id"]) or row        # read or moved here, not yet on the server: what Plume shows
+                total, unseen = now["total"], now["unseen"]
             values = (f["name"], f["full"], f["role"], f["delimiter"], int(f["noselect"]),
-                      stats.get("uidvalidity", 0), stats.get("messages", 0), stats.get("unseen", 0))
+                      stats.get("uidvalidity", 0), total, unseen)
             if row is not None and tuple(row[c] for c in columns) == values:
                 continue
             changed = True
@@ -1529,20 +1537,30 @@ class Mail(QObject):
         if old:
             states = conn.flag_states(old)
             for uid, flags in states.items():
-                row = cached[uid]
-                if (path, uid) in waiting_flags or (path, "*") in waiting_flags:
+                row = cached.get(uid)
+                if row is None or (path, uid) in waiting_flags or (path, "*") in waiting_flags:
                     continue                    # changed here, the server does not have it yet
                 values = (int("\\seen" in flags), int("\\flagged" in flags), int("\\answered" in flags),
                           imap.tags_of(flags))
                 if values != (row["seen"], row["flagged"], row["answered"], row["tags"]):
-                    updates.append(values + (row["id"],))
+                    updates.append((uid, values + (row["id"],)))
+            # read, starred or tagged here while the server was answering: what Plume shows stays
+            waiting_flags |= self._queued(folder["box"])[0]
+            updates = [] if (path, "*") in waiting_flags else [v for uid, v in updates if (path, uid) not in waiting_flags]
             if updates:
                 self._store.many("UPDATE messages SET seen = ?, flagged = ?, answered = ?, tags = ? WHERE id = ?", updates)
+        mended = self._mend_previews(conn, folder_id, present)
         # read or moved here, not yet on the server: the counts stay what Plume shows
+        unread = set(conn.uids("UNSEEN"))
+        now_flags, now_moved = self._queued(folder["box"])
+        waiting_flags, moved = waiting_flags | now_flags, moved | now_moved
         away = {u for p, u in moved if p == path}
-        unseen = 0 if (path, "*") in waiting_flags | moved else len([u for u in conn.uids("UNSEEN") if u not in away])
+        here = {u for p, u in waiting_flags if p == path and u != "*"}
+        if here:
+            unread = (unread - here) | {r["uid"] for r in self._store.query("SELECT uid FROM messages WHERE folder_id = ? AND seen = 0", (folder_id,)) if r["uid"] in here}
+        unseen = 0 if (path, "*") in waiting_flags | moved else len(unread - away)
         total = 0 if (path, "*") in moved else len([u for u in uids if u not in away])
-        if not (gone or fresh or updates) and (total, unseen) == (folder["total"], folder["unseen"]):
+        if not (gone or fresh or updates or mended) and (total, unseen) == (folder["total"], folder["unseen"]):
             return                      # nothing new (most syncs): the window has nothing to redo
         self._store.execute("UPDATE mail_folders SET total = ?, unseen = ? WHERE id = ?", (total, unseen, folder_id))
         if folder["role"] == "inbox" and fresh:
@@ -1564,6 +1582,19 @@ class Mail(QObject):
             if folder_id == self._folder_id or self._folder_id < 0 or (self._conversations() and fresh):
                 self._reload_list()
         self._run.emit(apply)
+
+    def _mend_previews(self, conn, folder_id, present):
+        """The previews kept with HTML in them (before 1.43.2): read again, a few at each sync, each of them once (a message
+        may well talk of a <div>)"""
+        tried = self.__dict__.setdefault("_mended", set())
+        rows = [r for r in self._store.query("SELECT id, uid, preview FROM messages WHERE folder_id = ? AND (preview LIKE '%<%' OR preview LIKE '%-->%') "
+                                             "ORDER BY date_ts DESC", (folder_id,)) if r["id"] not in tried and r["uid"] in present and imap.broken_preview(r["preview"])][:60]
+        if not rows:
+            return False
+        tried.update(r["id"] for r in rows)
+        found = {h["uid"]: h["preview"] for h in conn.headers([r["uid"] for r in rows])}
+        self._store.many("UPDATE messages SET preview = ? WHERE id = ?", [(found.get(r["uid"]) or imap.repair_preview(r["preview"]), r["id"]) for r in rows])
+        return True
 
     def _invitations(self, conn, folder_id, headers):
         """New invitations go to the calendar as they arrive (waiting for an answer), like on a phone:
@@ -3188,9 +3219,11 @@ class Mail(QObject):
         if folder_id > 0 or folder_id == -2:
             ids = [folder_id] if folder_id > 0 else [self._inbox_id(k) for k in self._boxes]
             for folder in [f for f in (self._folder(i) for i in ids) if f]:
+                # queued first: a sync under way sees it and leaves these messages read
+                self._enqueue({"box": folder["box"], "kind": "flag_all", "path": folder["path"]}, flush=False)
                 self._store.execute("UPDATE messages SET seen = 1 WHERE folder_id = ?", (folder["id"],))
                 self._store.execute("UPDATE mail_folders SET unseen = 0 WHERE id = ?", (folder["id"],))
-                self._enqueue({"box": folder["box"], "kind": "flag_all", "path": folder["path"]})
+                self._flush(folder["box"])
             self._reload_list()
             return
         if folder_id == -1:

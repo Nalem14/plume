@@ -29,6 +29,17 @@ Item {
             return true
         })
     }
+    // an answer as it will open: the greeting and the closing the person corrected since
+    function words(picks) {
+        const tone = OrnisMail.aid("tone") ? OrnisMail.pick(message.box || "orneos", [from], [], "auto") : null
+        return OrnisMail.rules.compose(OrnisMail.rules.dressReading(r, tone), picks, {})
+    }
+    // the first name in the answers (« À Hugo »): what the person calls them, else theirs
+    readonly property string called: {
+        OrnisMail.toneRevision
+        const card = OrnisMail.aid("tone") ? OrnisMail.cards(message.box || "orneos")[OrnisMail.rules.toneKey([from.email])] : null
+        return OrnisMail.rules.toneNames(card, from).name || from.label
+    }
     readonly property bool possible: !!message.messageId && !message.loading && !message.partial && !message.failed
                                      && ["drafts", "sent", "junk", "trash"].indexOf(message.role) < 0 && !!from.email && !OrnisMail.mine(from.email)
                                      && !/-----BEGIN PGP MESSAGE-----/.test(message.text || "")
@@ -84,7 +95,7 @@ Item {
         if (text.trim().length < (asked ? 2 : 30)) { if (asked) problem = { kind: "empty", when: "" }; return }
         working = asked
         const thread = (message.count || 1) > 1 && !!message.threadText, about = shown
-        const wants = /\d{1,2}\s?[h:]\s?\d{0,2}\b|\bdispo|disponib|cr[ée]neau|rendez-vous|rdv|r[ée]union|meeting|available|availability|termin|treffen|\blundi|\bmardi|\bmercredi|\bjeudi|\bvendredi|monday|tuesday|wednesday|thursday|friday|montag|dienstag|mittwoch|donnerstag|freitag/i.test(text)
+        const wants = OrnisMail.rules.wantsTime(text)
         const slots = wants ? Array.from(agenda.freeSlots(30, 3)).map(x => x.label) : []
         const box = message.box || "orneos", to = [from]
         const tone = OrnisMail.aid("tone") ? OrnisMail.pick(box, to, [], "auto") : null
@@ -92,7 +103,7 @@ Item {
         const prompt = OrnisMail.rules.readPrompt({
             from: OrnisMail.who(from), date: Qt.locale(plume.locale).toString(new Date(message.date || Date.now()), Locale.LongFormat), subject: message.subject || "",
             text: thread ? threadPart() : text, thread: thread, uiLang: plume.lang, me: me.email ? OrnisMail.who({ label: me.name, email: me.email }) : "",
-            now: new Date(), tone: tone ? OrnisMail.toneLines(tone, to) : "", slots: slots })
+            now: new Date(), tone: tone ? OrnisMail.toneLines(tone) : "", slots: slots })
         request = OrnisMail.ask(prompt, asked ? 90 : 45, answer => {
             const reading = OrnisMail.rules.parseReading(OrnisMail.rules.clean(answer), text)
             if (!reading) throw { kind: "unclear" }

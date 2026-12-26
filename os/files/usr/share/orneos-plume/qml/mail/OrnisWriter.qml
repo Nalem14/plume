@@ -37,6 +37,8 @@ Item {
     property bool prefilled              // « Brouillon prérempli, pas encore envoyé »
     property var reading: null           // the reading answered: its points can be changed
     property var picks: []
+    property var asRead: null            // that reading as it came: its first and last lines follow the tone
+    property string laid                 // the text as it was last put here: the same still, nobody has touched it
     property bool listed               // in a list, else in paragraphs
     property string mode                 // one thing at a time: "", tell, voice, wait, fail
     property int request: 0
@@ -65,16 +67,33 @@ Item {
         caretOwn = false
         editor.area.cursorPosition = rich.spot(doc())
         placing = false
+        laid = own()
         if (at.length) wrote(at[0], at[1])
     }
+    // the card was learnt, or corrected, the signature taken off or another sender chosen, once the draft was there: how it begins, ends and is signed follows, as long as
+    // nobody has written in it (after that, « Adapter le ton »)
+    function redress() {
+        if (!asRead || !reading || reviewing || mode === "wait" || own() !== laid) return
+        const next = rules.dressReading(asRead, tone, me())
+        if (next.greeting === reading.greeting && next.closing === reading.closing && signLaid === under) return
+        reading = next; signLaid = under
+        put(whole())
+    }
+    property string signLaid
+    readonly property string under: [signed, sign, firstName()].join("|")        // under the closing: their name, the signature of the sender chosen
+    onToneNowChanged: Qt.callLater(redress)
+    onUnderChanged: Qt.callLater(redress)
     function meName() { return from.name || "" }
     function firstName() { return rules.names(meName(), from.email).name || meName() }
-    function tones() { return OrnisMail.toneLines(tone, toPeople) }
+    function me() { return { label: meName(), email: from.email } }
+    readonly property string sign: OrnisMail.aid("tone") ? tone.sign : ""      // the name put above the signature, when the person does so
+    function dressed(md) { return rules.dressed(md, tone, me()) }
+    function tones() { return OrnisMail.toneLines(tone) }
 
     // ---- a new message in the composer ----
     function close() {
         stop()
-        prefilled = false; reading = null; picks = []; listed = false; said = null; toneUsed = ""; toneChoice = "auto"; caretOwn = false
+        prefilled = false; reading = null; asRead = null; laid = ""; picks = []; listed = false; said = null; toneUsed = ""; toneChoice = "auto"; caretOwn = false
         hush()
         if (review) review.drop()
     }
@@ -83,7 +102,8 @@ Item {
         const o = prepared.ornis
         if (o) {
             prefilled = true
-            reading = o.reading; picks = Array.from(o.picks); listed = false
+            asRead = o.reading; signLaid = under
+            reading = rules.dressReading(o.reading, tone, me()); picks = Array.from(o.picks); listed = false
             toneUsed = o.tone || ""
             put(whole())
         }
@@ -137,7 +157,7 @@ Item {
 
     // ---- the points of the message answered ----
     function piece(i, k, asList) { return rules.canon(rules.piece(reading, i, k, { layout: asList ? "list" : "text", lang: plume.lang })) }
-    function whole() { return rules.compose(reading, picks, { layout: listed ? "list" : "text", lang: plume.lang, name: firstName(), signed: signed }) }
+    function whole() { return rules.compose(reading, picks, { layout: listed ? "list" : "text", lang: plume.lang, name: firstName(), signed: signed, sign: sign }) }
     // the sentence of a point is replaced where it is; corrected by hand since, the change is reviewed instead
     function swap(md, before, after) {
         const i = before ? md.indexOf(before) : -1
@@ -198,9 +218,9 @@ Item {
         const now = own(), mine = wait_()
         request = OrnisMail.ask(rules.draftPrompt({
             said: text, context: context, current: now, tone: tones(), from: meName() || from.email, to: toPeople.map(OrnisMail.who).join(", "),
-            subject: mailSubject, signed: signed, name: firstName() }), 90, answer => {
+            subject: mailSubject, signed: signed, name: firstName(), sign: sign }), 90, answer => {
             if (mine !== job) return
-            const out = rules.letter(rules.unsigned(rules.clean(answer)))
+            const out = dressed(rules.unsigned(rules.clean(answer)))
             if (!out) throw { kind: "unclear" }
             stop()
             said = now ? null : { text: text, how: "ornis" }
@@ -212,9 +232,9 @@ Item {
         if (busyReview()) return
         const mine = wait_()
         request = OrnisMail.ask(rules.followPrompt({ tone: tones(), from: meName() || from.email, to: toPeople.map(OrnisMail.who).join(", "),
-                                                     subject: mailSubject, text: text, signed: signed, name: firstName() }), 90, answer => {
+                                                     subject: mailSubject, text: text, signed: signed, name: firstName(), sign: sign }), 90, answer => {
             if (mine !== job) return
-            const out = rules.letter(rules.unsigned(rules.clean(answer)))
+            const out = dressed(rules.unsigned(rules.clean(answer)))
             if (!out) throw { kind: "unclear" }
             stop()
             giveOut(out)
@@ -278,7 +298,7 @@ Item {
             if (mine !== job) return
             const out = rules.marks(rules.tidy(rules.unsigned(rules.clean(answer))), passage)
             if (!out) throw { kind: "unclear" }
-            let next = out
+            let next = o.mode === "tone" && !o.sel ? dressed(out) : out
             if (o.sel) {
                 // written on meanwhile: the passage where it is now
                 next = own() === base.md ? base.before + out + base.after : swap(own(), rules.canon(passage), out)

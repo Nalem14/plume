@@ -22,11 +22,15 @@ Popup {
     implicitWidth: 264
     margins: 8                          // always inside the window, even opened near its edge
     property int maxListHeight: 440     // longer lists (folders) scroll
-    // items made by a Repeater only exist once built: link every item to this menu when it opens
-    onAboutToShow: {
+    // items made by a Repeater only exist once built, some once the menu is open (a model that waits for it): each is
+    // linked to this menu, else choosing it would leave the menu open (26/12)
+    function link() {
         for (let i = 0; i < list.children.length; ++i)
-            if (list.children[i].hasOwnProperty("menu"))
+            if (list.children[i].hasOwnProperty("menu") && list.children[i].menu !== menu)
                 list.children[i].menu = menu
+    }
+    onAboutToShow: {
+        link()
         // the press on its own button closed it, the click that follows would open it again
         if (Date.now() - last.at < 350 && last.parent === parent && last.x === x && last.y === y) {
             last = ({ at: 0 })
@@ -207,6 +211,7 @@ Popup {
             Column {
                 id: list
                 width: parent.width
+                onChildrenChanged: if (menu.visible) menu.link()
             }
         }
     }

@@ -618,12 +618,13 @@ Popup {
                             model: tones.list
                             AbstractButton {
                                 id: tone
+                                objectName: "toneRow"
                                 required property var modelData
                                 readonly property string who: modelData.key === "*" ? OrnisMail.t("toneYours") : modelData.card.label || modelData.key.split(",").join(", ")
-                                readonly property var names: OrnisMail.toneNames(modelData.key, modelData.card.label || "")
+                                readonly property var names: OrnisMail.toneNames(modelData.key, modelData.card.label || "", modelData.card)
                                 Layout.fillWidth: true
                                 Layout.margins: -6
-                                implicitHeight: 48
+                                implicitHeight: Math.max(48, contentItem.implicitHeight + 14)
                                 hoverEnabled: true
                                 Accessible.name: who
                                 onClicked: toneSheet.show_(modelData.box, modelData.key, who)
@@ -634,7 +635,7 @@ Popup {
                                     Label_ {
                                         label: tone.who
                                         hint: [tone.modelData.card.address, OrnisMail.toneShown(tone.modelData.card.greeting, tone.names), OrnisMail.toneShown(tone.modelData.card.closing, tone.names)]
-                                              .map(x => String(x || "").replace(/,\s*$/, "")).filter(x => x).join(" · ") + (tone.modelData.here ? "  ·  " + plume.t.ornis_tone_here : "")
+                                              .map(x => String(x || "").replace(/\s+/g, " ").replace(/,\s*$/, "")).filter(x => x).join(" · ") + (tone.modelData.here ? "  ·  " + plume.t.ornis_tone_here : "")
                                     }
                                     Icon { Layout.rightMargin: 6; name: "chevronRight"; size: 14; color: dialog.c.faint }
                                 }
@@ -644,7 +645,7 @@ Popup {
                     OButton {
                         visible: tones.list.length > 0
                         kind: "quiet"; danger: true; iconName: "trash"; text: OrnisMail.t("tonesForget")
-                        onClicked: forget.ask(OrnisMail.t("tonesForget"), OrnisMail.t("tonesForgetText"),
+                        onClicked: confirm.ask(OrnisMail.t("tonesForget"), OrnisMail.t("tonesForgetText"),
                                               [{ id: "cancel", text: plume.t.cancel }, { id: "go", text: OrnisMail.t("tonesForget"), kind: "danger" }], () => mailornis.forgetTones())
                     }
                 }
@@ -1068,4 +1069,5 @@ Popup {
     SignatureEditor { id: signatures }
     ChoiceDialog { id: confirm }
     PromptDialog { id: renamePrompt }
+    ToneSheet { id: toneSheet }
 }

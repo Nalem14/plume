@@ -525,7 +525,7 @@ class MailOrnis(QObject):
                     if i in raws:
                         text = mime._drop_quotes(mime.read(raws[i], whole=False).get("text") or "")
                         # a forwarded line or an empty message says nothing of a way of writing
-                        text = re.split(r"\n-- ?\n", text)[0].strip()
+                        text = re.split(r"\n[ \t\xa0]*--[ \t\xa0]*(?:\n|$)", text)[0].strip()
                         if len(text) > 25:
                             out.append(text)
                 return out

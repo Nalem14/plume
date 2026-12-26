@@ -195,7 +195,7 @@ Popup {
                 title: OrnisMail.t("personTone"); iconName: "edit"
                 PersonLine {
                     flat: true
-                    text: card.tone ? [card.tone.address ? OrnisMail.quoted(card.tone.address) : "", card.tone.length || "", OrnisMail.toneShown(card.tone.greeting, OrnisMail.toneNames(card.toneKey, card.who.label))].filter(x => x).join(" · ")
+                    text: card.tone ? [OrnisMail.short_(card.tone), OrnisMail.toneShown(card.tone.greeting, OrnisMail.toneNames(card.toneKey, card.who.label, card.tone))].filter(x => x).join(" · ")
                                     : OrnisMail.t("personToneNone")
                     action: OrnisMail.t(card.tone ? "personToneSee" : "toneAnalyse")
                     onActed: { const k = card.toneKey, w = card.who.label, b = card.box; card.leave(() => card.toneRequested(b, k, w)) }

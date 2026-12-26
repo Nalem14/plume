@@ -89,19 +89,8 @@ Rectangle {
         id: reading
         message: reader.m
         // the answers in sight; none to prefill (a thank you, an order given to an AI): a plain reply
-        onReady: if (answers) { prefill.takeFocus(); inSight.left = 12; inSight.start() }
+        onReady: if (answers) prefill.takeFocus()
                  else if (!problem) reader.replyRequested("reply", reader.m.messageId)
-    }
-    // the page takes its height and the cards their place after the reading: followed for a moment, not longer
-    Timer {
-        id: inSight
-        property int left
-        interval: 100; repeat: true; triggeredOnStart: true
-        onTriggered: {
-            const y = prefill.mapToItem(heading.parent, 0, 0).y
-            head.contentY = Math.max(0, Math.min(head.maxY, Math.max(under.mapToItem(heading.parent, 0, 0).y - 24, y + prefill.height - head.height + 24)))
-            if (--left <= 0 || !reading.answers) stop()
-        }
     }
     // « Préparer ma réponse » at the top of the inbox
     function prepareAnswer() { reading.prepare() }
@@ -509,7 +498,8 @@ Rectangle {
             id: head
             readonly property int side: reader.narrow ? 20 : 32
             readonly property real maxY: Math.max(0, contentHeight - height)
-            anchors.fill: parent
+            // the answers to prefill keep their place under it, whatever the length of the message
+            anchors { fill: parent; bottomMargin: prefill.visible ? prefill.height + 14 : 0 }
             contentHeight: bodyBox.y + bodyBox.height + bodyBox.gap + (under.visible ? under.height + 8 : 0)
             // where the body fills the reader: a long page scrolls there, then what is under it comes
             readonly property real dock: Math.min(maxY, Math.max(0, bodyBox.y - (reader.thread ? 8 : 16)))
@@ -928,7 +918,7 @@ Rectangle {
             readonly property real full: head.height - (reader.thread ? 8 : 16) - gap
             property bool tall
             property real pageHeight: 0         // its real height, measured in the page (0: not known)
-            readonly property bool fitted: under.visible && pageHeight > 0
+            readonly property bool fitted: (under.visible || prefill.visible || reader.beside) && pageHeight > 0
             readonly property bool scrolls: fitted ? pageHeight > full : tall
             x: side
             y: heading.y + heading.height + (reader.thread ? 8 : 16)
@@ -973,6 +963,7 @@ Rectangle {
                     // the page has no script of its own (javascriptEnabled: false): only ours, in its own world
                     onJavaScriptConsoleMessage: (level, text) => {
                         if (text === "orneos-picked") { picked.restart(); return }
+                        if (text === "orneos-size") { passages.measure(); return }
                         const said = /^orneos-passage:(-?\d+)(!?)$/.exec(text)
                         if (said) passages.over(parseInt(said[1]), said[2] === "!")
                     }
@@ -1107,11 +1098,11 @@ Rectangle {
                 Repeater { model: reader.beside ? reading.facts : []; delegate: passage }
             }
         }
-        // …or under it, side by side while they fit; then the answers to prefill
+        // …or under it, side by side while they fit
         ColumnLayout {
             id: under
             objectName: "ornisUnder"
-            visible: reading.facts.length > 0 && !reader.beside || reading.answers
+            visible: reading.facts.length > 0 && !reader.beside
             x: head.side; y: bodyBox.y + bodyBox.height + 16
             width: head.width - 2 * head.side
             spacing: 20
@@ -1125,15 +1116,6 @@ Rectangle {
                 columnSpacing: 10; rowSpacing: 10
                 uniformCellWidths: true
                 Repeater { model: cards.visible ? reading.facts : []; delegate: passage }
-            }
-            OrnisPrefill {
-                id: prefill
-                objectName: "ornisPrefill"
-                visible: reading.answers
-                Layout.fillWidth: true
-                read: reading
-                onPicked: picks => reader.answer({ ornis: { reading: reading.r, picks: picks, tone: reading.got.tone } })
-                onTold: reader.answer({ tell: { voice: mailornis.voice.available } })
             }
         }
         Component {
@@ -1244,7 +1226,9 @@ Rectangle {
             // a passage picked: the page only says that something changed; what and where is asked once it rests.
             // In a conversation each message is a shadow tree with a selection of its own. The range says whether it is
             // empty: Chromium 130 (the Intel Macs) answers isCollapsed = true for any selection in a shadow tree.
-            function listen() { run("document.addEventListener('selectionchange',()=>console.log('orneos-picked'));for(const e of ['mouseup','keyup'])document.addEventListener(e,()=>console.log('orneos-picked'))") }
+            function listen() { run("document.addEventListener('selectionchange',()=>console.log('orneos-picked'));for(const e of ['mouseup','keyup'])document.addEventListener(e,()=>console.log('orneos-picked'));"
+                // Chromium says a page grew, never that it shrank (a quote folded, a wider view, a font): its text does
+                + "new ResizeObserver(()=>console.log('orneos-size')).observe(document.body)") }
             function look() {
                 run("for(const root of [...[...document.querySelectorAll('.body')].map(b=>b.shadowRoot).filter(r=>r&&r.getSelection),document]){"
                     + "const s=root.getSelection();if(!s||!s.rangeCount||s.getRangeAt(0).collapsed)continue;const text=String(s).replace(/\\u00a0/g,' ').replace(/[ \\t]+\\n/g,'\\n').replace(/\\n{3,}/g,'\\n\\n').trim();"
@@ -1307,6 +1291,18 @@ Rectangle {
         Connections { target: reading; function onGotChanged() { passages.draw() } }
         }
 
+        // the answers to prefill: right under a short message, at the foot of the reader for a long one
+        OrnisPrefill {
+            id: prefill
+            visible: reading.answers
+            z: 2
+            x: bodyBox.side; width: parent.width - 2 * x
+            y: Math.min(head.height, Math.max(0, head.contentHeight - head.contentY))
+            low: parent.height < 560
+            read: reading
+            onPicked: picks => reader.answer({ ornis: { reading: reading.r, picks: picks, tone: reading.got.tone } })
+            onTold: reader.answer({ tell: { voice: mailornis.voice.available } })
+        }
         // where a link of the page leads, before the click (as the browser says it)
         Rectangle {
             id: linkPreview

@@ -867,7 +867,9 @@ Rectangle {
                     Layout.fillHeight: true
                     clip: true
                     model: mail.model
-                    reuseItems: true
+                    // never « reuseItems »: Qt (6.9 and 6.11) leaves a removed line, faded out, over the next one, which then
+                    // takes neither the pointer nor the clicks (26/12; os/tests/plume/listtest.py)
+                    reuseItems: false
                     boundsBehavior: Flickable.StopAtBounds
                     // ↑ ↓ here rather than the view's own: a line that leaves or arrives changes currentIndex too, and
                     // that must never open (and mark read) a message nobody chose
@@ -963,8 +965,6 @@ Rectangle {
                         hoverEnabled: true
                         Accessible.name: (seen ? "" : plume.t.row_unread + ", ") + fromName + ", " + subject
                         onClicked: view.clickLine(messageId, index, plume.modifier())
-                        // a line taken back from the pool (removed with its fade) shows again
-                        ListView.onReused: opacity = 1
                         // dragged into a note or onto a task (Notes, Tâches): a link to the message (or to each
                         // line picked), with its subject; the data is ready from the moment the line is hovered
                         DragHandler { id: dragger; target: null }

@@ -121,8 +121,9 @@ Item {
                             objectName: "boardLine"
                             Layout.fillWidth: true
                             implicitHeight: grid.implicitHeight + 22
-                            radius: 11
-                            color: over.hovered && !acts.hovered ? board.c.bg : "transparent"
+                            color: "transparent"
+                            // inside the frame, whose sides it would cover
+                            Rectangle { anchors { fill: parent; leftMargin: 6; rightMargin: 6; topMargin: 4; bottomMargin: 4 } radius: 8; color: over.hovered && !acts.hovered ? board.c.bg : "transparent" }
                             Rectangle { visible: line.index > 0; width: parent.width; height: 1; color: board.c.hairline }
                             HoverHandler { id: over; cursorShape: Qt.PointingHandCursor }
                             TapHandler { onTapped: board.show(line.modelData) }

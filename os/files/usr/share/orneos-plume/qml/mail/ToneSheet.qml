@@ -14,7 +14,7 @@ ODialog {
     property var problem: null
     property int request: 0
     readonly property var card: key === "" ? null : OrnisMail.cards(box)[key] || null
-    readonly property var names: key === "" ? [] : OrnisMail.toneNames(key, who)
+    readonly property var names: key === "" ? [] : OrnisMail.toneNames(key, who, card)
     title: key === "*" ? OrnisMail.t("toneYours") : OrnisMail.t("toneTitle", { n: who || key })
     tint: theme.c.famCommunicate
     width: Math.min(600, parent ? parent.width - 48 : 600)
@@ -22,7 +22,7 @@ ODialog {
     onCardChanged: fill()
     onClosed: { voice.stop(); key = "" }
 
-    function fill() { for (const f of [address, greeting, closing, guide]) f.show_() }
+    function fill() { for (const f of [called, address, greeting, sign, closing, guide]) f.show_() }
     function again(wanted) {
         reading = true; problem = null
         delete OrnisMail.few[box + "|" + key]
@@ -31,10 +31,9 @@ ODialog {
                         e => { if (about === key) { reading = false; problem = e } })
     }
     function correct(name, value) {
-        const next = Object.assign({}, card)
-        if (value === (next[name] || "") || name === "guide" && !value) { fill(); return }
-        next[name] = value
-        next.edited = (next.edited || []).filter(x => x !== name).concat([name])
+        if (value === (card[name] || "") || name === "guide" && !value) { fill(); return }
+        // « Bonjour Hugo, » also says what they are called: the other fields follow
+        const next = OrnisMail.rules.correctTone(card, name, value, OrnisMail.about(key, who))
         mailornis.setTone(box, key, next)
         plume.toast(OrnisMail.t("saved"))
     }
@@ -44,14 +43,14 @@ ODialog {
         id: field
         property string name
         readonly property bool named: name === "greeting" || name === "closing"
-        readonly property string now: sheet.card ? (named ? OrnisMail.toneShown(sheet.card[name], sheet.names) : String(sheet.card[name] || "")) : ""
+        readonly property string now: sheet.card ? (name === "name" ? OrnisMail.rules.toneNames(sheet.card, OrnisMail.about(sheet.key, sheet.who) || {}).name || "" : named ? OrnisMail.toneShown(sheet.card[name], sheet.names) : String(sheet.card[name] || "")) : ""
         function show_() { input.text = now }
         function keep() { if (sheet.card && !sheet.reading && input.text.trim() !== now) sheet.correct(name, named ? OrnisMail.toneStored(input.text.trim(), sheet.names) : input.text.trim()) }
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         spacing: 4
         Text { textFormat: Text.PlainText; text: OrnisMail.t("tone_" + field.name); font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.muted }
-        OTextField { id: input; Layout.fillWidth: true; clearable: false; maximumLength: 80; Accessible.name: OrnisMail.t("tone_" + field.name); onEditingFinished: field.keep() }
+        OTextField { id: input; objectName: "tone_" + field.name; Layout.fillWidth: true; clearable: false; maximumLength: field.name === "name" || field.name === "sign" ? 60 : 80; Accessible.name: OrnisMail.t("tone_" + field.name); onEditingFinished: field.keep() }
     }
 
     OrnisThinking { visible: sheet.reading; text: OrnisMail.t("toneReading") }
@@ -91,11 +90,31 @@ ODialog {
         }
         GridLayout {
             Layout.fillWidth: true
-            columns: sheet.width < 480 ? 1 : 3
-            columnSpacing: 10; rowSpacing: 10
+            columns: sheet.width < 480 ? 1 : 2
+            columnSpacing: 12; rowSpacing: 12
+            uniformCellWidths: true
+            Field { id: called; name: "name"; visible: sheet.key !== "*" && sheet.key.indexOf(",") < 0 }
             Field { id: address; name: "address" }
             Field { id: greeting; name: "greeting" }
-            Field { id: closing; name: "closing" }
+            Field { id: sign; name: "sign" }
+            // on its own lines, as it will be written
+            ColumnLayout {
+                id: closing
+                readonly property string now: sheet.card ? OrnisMail.toneShown(sheet.card.closing, sheet.names) : ""
+                function show_() { closingText.text = now }
+                Layout.fillWidth: true
+                Layout.columnSpan: parent.columns
+                spacing: 4
+                Text { textFormat: Text.PlainText; text: OrnisMail.t("tone_closing"); font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.muted }
+                OTextArea {
+                    id: closingText
+                    objectName: "tone_closing"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(62, Math.min(110, textArea.implicitHeight))
+                    Accessible.name: OrnisMail.t("tone_closing")
+                    onEditingFinished: if (sheet.card && !sheet.reading && text.trim() !== closing.now) sheet.correct("closing", OrnisMail.toneStored(text.trim().slice(0, 160), sheet.names))
+                }
+            }
         }
         ColumnLayout {
             id: guide

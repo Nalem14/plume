@@ -933,8 +933,9 @@ class Chat:
         return data if isinstance(data, dict) and data.get("regions") else None
 
     def set_region(self, region: str, accept: list | None = None) -> dict:
-        """Choose « eu » or « global » (with the country codes the warning showed). {…region, error?}."""
-        status, body = self._ocs(f"{REGION}?format=json", "PUT", {"region": region, "accept": list(accept or [])})
+        """Choose « eu » or « global » (with the country codes the warning showed; scope 2: it covered Mail, Notes and the
+        other text tasks too). {…region, error?}."""
+        status, body = self._ocs(f"{REGION}?format=json", "PUT", {"region": region, "accept": list(accept or []), "scope": 2})
         data = _data(body)
         data = data if isinstance(data, dict) else {}
         if not _ok(status) and not data.get("error"):
