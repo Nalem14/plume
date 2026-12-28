@@ -30,7 +30,7 @@ MODULES = {"meet": ("orneos-meet", "meet_core"), "notes": ("orneos-notes", "note
            "ornis": ("orneos-ornis", "ornis_core"), "photos": ("orneos-photos", "photos_core")}
 GRID = ("photos",)                               # modules opened from the « Apps » panel (apps.py) (the rail keeps the daily ones)
 STARTED = ("tasks", "meet", "ornis")             # made with Plume: the reminders, the calls that ring
-BACKGROUND = ("--refresh", "--add", "--add-json", "--agent")
+BACKGROUND = ("--refresh", "--add", "--add-json", "--agent", "--place", "--tick", "--back")
 NATIVE_ICONS = {"photos": "image"}               # the glyph of a module of the grid (Plume's icons.js)
 
 
@@ -174,7 +174,7 @@ class Suite(QObject):
         # Tâches only adds or reads tasks in the background (Notes, a mail tagged « À faire »).
         # a Quick Note (tray, Ctrl+Alt+N) opens over the other apps without Plume, once Notes is made
         quick = kind == "notes" and list(args) == ["--quick"] and kind in self._views
-        if not quick and not any(arg in BACKGROUND for arg in args):
+        if not quick and not any(arg.split("=", 1)[0] in BACKGROUND for arg in args):
             self.raiseRequested.emit(kind)
         built.app.handle_args(list(args), token)
 

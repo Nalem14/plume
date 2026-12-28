@@ -3,7 +3,7 @@
 // With the mouse: a click on an empty slot selects it (where Ctrl+V pastes, what Entrée creates), a second click
 // or a double click there opens the quick creation, and so does a drag over the slots (one that long); an event
 // of mine moves by dragging it (to another time or day, or up into the band: a whole day; a bar of the band down
-// into the hours: timed), its upper and lower edges change its times; Ctrl+drag (or Alt) copies it there instead;
+// into the hours: timed), its upper and lower edges change its times; Ctrl+drag copies it there instead, Alt+drag goes by 5 minutes;
 // with several selected, they all move together; Maj+drag over empty slots selects the events there (a lasso);
 // Ctrl+click adds one to the selection; a double click renames it; a right click opens the menu of the event or
 // the slot. The change shows at once; a recurring event first asks which occurrences (moveRequested).
@@ -13,6 +13,7 @@ import QtQuick.Layouts
 import "../components"
 import "../components/dates.js" as D
 import "../components/colors.js" as Colors
+import "words.js" as W
 
 Rectangle {
     id: grid
@@ -31,14 +32,36 @@ Rectangle {
     signal copyRequested(var occ, date from, date to)
     property var selected: ({})                      // key → true: the selected events (a ring around them)
     property var slot: null                          // {from, to, allDay}: the selected empty slot
-    readonly property int slotLength: plume.prefs.cal_duration || 60
+    property var moves: []                           // what Ornis proposes to move: [{occ, start, end}]: where it was, dashed, and where it would go
+    property var pickGuests: []                      // those the times must suit too
+    property var picks: null                         // proposing times: [seconds], painted by a click (null: not proposing)
+    property int pickLength: 60
+    signal pickToggled(real seconds)
+    readonly property int slotLength: agenda.web.prefs.minutes || 60
+    // ---- the hours shown: mine, the night folded in one line above and below ----
+    property bool full: false
+    readonly property bool folded: agenda.web.prefs.fold !== false && !full
+    readonly property int first: folded ? agenda.web.prefs.from * 60 : 0
+    readonly property int last: folded ? agenda.web.prefs.to * 60 : 1440
+    onFoldedChanged: Qt.callLater(scrollToMorning)
+    readonly property real minY: first * hourH / 60
+    readonly property real maxY: Math.max(minY, last * hourH / 60 - flick.height)
+    // an event out of the hours shown opens them (a search, a notification, the tests)
+    function reveal(minutes) { if (minutes < first || minutes > last) full = true }
     // a point of the hours in the window (the tests click there)
     function pointAt(col, minutes) { return hours.mapToItem(null, gutter + (col + 0.5) * colW, minutes * hourH / 60 + 6) }
-    function scrollTo(minutes) { flick.contentY = Math.max(0, Math.min(minutes * hourH / 60, flick.contentHeight - flick.height)) }
+    // a moment brought to the screen, with some room above it
+    function show(d) { const m = D.minutes(d); reveal(m); Qt.callLater(() => { const y = m * hourH / 60; if (y < flick.contentY || y > flick.contentY + flick.height - hourH) scrollTo(Math.max(0, m - 60)) }) }
+    function scrollTo(minutes) { reveal(minutes); flick.contentY = Math.max(minY, Math.min(minutes * hourH / 60, maxY)) }
     function bandPoint(col) { return band.mapToItem(null, gutter + (col + 0.5) * colW, band.height / 2) }
     function slotItem() { return slot && slot.allDay ? bandMark : slotMark }
     // a click on an empty slot: selected, then created on the second click
     function pick(from, allDay, mouse) {
+        if (picks !== null) {
+            if (!allDay && mouse.button === Qt.LeftButton)
+                pickToggled(from.getTime() / 1000)
+            return false
+        }
         const to = allDay ? D.addDays(from, 1) : new Date(from.getTime() + slotLength * 60000)
         if (mouse.button === Qt.RightButton) {
             slotSelected(from, to, allDay)
@@ -51,6 +74,8 @@ Rectangle {
         return false
     }
     function activate(from, allDay) {
+        if (picks !== null)
+            return
         const to = allDay ? D.addDays(from, 1) : new Date(from.getTime() + slotLength * 60000)
         slotSelected(from, to, allDay)
         Qt.callLater(() => slotActivated(from, to, allDay, slotItem()))
@@ -59,21 +84,24 @@ Rectangle {
 
     readonly property var c: theme.c
     readonly property var loc: Qt.locale(plume.locale)
-    readonly property real gutter: 56
-    readonly property real hourH: plume.prefs.cal_zoom || 56          // Réglages › Hauteur des heures
-    // Réglages › Heures de travail (« 9-18 »): before and after, greyed on working days
-    readonly property var work: {
-        const m = /^(\d+)-(\d+)$/.exec(plume.prefs.cal_work_hours || "")
-        return m ? [parseInt(m[1]) * 60, parseInt(m[2]) * 60] : null
-    }
+    readonly property string zone2: agenda.web.prefs.zone2 || ""
+    readonly property int shift2: zone2 ? agenda.web.zoneShift(zone2, D.iso(start)) : 0      // minutes ahead of here
+    readonly property real gutter: zone2 ? 84 : 56
+    // Réglages › Hauteur des heures: « fit » shares the room, never too tight to read
+    readonly property real hourH: ({ compact: 40, normal: 56, large: 76 })[agenda.web.prefs.height] || Math.max(44, flick.height / Math.max(1, (last - first) / 60))
+    readonly property var loads: { agenda.web.rev; return agenda.web.loads(D.iso(start), days) }
     readonly property real colW: (width - gutter) / days
-    readonly property int snap: 15                 // minutes: what a drag moves by
+    // minutes: what a drag moves by, « Précision de la grille » of the settings; Alt held: 5
+    readonly property int step: { const x = String(agenda.web.settings.slotDuration || "").split(":"); return Math.max(5, (parseInt(x[0]) || 0) * 60 + (parseInt(x[1]) || 0) || 15) }
+    property bool fine: false
+    readonly property int snap: fine ? 5 : step
     property date now: new Date()
 
     color: c.card
 
     Timer { interval: 60000; running: true; repeat: true; onTriggered: grid.now = new Date() }
 
+    readonly property bool holdsNow: dayIndex(now) >= 0 && dayIndex(now) < days
     function dayStart(i) { return D.addDays(grid.start, i) }
     function dayIndex(d) { return Math.round((D.startOfDay(d) - D.startOfDay(grid.start)) / 86400000) }
     function long_(occ) { return occ.allDay || (new Date(occ.end) - new Date(occ.start)) >= 86400000 }
@@ -115,11 +143,12 @@ Rectangle {
     }
 
     function scrollToMorning() {
-        let target = (plume.prefs.cal_day_start || 7) * hourH
+        let target = Math.max(first, agenda.web.prefs.from * 60 - 30) * hourH / 60
         for (let i = 0; i < days; ++i)
             if (D.sameDay(dayStart(i), now))
-                target = Math.max(0, (now.getHours() - 1.5) * hourH)
-        flick.contentY = Math.min(target, Math.max(0, flick.contentHeight - flick.height))
+                if (now.getHours() * 60 < last)
+                    target = (now.getHours() - 1.5) * hourH
+        flick.contentY = Math.max(minY, Math.min(target, maxY))
     }
     onStartChanged: Qt.callLater(scrollToMorning)
     onHourHChanged: Qt.callLater(scrollToMorning)
@@ -159,7 +188,7 @@ Rectangle {
             if (++ticks < 14)
                 return
             const before = flick.contentY
-            flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, before + grid.edge / 3))
+            flick.contentY = Math.max(grid.minY, Math.min(grid.maxY, before + grid.edge / 3))
             const d = grid.dragging
             if (flick.contentY === before || !d || !d.area)
                 return
@@ -171,6 +200,7 @@ Rectangle {
         const g = ghost
         ghost = null
         dragging = null
+        fine = false
         if (!g)
             return
         if (g.kind === "lasso") {
@@ -211,7 +241,29 @@ Rectangle {
         Row {
             Layout.fillWidth: true
             Layout.preferredHeight: 56
-            Item { width: grid.gutter; height: 56 }
+            // the time zones shown: a second one beside mine
+            Item {
+                width: grid.gutter; height: 56
+                Row {
+                    visible: grid.zone2 !== ""
+                    anchors { right: parent.right; rightMargin: 6; bottom: parent.bottom; bottomMargin: 6 }
+                    spacing: 5
+                    Repeater {
+                        model: [grid.zone2, agenda.web.homeZone]
+                        Text {
+                            required property string modelData
+                            required property int index
+                            textFormat: Text.PlainText
+                            width: 36
+                            elide: Text.ElideRight
+                            horizontalAlignment: Text.AlignRight
+                            text: modelData.split("/").pop().replace(/_/g, " ")
+                            font.family: "JetBrains Mono"; font.pixelSize: 9
+                            color: index ? grid.c.muted : grid.c.faint
+                        }
+                    }
+                }
+            }
             Repeater {
                 model: grid.days
                 AbstractButton {
@@ -224,31 +276,41 @@ Rectangle {
                     Accessible.name: grid.loc.toString(day, Locale.LongFormat)
                     onClicked: grid.dayClicked(day)
                     background: Rectangle {
-                        color: head.hovered ? grid.c.hover : (head.day.getDay() % 6 === 0 ? grid.c.bg : "transparent")
+                        color: head.today && grid.days > 1 ? (head.hovered ? grid.c.saffronTint : Qt.alpha(grid.c.saffronTint, 0.8))
+                             : head.hovered ? grid.c.hover : head.day.getDay() % 6 === 0 ? grid.c.bg : "transparent"
+                        topLeftRadius: 0
                         Rectangle { width: 1; height: parent.height; color: grid.c.hairline }
+                        Rectangle { visible: head.today; anchors.bottom: parent.bottom; width: parent.width; height: 3; color: grid.c.saffron }
                     }
-                    contentItem: Column {
-                        leftPadding: 10; topPadding: 8
-                        spacing: 0
-                        Text {
-                            textFormat: Text.PlainText
-                            text: grid.loc.dayName(head.day.getDay(), Locale.ShortFormat).toUpperCase().replace(".", "") + "."
-                            font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.7
-                            color: head.today ? grid.c.accent : grid.c.muted
-                        }
+                    contentItem: Item {
                         Row {
-                            spacing: 6
+                            x: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 7
                             Text {
+                                id: headDay
                                 textFormat: Text.PlainText
                                 text: head.day.getDate()
-                                font.family: "JetBrains Mono"; font.pixelSize: 18; font.weight: head.today ? Font.Medium : Font.Normal
-                                color: head.today ? grid.c.accent : grid.c.text
+                                font.family: "Schibsted Grotesk"; font.pixelSize: head.width < 62 ? 17 : 24; font.weight: Font.Bold; font.letterSpacing: -0.6
+                                color: head.today ? (theme.dark ? grid.c.saffronInk : grid.c.text) : grid.c.text
                             }
-                            Rectangle {
-                                visible: head.today
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 16; height: 3; color: grid.c.saffron
+                            Text {
+                                textFormat: Text.PlainText
+                                anchors.baseline: headDay.baseline
+                                text: grid.loc.dayName(head.day.getDay(), head.width < 70 ? Locale.NarrowFormat : Locale.ShortFormat).replace(".", "")
+                                font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium
+                                color: head.today ? grid.c.saffronInk : grid.c.muted
                             }
+                        }
+                        // the hours taken that day
+                        Text {
+                            readonly property int load: (grid.loads[head.index] || { load: 0 }).load
+                            textFormat: Text.PlainText
+                            visible: load > 0 && head.width > 104
+                            anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+                            text: W.durShort(load)
+                            font.family: "JetBrains Mono"; font.pixelSize: 11
+                            color: head.today ? grid.c.saffronInk : grid.c.muted
                         }
                     }
                 }
@@ -348,7 +410,7 @@ Rectangle {
                         id: chipMover
                         anchors.fill: parent
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        readonly property bool canMove: chip.modelData.occ.movable && !chip.modelData.occ.task
+                        readonly property bool canMove: (chip.modelData.occ.movable || !!chip.modelData.occ.placeable)
                                                         && !chip.modelData.cutLeft && !chip.modelData.cutRight
                         cursorShape: pressed && moved ? (copying ? Qt.DragCopyCursor : Qt.ClosedHandCursor) : Qt.PointingHandCursor
                         preventStealing: true
@@ -359,10 +421,11 @@ Rectangle {
                             grid.forceActiveFocus()
                             origin = mapToItem(band, mouse.x, mouse.y)
                             moved = false
-                            copying = !!(mouse.modifiers & (Qt.ControlModifier | Qt.AltModifier))
+                            copying = !chip.modelData.occ.task && !!(mouse.modifiers & Qt.ControlModifier)
                         }
                         onPositionChanged: mouse => { follow(mouse); grid.watch(this, mouse) }
                         function follow(mouse) {
+                            if (mouse.modifiers !== undefined) grid.fine = !!(mouse.modifiers & Qt.AltModifier)
                             if (!(pressedButtons & Qt.LeftButton) || !canMove)
                                 return
                             const p = mapToItem(band, mouse.x, mouse.y)
@@ -378,9 +441,10 @@ Rectangle {
                             } else {
                                 // into the hours: a timed event of the usual length, where the pointer is
                                 const h = mapToItem(hours, mouse.x, mouse.y)
-                                const f = Math.max(0, Math.min(24 * 60 - grid.slotLength, grid.minutesAt(h.y)))
+                                const lasting = b.occ.task ? b.occ.minutes || 30 : grid.slotLength
+                                const f = Math.max(0, Math.min(24 * 60 - lasting, grid.minutesAt(h.y)))
                                 grid.ghost = { kind: copying ? "copy" : "move", occ: b.occ, col: grid.colAt(h.x), from: f,
-                                               to: f + grid.slotLength, startCol: -1, startFrom: -1, startTo: -1 }
+                                               to: f + lasting, startCol: -1, startFrom: -1, startTo: -1 }
                             }
                         }
                         onReleased: grid.finish()
@@ -426,12 +490,14 @@ Rectangle {
         }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: grid.c.line }
 
+        FoldLine { above: true }
         // the hours
         Flickable {
             id: flick
             Layout.fillWidth: true
             Layout.fillHeight: true
-            contentHeight: 24 * grid.hourH
+            contentHeight: grid.last * grid.hourH / 60
+            topMargin: -grid.minY
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             interactive: grid.ghost === null
@@ -439,7 +505,7 @@ Rectangle {
 
             Item {
                 id: hours
-                width: flick.width; height: flick.contentHeight
+                width: flick.width; height: 24 * grid.hourH
 
                 Repeater {
                     model: 24
@@ -453,9 +519,18 @@ Rectangle {
                             visible: index > 0
                             width: grid.gutter - 10; y: -7
                             horizontalAlignment: Text.AlignRight
-                            text: String(index).padStart(2, "0") + ":00"
+                            text: index + ":00"
                             font.family: "JetBrains Mono"; font.pixelSize: 11
                             color: grid.c.muted
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: index > 0 && grid.zone2 !== ""
+                            width: 38; y: -7
+                            horizontalAlignment: Text.AlignRight
+                            text: W.hm(((index * 60 + grid.shift2) % 1440 + 1440) % 1440)
+                            font.family: "JetBrains Mono"; font.pixelSize: 10
+                            color: grid.c.faint
                         }
                     }
                 }
@@ -469,17 +544,21 @@ Rectangle {
                         x: grid.gutter + index * grid.colW
                         width: grid.colW; height: parent.height
                         Rectangle { anchors.fill: parent; color: grid.c.bg; opacity: 0.55; visible: column.day.getDay() % 6 === 0 }
-                        // outside the working hours
                         Rectangle {
-                            visible: !!grid.work && column.day.getDay() % 6 !== 0
-                            width: parent.width; height: grid.work ? grid.work[0] * grid.hourH / 60 : 0
-                            color: grid.c.bg; opacity: theme.dark ? 0.55 : 0.8
+                            anchors.fill: parent
+                            visible: grid.days > 1 && D.sameDay(column.day, grid.now)
+                            color: Qt.alpha(grid.c.saffronTint, theme.dark ? 0.35 : 0.45)
                         }
-                        Rectangle {
-                            visible: !!grid.work && column.day.getDay() % 6 !== 0
-                            y: grid.work ? grid.work[1] * grid.hourH / 60 : 0
-                            width: parent.width; height: parent.height - y
-                            color: grid.c.bg; opacity: theme.dark ? 0.55 : 0.8
+                        // proposing times: what is free, long enough, in green
+                        Repeater {
+                            model: grid.picks === null ? [] : agenda.web.freeTimes(D.iso(column.day), grid.pickLength, 12, grid.pickGuests)
+                            Rectangle {
+                                required property var modelData
+                                x: 2; width: column.width - 4
+                                y: modelData[0] * grid.hourH / 60; height: (modelData[1] - modelData[0]) * grid.hourH / 60
+                                radius: 8
+                                color: grid.c.okTint
+                            }
                         }
                         Rectangle { width: 1; height: parent.height; color: grid.c.hairline }
                         // a click: an event of the default length; a drag: one that long
@@ -494,6 +573,7 @@ Rectangle {
                             onPressed: mouse => { grid.forceActiveFocus(); pressY = mouse.y; pressX = mouse.x; moved = false; lasso = !!(mouse.modifiers & Qt.ShiftModifier) }
                             onPositionChanged: mouse => { follow(mouse); grid.watch(this, mouse) }
                             function follow(mouse) {
+                                if (mouse.modifiers !== undefined) grid.fine = !!(mouse.modifiers & Qt.AltModifier)
                                 if (!(pressedButtons & Qt.LeftButton))
                                     return
                                 if (!grid.ghost && Math.abs(mouse.y - pressY) < 6 && Math.abs(mouse.x - pressX) < 6)
@@ -527,6 +607,30 @@ Rectangle {
                                     grid.activate(grid.at(column.index, Math.floor(mouse.y / grid.hourH * 2) * 30), false)
                             }
                         }
+                        // the way there, hatched above its event
+                        Repeater {
+                            model: grid.timed(column.index).filter(t => t.occ.travel > 0 && !t.cutTop)
+                            Hatch {
+                                required property var modelData
+                                readonly property color tone: Colors.display(modelData.occ.ownColor || modelData.occ.color, theme.dark)
+                                x: 3 + modelData.col * (column.width - 6) / modelData.cols
+                                width: (column.width - 6) / modelData.cols - 2
+                                height: modelData.occ.travel * grid.hourH / 60 - 1
+                                y: modelData.top - height
+                                radius: 6
+                                ink: Qt.alpha(tone, 0.55)
+                                border.width: 1; border.color: Qt.alpha(tone, 0.45)
+                                Text {
+                                    textFormat: Text.PlainText
+                                    anchors.centerIn: parent
+                                    visible: parent.height >= 15 && parent.width > 60
+                                    text: " " + W.t("tripN", { n: W.dur(parent.modelData.occ.travel) }) + " "
+                                    font.family: "Schibsted Grotesk"; font.pixelSize: 11
+                                    color: grid.c.text
+                                    Rectangle { z: -1; anchors.fill: parent; radius: 4; color: grid.c.card }
+                                }
+                            }
+                        }
                         Repeater {
                             model: grid.timed(column.index)
                             EventBlock {
@@ -536,17 +640,20 @@ Rectangle {
                                 cutTop: modelData.cutTop
                                 cutBottom: modelData.cutBottom
                                 selected: !!grid.selected[modelData.occ.key]
+                                leaving: grid.moves.some(m => m.occ.key === modelData.occ.key)
+                                past: agenda.web.prefs.dim !== false && modelData.occ.endTs * 1000 < grid.now.getTime()
                                 x: 3 + modelData.col * (column.width - 6) / modelData.cols
                                 y: modelData.top + 1
                                 width: (column.width - 6) / modelData.cols - 2
                                 height: modelData.height - 2
                                 opacity: grid.ghost && grid.ghost.occ && grid.ghost.kind !== "copy" && !grid.ghost.copy && grid.ghost.occ.key === modelData.occ.key ? 0.35 : 1
                                 onClicked: grid.eventClicked(modelData.occ, this)
+                                ringLit: mover.containsMouse && onRing(mover.mouseX, mover.mouseY)
                                 // drag to move, lower edge to lengthen (only mine, and not cut by the day)
                                 MouseArea {
                                     id: mover
                                     anchors.fill: parent
-                                    readonly property bool canMove: block.occ.movable && !block.cutTop && !block.cutBottom
+                                    readonly property bool canMove: (block.occ.movable || !!block.occ.placeable) && !block.cutTop && !block.cutBottom
                                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                                     cursorShape: pressed && moved ? (copying ? Qt.DragCopyCursor : Qt.ClosedHandCursor)
                                                  : resizing || resizingTop ? Qt.SizeVerCursor : Qt.PointingHandCursor
@@ -559,6 +666,7 @@ Rectangle {
                                     hoverEnabled: true
                                     onPositionChanged: mouse => { follow(mouse); grid.watch(this, mouse) }
                                     function follow(mouse) {
+                                        if (mouse.modifiers !== undefined) grid.fine = !!(mouse.modifiers & Qt.AltModifier)
                                         if (!pressed) {
                                             resizing = canMove && mouse.y > height - 7 && height > 30
                                             resizingTop = canMove && !resizing && mouse.y < 5 && height > 30
@@ -598,12 +706,12 @@ Rectangle {
                                         grid.forceActiveFocus()
                                         origin = mapToItem(hours, mouse.x, mouse.y)
                                         moved = false
-                                        copying = !!(mouse.modifiers & (Qt.ControlModifier | Qt.AltModifier))
+                                        copying = !block.occ.task && !!(mouse.modifiers & Qt.ControlModifier)
                                     }
                                     onReleased: grid.finish()
                                     onCanceled: { grid.ghost = null; grid.dragging = null }
                                     onExited: if (!pressed) { resizing = false; resizingTop = false }
-                                    onDoubleClicked: mouse => { if (mouse.button === Qt.LeftButton) grid.renameRequested(block.occ, block) }
+                                    onDoubleClicked: mouse => { if (mouse.button === Qt.LeftButton && !block.occ.task) grid.renameRequested(block.occ, block) }
                                     onClicked: mouse => {
                                         if (moved)
                                             return
@@ -611,18 +719,68 @@ Rectangle {
                                             grid.menuRequested(block.occ, new Date(block.occ.start), false, block, mouse.x, mouse.y)
                                         else if (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier))
                                             grid.eventToggled(block.occ)
+                                        else if (block.onRing(mouse.x, mouse.y))
+                                            agenda.tickTask(block.occ.uid)
                                         else
                                             grid.eventClicked(block.occ, block)
                                     }
                                 }
                             }
                         }
+                        // where Ornis would put it: nothing has moved yet
+                        Repeater {
+                            model: grid.moves.filter(m => m.start.slice(0, 10) === D.iso(column.day))
+                            Rectangle {
+                                required property var modelData
+                                readonly property var from: new Date(modelData.start)
+                                readonly property color tone: Colors.display(modelData.occ.ownColor || modelData.occ.color, theme.dark)
+                                x: 3; width: column.width - 6
+                                y: D.minutes(from) * grid.hourH / 60 + 1
+                                height: Math.max(20, (modelData.endTs - modelData.startTs) / 60 * grid.hourH / 60 - 2)
+                                radius: 8
+                                color: Colors.over(tone, 0.22, grid.c.card)
+                                border.width: 2; border.color: grid.c.saffron
+                                Text {
+                                    textFormat: Text.PlainText
+                                    x: 9; y: 5; width: parent.width - 16
+                                    elide: Text.ElideRight
+                                    text: (parent.modelData.occ.title || plume.t.untitled) + "\n" + D.hm(parent.from) + " – " + D.hm(new Date(parent.modelData.end))
+                                    font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: Font.DemiBold
+                                    color: grid.c.text
+                                }
+                            }
+                        }
+                        // the times proposed so far
+                        Repeater {
+                            model: (grid.picks || []).filter(s => D.iso(new Date(s * 1000)) === D.iso(column.day))
+                            Rectangle {
+                                id: pickMark
+                                required property var modelData
+                                readonly property date from: new Date(modelData * 1000)
+                                x: 3; width: column.width - 6
+                                y: D.minutes(from) * grid.hourH / 60 + 1
+                                height: Math.max(20, grid.pickLength * grid.hourH / 60 - 2)
+                                radius: 8
+                                color: grid.c.ok
+                                Text {
+                                    textFormat: Text.PlainText
+                                    x: 9; anchors.verticalCenter: parent.verticalCenter
+                                    text: W.hm(D.minutes(pickMark.from))
+                                    font.family: "JetBrains Mono"; font.pixelSize: 13; font.weight: Font.Medium
+                                    color: theme.dark ? "#0A1424" : "white"
+                                }
+                                Icon { anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter } name: "close"; size: 12; color: theme.dark ? "#0A1424" : "white" }
+                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: grid.pickToggled(pickMark.modelData) }
+                            }
+                        }
                         Rectangle {
-                            visible: D.sameDay(column.day, grid.now)
+                            visible: D.iso(column.day) >= D.iso(grid.now) && grid.holdsNow
                             y: D.minutes(grid.now) * grid.hourH / 60 - 1
-                            width: parent.width; height: 2
+                            readonly property bool here: D.sameDay(column.day, grid.now)
+                            width: parent.width; height: here ? 2 : 1
+                            opacity: here ? 1 : 0.35
                             color: grid.c.saffron
-                            Rectangle { x: -4; y: -3; width: 8; height: 8; radius: 4; color: grid.c.saffron }
+                            Rectangle { visible: parent.here; x: -4; y: -3; width: 8; height: 8; radius: 4; color: grid.c.saffron }
                         }
                     }
                 }
@@ -665,6 +823,15 @@ Rectangle {
                             color: grid.c.muted
                         }
                     }
+                }
+
+                // the time it is, beside the line of now
+                Rectangle {
+                    visible: grid.holdsNow
+                    x: grid.gutter - width - 6; y: D.minutes(grid.now) * grid.hourH / 60 - 9
+                    width: nowText.implicitWidth + 10; height: 18; radius: 5
+                    color: grid.c.saffron
+                    Text { id: nowText; textFormat: Text.PlainText; anchors.centerIn: parent; text: W.hm(D.minutes(grid.now)); font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium; color: grid.c.saffronText }
                 }
 
                 // the lasso (Maj + drag): the events it touches are selected
@@ -752,5 +919,82 @@ Rectangle {
                 }
             }
         }
+        FoldLine { above: false }
+        // how to read the blocks
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 28
+            color: grid.c.card
+            Rectangle { width: parent.width; height: 1; color: grid.c.hairline }
+            Row {
+                x: 14; anchors.verticalCenter: parent.verticalCenter
+                spacing: 18
+                component Key: Row {
+                    property alias text: keyWord.text
+                    property alias mark: slot.data
+                    spacing: 7
+                    Item { id: slot; width: 14; height: 14; anchors.verticalCenter: parent.verticalCenter }
+                    Text { id: keyWord; textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; font.family: "Schibsted Grotesk"; font.pixelSize: 12; color: grid.c.muted }
+                }
+                Key { text: W.t("lgOthers"); mark: Rectangle { anchors.fill: parent; radius: 4; color: "#002FA7" } }
+                Key { text: W.t("lgAlone"); mark: Rectangle { anchors.fill: parent; radius: 4; color: Colors.over(Qt.color(grid.c.action), theme.dark ? 0.3 : 0.15, grid.c.card); border.width: 1; border.color: Qt.alpha(grid.c.action, 0.35) } }
+                Key { text: W.t("lgAsk"); mark: Hatch { anchors.fill: parent; radius: 4; step: 5; ink: Qt.alpha(grid.c.action, 0.35); border.width: 1.5; border.color: grid.c.action } }
+                Key { visible: grid.width > 560; text: W.t("task"); mark: Rectangle { anchors.fill: parent; radius: 7; color: "transparent"; border.width: 1.4; border.color: grid.c.muted } }
+                Key { visible: grid.width > 640; text: W.t("trip"); mark: Hatch { anchors.fill: parent; radius: 4; step: 4; ink: Qt.alpha(grid.c.ok, 0.7) } }
+            }
+        }
+    }
+
+    // the night, folded in one line: what stands there is still named; a click opens the 24 hours
+    component FoldLine: AbstractButton {
+        id: fold
+        property bool above: true
+        readonly property bool open_: grid.full && agenda.web.prefs.fold !== false
+        visible: above ? open_ || (grid.folded && grid.first > 0) : grid.folded && grid.last < 1440
+        Layout.fillWidth: true
+        Layout.preferredHeight: 26
+        hoverEnabled: true
+        readonly property string label: open_ ? W.t("foldNight") : W.t(above ? "nightTop" : "nightEnd", { h: W.hm((above ? grid.first : grid.last) % 1440) })
+        Accessible.name: open_ ? label : W.t("nightOpen", { n: label })
+        onClicked: grid.full = !grid.full
+        background: Rectangle {
+            color: fold.hovered ? grid.c.hover : grid.c.bg
+            Rectangle { width: parent.width; height: 1; y: fold.above ? parent.height - 1 : 0; color: grid.c.hairline }
+        }
+        contentItem: Item {
+            Text {
+                textFormat: Text.PlainText
+                x: fold.open_ ? 12 : 4; anchors.verticalCenter: parent.verticalCenter
+                width: fold.open_ ? parent.width - 20 : grid.gutter - 4
+                elide: Text.ElideRight
+                text: fold.open_ ? fold.label : (fold.above ? "↑ " : "↓ ") + W.hm((fold.above ? grid.first : grid.last) % 1440)
+                font.family: "JetBrains Mono"; font.pixelSize: 11
+                color: grid.c.muted
+            }
+            Repeater {
+                model: fold.open_ ? 0 : grid.days
+                Text {
+                    required property int index
+                    readonly property var out: grid.outside(index, fold.above)
+                    textFormat: Text.PlainText
+                    visible: out.length > 0
+                    x: grid.gutter + index * grid.colW + 10; width: grid.colW - 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    elide: Text.ElideRight
+                    text: out.join(", ")
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 11; font.weight: Font.DemiBold
+                    color: grid.c.text
+                }
+            }
+        }
+    }
+    function outside(col, top) {
+        const ds = dayStart(col), out = []
+        for (const t of timed(col)) {
+            const a = D.onDay(new Date(t.occ.start), ds), z = D.onDay(new Date(t.occ.end), ds)
+            if (top ? a < first : z > last)
+                out.push(!top && a < last ? W.t("untilH", { h: W.hm(z % 1440) }) : W.hm(a) + " " + (t.occ.title || plume.t.untitled))
+        }
+        return out.slice(0, 3)
     }
 }

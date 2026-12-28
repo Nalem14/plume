@@ -6,6 +6,7 @@ import QtQuick.Controls
 import QtQuick.Effects
 import QtQuick.Layouts
 import "../components"
+import "../calendar"
 import "../mail"
 
 Popup {
@@ -695,87 +696,10 @@ Popup {
                 }
             }
 
-            // ---- Agenda --------------------------------------------------------------------------------------
+            // ---- Agenda: the settings of the account, the same as in the browser (AgendaSettings.qml) -----------
             Page {
                 key: "calendar"
-                ColumnLayout {
-                    spacing: 12
-                    Heading { text: plume.t.settings_views; Layout.topMargin: 0 }
-                    Group {
-                        Choice {
-                            label: plume.t.pref_cal_view
-                            options: ["day", "week", "month", "agenda"].map(v => ({ text: plume.t["view_" + v], value: v }))
-                            value: plume.prefs.cal_view
-                            onPicked: value => plume.setPref("cal_view", value)
-                        }
-                        Line_ {}
-                        Choice {
-                            label: plume.t.pref_cal_day_start
-                            hint: plume.t.pref_cal_day_start_hint
-                            options: [5, 6, 7, 8, 9, 10].map(h => ({ text: Qt.formatTime(new Date(2000, 0, 1, h, 0), Qt.locale(plume.locale), Locale.ShortFormat), value: h }))
-                            value: plume.prefs.cal_day_start
-                            onPicked: value => plume.setPref("cal_day_start", value)
-                        }
-                        Line_ {}
-                        Option {
-                            label: plume.t.pref_cal_workweek
-                            hint: plume.t.pref_cal_workweek_hint
-                            checked: plume.prefs.cal_workweek === true
-                            onToggled: value => plume.setPref("cal_workweek", value)
-                        }
-                        Line_ {}
-                        Choice {
-                            label: plume.t.pref_cal_hours
-                            hint: plume.t.pref_cal_hours_hint
-                            readonly property var loc: Qt.locale(plume.locale)
-                            function h(n) { return Qt.formatTime(new Date(2000, 0, 1, n, 0), loc, Locale.ShortFormat) }
-                            options: [{ text: plume.t.pref_cal_hours_none, value: "" }].concat([[8, 17], [8, 18], [9, 17], [9, 18], [10, 19]]
-                                         .map(r => ({ text: h(r[0]) + " – " + h(r[1]), value: r[0] + "-" + r[1] })))
-                            value: plume.prefs.cal_work_hours || ""
-                            onPicked: value => plume.setPref("cal_work_hours", value)
-                        }
-                        Line_ {}
-                        Choice {
-                            label: plume.t.pref_cal_zoom
-                            options: [[44, plume.t.pref_cal_zoom_compact], [56, plume.t.pref_cal_zoom_normal], [76, plume.t.pref_cal_zoom_large]]
-                                         .map(z => ({ text: z[1], value: z[0] }))
-                            value: plume.prefs.cal_zoom || 56
-                            onPicked: value => plume.setPref("cal_zoom", value)
-                        }
-                        Line_ {}
-                        Option {
-                            label: plume.t.pref_cal_tasks
-                            hint: plume.t.pref_cal_tasks_hint
-                            checked: plume.prefs.cal_tasks !== false
-                            onToggled: value => plume.setPref("cal_tasks", value)
-                        }
-                    }
-                    Heading { text: plume.t.settings_new_event }
-                    Group {
-                        Choice {
-                            label: plume.t.pref_cal_default
-                            hint: plume.t.pref_cal_default_hint
-                            options: [{ text: plume.t.pref_cal_default_last, value: -1 }, { text: plume.t.pref_cal_default_auto, value: 0 }].concat(
-                                         agenda.calendars.filter(c => !c.readonly).map(c => ({ text: c.name, value: c.id, color: c.color })))
-                            value: plume.prefs.cal_default
-                            onPicked: value => plume.setPref("cal_default", value)
-                        }
-                        Line_ {}
-                        Choice {
-                            label: plume.t.pref_cal_duration
-                            options: [[15, "15 min"], [30, "30 min"], [45, "45 min"], [60, "1 h"], [90, "1 h 30"], [120, "2 h"]].map(d => ({ text: d[1], value: d[0] }))
-                            value: plume.prefs.cal_duration
-                            onPicked: value => plume.setPref("cal_duration", value)
-                        }
-                        Line_ {}
-                        Choice {
-                            label: plume.t.pref_cal_reminder
-                            options: ["", "0", "10", "30", "60", "1440"].map(v => ({ text: plume.t["reminder_" + v], value: v }))
-                            value: plume.prefs.cal_reminder
-                            onPicked: value => plume.setPref("cal_reminder", value)
-                        }
-                    }
-                }
+                AgendaSettings { onWanted: what => { dialog.close(); plume.calendarRequested(what, "") } }
             }
 
             // ---- Notifications: what tells you while you look elsewhere (alerts.py, shared with Meet) -----------

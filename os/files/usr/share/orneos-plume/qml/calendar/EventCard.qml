@@ -1,5 +1,5 @@
-// The event's card, next to where it was clicked: when, where, Meet, guests, the answer to an
-// invitation, then edit and delete.
+// The event's card, next to where it was clicked: when, where, the trip, Meet, its files and what it is linked to, its guests,
+// the answer to an invitation (with a word, or another time), then edit, find another time, delete.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Effects
@@ -9,6 +9,7 @@ import "../components/colors.js" as Colors
 import "../components/dates.js" as D
 import "../mail"
 import "repeat.js" as R
+import "words.js" as W
 
 Popup {
     id: card
@@ -16,8 +17,19 @@ Popup {
     signal editRequested(var info)
     signal deleteRequested(var info)
     signal duplicateRequested(var info)
-    signal prepareRequested(var event)
-    property var meeting: null           // to prepare: with someone, not over (Courrier: MeetingPrep)
+    signal openRequested(var occ)                  // another event, from what Ornis found around this one
+    signal answered(var occ, string status)        // written, and the organizer told, by the view
+    signal wordRequested(var occ, string status)   // an answer with a word, or another time proposed
+    signal findTimeRequested(var info)
+    signal agendaWritten(var info, string text)    // the points Ornis wrote, after the notes there were
+    property int pen: 0                            // being written
+    function writeAgenda() { pen = agenda.web.writeAgenda(info.eventId, info.rid || "") }
+    property var occ: ({})
+    readonly property bool mine: !info.readonly && !info.canRespond
+    readonly property var links: (info.links || []).filter(l => l.url !== info.meet)
+    property bool upcoming: false        // still worth preparing
+    property var brief: null             // « Avant d'y aller »: {rows, points, ask}, being made while `job`
+    property int job: 0
     property bool allGuests: false
     property point anchorPoint
     property real anchorWidth
@@ -26,18 +38,54 @@ Popup {
 
     function show(occ, anchorItem) {
         info = agenda.details(occ.eventId, occ.rid)
+        card.occ = occ
         if (!info.eventId)
             return
         allGuests = false
-        const near = new Date(info.end).getTime() > Date.now() && new Date(info.start).getTime() < Date.now() + 60 * 86400000
-        meeting = near && others.length > 0 && plume.modules.indexOf("mail") >= 0 && mail.state === "ready"
-                  ? OrnisMail.events().find(e => e.eventId === occ.eventId && e.rid === occ.rid && e.people.length > 0) || null : null
-        anchorPoint = anchorItem.mapToItem(Overlay.overlay, 0, 0)
-        anchorWidth = anchorItem.width
+        upcoming = info.status !== "CANCELLED" && new Date(info.end).getTime() > Date.now()
+        stopBrief()
+        // nothing on the page to stand beside: in the middle
+        const o = Overlay.overlay
+        anchorPoint = anchorItem ? anchorItem.mapToItem(o, 0, 0) : Qt.point((o.width - width) / 2 - 10, o.height / 6)
+        anchorWidth = anchorItem ? anchorItem.width : 0
         place()
         open()
         Qt.callLater(place)
+        if (toPrepare) { toPrepare = false; prepare() }
     }
+    property bool toPrepare: false       // opened to be prepared at once
+    /** « Préparer »: what the other apps know of it, then what is worth knowing before going */
+    function prepare() {
+        stopBrief()
+        const mails = []
+        for (const p of others.slice(0, 3))
+            for (const m of plume.modules.indexOf("mail") >= 0 ? mailornis.around.exchanges(p.email, 3) : [])
+                mails.push({ title: m.subject, who: p.name || p.email, mid: m.mid, at: m.at })
+        brief = { rows: [], points: [], ask: [] }
+        job = agenda.web.prepare(info.eventId, info.rid || "", mails.sort((a, b) => b.at - a.at).slice(0, 3), mailornis.ready)
+        if (!job) brief = null
+    }
+    function stopBrief() {
+        if (job) agenda.web.stop(job)
+        job = 0; brief = null
+    }
+    Connections {
+        target: agenda.web
+        function onNear(number, rows) { if (number === card.job) card.brief = Object.assign({}, card.brief, { rows: rows }) }
+        function onOrnisSaid(number, answer) {
+            if (number && number === card.pen) {
+                card.pen = 0
+                const before = (card.info.description || "").trim()
+                card.agendaWritten(card.info, (before ? before + "\n\n" : "") + answer.say)
+                card.info = agenda.details(card.info.eventId, card.info.rid || "")
+                return
+            }
+            if (number && number === card.job) { card.job = 0; card.brief = Object.assign({}, card.brief, { points: answer.points || [], ask: answer.ask || [] }) }
+        }
+        function onOrnisFailed(number, phrase) { if (number && number === card.pen) { card.pen = 0; card.brief = { rows: [], points: [], ask: [], problem: phrase } } else if (number && number === card.job) { card.job = 0; card.brief = Object.assign({}, card.brief, { problem: phrase }) } }
+    }
+    onClosed: { stopBrief(); if (pen) agenda.web.stop(pen); pen = 0 }
+
     // beside what was clicked, and always whole in the window (its height is known once laid out)
     function place() {
         const overlay = Overlay.overlay
@@ -51,7 +99,7 @@ Popup {
         card.x = x
         card.y = Math.max(16, Math.min(p.y, overlay.height - height - 16))
     }
-    onHeightChanged: if (opened) place()
+    onHeightChanged: if (visible) place()
     height: Math.min(implicitHeight, Overlay.overlay ? Overlay.overlay.height - 32 : implicitHeight)
     // the links of a description: plain text with its addresses made clickable
     function linkify(text) {
@@ -112,7 +160,7 @@ Popup {
             spacing: 10
             RowLayout {
                 spacing: 8
-                Rectangle { implicitWidth: 10; implicitHeight: 10; radius: 3; color: Colors.display(card.info.color || "#002FA7", theme.dark) }
+                Rectangle { implicitWidth: 10; implicitHeight: 10; radius: 3; color: Colors.display(card.info.eventColor || card.info.color || "#002FA7", theme.dark) }
                 // the calendar: another one is picked here, an invitation too (it has no editor)
                 AbstractButton {
                     id: calendarPick
@@ -144,7 +192,7 @@ Popup {
                             model: calendarPick.others
                             OMenuItem {
                                 required property var modelData
-                                text: modelData.name
+                                text: modelData.label
                                 dot: Colors.display(modelData.color, theme.dark)
                                 onTriggered: { agenda.moveEvent(card.info.eventId, modelData.id); card.close() }
                             }
@@ -153,9 +201,21 @@ Popup {
                 }
                 OButton { kind: "quiet"; iconName: "close"; iconSize: 16; height_: 28; implicitWidth: 28; tip: plume.t.close; onClicked: card.close() }
             }
+            component Note: Rectangle {
+                property alias text: noteText.text
+                property bool bad: false
+                Layout.fillWidth: true
+                implicitHeight: noteText.implicitHeight + 16
+                radius: 8
+                color: bad ? card.c.dangerTint : card.c.saffronTint
+                Txt { id: noteText; x: 12; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 24; font.pixelSize: 13; font.weight: Font.Medium; color: parent.bad ? card.c.danger : card.c.saffronInk }
+            }
+            Note { visible: card.info.status === "CANCELLED"; bad: true; text: W.t("cancelledBy", { n: card.info.organizerName || card.info.organizer || W.t("organiser") }) }
+            Note { visible: !!card.info.counter; text: W.t("youProposed", { w: card.info.counter || "" }) }
             Text {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
+                font.strikeout: card.info.status === "CANCELLED"
                 text: card.info.title || plume.t.untitled
                 wrapMode: Text.Wrap
                 font.family: "Schibsted Grotesk"; font.pixelSize: 19; font.weight: Font.DemiBold
@@ -216,6 +276,30 @@ Popup {
                     ToolTip.text: /^https?:\/\//.test(card.info.location || "") ? plume.t.open_link : plume.t.open_map
                 }
             }
+            // when to leave, kept before it
+            RowLayout {
+                visible: card.info.travel > 0 && !card.info.allDay
+                spacing: 10
+                Icon { name: "clock"; size: 16; color: card.c.muted }
+                Txt {
+                    Layout.fillWidth: true
+                    text: W.t("trip") + ", " + W.durLong(card.info.travel || 0) + ". " + W.t("leaveAt", { t: card.info.start ? D.hm(new Date(new Date(card.info.start).getTime() - (card.info.travel || 0) * 60000)) : "" })
+                }
+            }
+            RowLayout {
+                visible: (card.info.reminders || []).length > 0
+                spacing: 10
+                Icon { Layout.alignment: Qt.AlignTop; Layout.topMargin: 2; name: "bell"; size: 16; color: card.c.muted }
+                Txt { Layout.fillWidth: true; font.pixelSize: 13; color: card.c.muted; text: W.list((card.info.reminders || []).map(r => W.alarmText(r, !!card.info.allDay))) }
+            }
+            RowLayout {
+                readonly property var words: (card.info.tags || []).concat(card.info.focus ? [W.t("focus")] : [], card.info.cls === "PRIVATE" ? [W.t("clsPrivate")] : card.info.cls === "CONFIDENTIAL" ? [W.t("clsBusy")] : [],
+                                                                         card.info.status === "TENTATIVE" ? [W.t("stMaybe")] : [])
+                visible: words.length > 0
+                spacing: 10
+                Icon { name: "tag"; size: 16; color: card.c.muted }
+                Txt { Layout.fillWidth: true; font.pixelSize: 13; color: card.c.muted; text: parent.words.join(", ") }
+            }
             OButton {
                 visible: !!card.info.meet
                 kind: "primary"
@@ -223,16 +307,93 @@ Popup {
                 text: card.info.meetName ? plume.t.join_on.replace("%1", card.info.meetName) : plume.t.join_meet
                 onClicked: { plume.openUrl(card.info.meet); card.close() }
             }
-            OButton {
-                objectName: "eventPrepare"
-                visible: !!card.meeting
-                iconName: "ornis"
-                text: OrnisMail.t("prepare")
-                onClicked: { const m = card.meeting; card.close(); card.prepareRequested(m) }
+            Flow {
+                Layout.fillWidth: true
+                visible: card.upcoming && (card.brief === null || writing.visible)
+                spacing: 8
+                OButton {
+                    objectName: "eventPrepare"
+                    visible: card.brief === null
+                    iconName: mailornis.ready ? "ornis" : "search"
+                    text: W.t("prepare")
+                    onClicked: card.prepare()
+                }
+                OButton {
+                    id: writing
+                    objectName: "eventAgenda"
+                    visible: mailornis.ready && card.mine && card.others.length > 0
+                    enabled: card.pen === 0
+                    iconName: "ornis"
+                    text: W.t(card.pen ? "writing" : "writeAgenda")
+                    onClicked: card.writeAgenda()
+                }
+            }
+            Rectangle {
+                visible: card.brief !== null
+                Layout.fillWidth: true
+                implicitHeight: before.implicitHeight + 24
+                radius: 10
+                color: card.c.tint
+                ColumnLayout {
+                    id: before
+                    x: 14; y: 12
+                    width: parent.width - 28
+                    spacing: 8
+                    RowLayout {
+                        spacing: 8
+                        Icon { name: "ornis-mascot"; size: 22; thinking: card.job > 0 }
+                        Txt { Layout.fillWidth: true; font.weight: Font.Bold; text: W.t("beforeGoing") }
+                        OButton { kind: "quiet"; iconName: "close"; iconSize: 14; height_: 26; implicitWidth: 26; tip: plume.t.close; onClicked: card.stopBrief() }
+                    }
+                    Txt { visible: card.job > 0; Layout.fillWidth: true; font.pixelSize: 13; color: card.c.muted; text: W.t(card.brief && card.brief.rows.length ? "thinking" : "lookingAround") }
+                    Repeater {
+                        model: card.brief ? card.brief.points : []
+                        RowLayout {
+                            required property string modelData
+                            spacing: 8
+                            Rectangle { Layout.alignment: Qt.AlignTop; Layout.topMargin: 7; implicitWidth: 5; implicitHeight: 5; radius: 2.5; color: card.c.saffron }
+                            Txt { Layout.fillWidth: true; text: parent.modelData }
+                        }
+                    }
+                    Txt { visible: !!card.brief && card.brief.ask.length > 0; Layout.fillWidth: true; font.pixelSize: 13; text: W.t("toAsk") + " " + (card.brief ? card.brief.ask.join(" ") : "") }
+                    Txt { visible: !!card.brief && !card.job && !card.brief.points.length && !card.brief.rows.length && !card.brief.problem; Layout.fillWidth: true; font.pixelSize: 13; color: card.c.muted; text: W.t("nothingAround") }
+                    Txt { visible: !!card.brief && !!card.brief.problem; Layout.fillWidth: true; font.pixelSize: 13; color: card.c.danger; text: card.brief ? card.brief.problem || "" : "" }
+                    Repeater {
+                        model: card.brief ? card.brief.rows.slice(0, 7) : []
+                        AbstractButton {
+                            id: found
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: 40
+                            hoverEnabled: true
+                            Accessible.name: modelData.title
+                            onClicked: {
+                                const x = modelData
+                                if (x.occ) { card.openRequested(x.occ); return }
+                                if (x.kind === "mail") plume.openItem("mail", x.mid)
+                                else plume.openUrl(x.url)
+                                card.close()
+                            }
+                            background: Rectangle { radius: 8; color: found.hovered || found.visualFocus ? card.c.hover : card.c.card }
+                            contentItem: RowLayout {
+                                spacing: 10
+                                Icon { Layout.leftMargin: 10; name: W.KIND_ICON[found.modelData.kind] || "link"; size: 16; color: card.c.accent }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; Layout.rightMargin: 10
+                                    spacing: 0
+                                    Txt { Layout.fillWidth: true; wrapMode: Text.NoWrap; elide: Text.ElideRight; font.pixelSize: 13; font.weight: Font.DemiBold; text: found.modelData.title }
+                                    Txt { Layout.fillWidth: true; wrapMode: Text.NoWrap; elide: Text.ElideRight; font.pixelSize: 12; color: card.c.muted; text: found.modelData.occ ? W.when(found.modelData.occ.startTs, true) : found.modelData.sub }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             // the mails, notes, tasks it is linked to: a line each, opened by a click (never their address as text)
             Repeater {
-                model: card.split.links
+                model: card.split.links.concat((card.info.attach || []).map(a => ({ url: a.url, title: a.name || a.url.replace(/^https?:\/\//, ""), icon: /^image/.test(a.type) ? "image" : "clip" })),
+                                              card.links.map(l => ({ url: l.url, title: l.title || l.url.replace(/^https?:\/\//, ""), icon: W.KIND_ICON[l.kind] || "link" })),
+                                              card.info.url && card.info.url !== card.info.meet ? [{ url: card.info.url, title: card.info.url.replace(/^https?:\/\//, ""), icon: "globe" }] : [])
                 AbstractButton {
                     id: cardLink
                     required property var modelData
@@ -297,10 +458,10 @@ Popup {
                     RowLayout {
                         required property var modelData
                         spacing: 8
-                        Icon { name: "user"; size: 15; color: card.c.muted }
+                        Face { size: 24; name: modelData.name || ""; email: modelData.email }
                         Text {
                             Layout.fillWidth: true
-                            text: (modelData.name || modelData.email) + (modelData.optional ? " · " + plume.t.guest_optional : "")
+                            text: (modelData.name || modelData.email) + (({ "OPT-PARTICIPANT": " · " + W.t("optional"), "CHAIR": modelData.email === card.info.organizer ? "" : " · " + W.t("leads"), "NON-PARTICIPANT": " · " + W.t("forInfo") })[modelData.role] || "")
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -308,9 +469,10 @@ Popup {
                         }
                         Text {
                             textFormat: Text.PlainText
-                            text: plume.t["status_" + modelData.status] || ""
+                            readonly property bool lost: !!modelData.lost && modelData.status === "NEEDS-ACTION" && !card.info.canRespond
+                            text: lost ? W.t("notDelivered") : plume.t["status_" + modelData.status] || ""
                             font.family: "Schibsted Grotesk"; font.pixelSize: 12
-                            color: modelData.status === "ACCEPTED" ? card.c.ok : modelData.status === "DECLINED" ? card.c.danger : card.c.muted
+                            color: modelData.status === "ACCEPTED" ? card.c.ok : modelData.status === "DECLINED" || lost ? card.c.danger : card.c.muted
                         }
                     }
                 }
@@ -354,9 +516,14 @@ Popup {
                             kind: card.info.myStatus === modelData[0] ? "primary" : "secondary"
                             height_: 32
                             text: modelData[1]
-                            onClicked: { agenda.respond(card.info.eventId, modelData[0]); card.close() }
+                            onClicked: { const o = card.occ, s = modelData[0]; card.close(); card.answered(o, s) }
                         }
                     }
+                }
+                OButton {
+                    Layout.leftMargin: -8
+                    kind: "quiet"; height_: 28; iconName: "chat"; iconSize: 14; text: W.t("addWord")
+                    onClicked: { const o = card.occ, s = card.info.myStatus === "NEEDS-ACTION" ? "ACCEPTED" : card.info.myStatus; card.close(); card.wordRequested(o, s) }
                 }
             }
         }
@@ -386,6 +553,11 @@ Popup {
                         visible: !card.info.readonly && !card.info.canRespond; height: visible ? implicitHeight : 0
                         text: plume.t.duplicate; iconName: "copy"
                         onTriggered: { card.close(); card.duplicateRequested(card.info) }
+                    }
+                    OMenuItem {
+                        visible: card.mine && !card.info.allDay; height: visible ? implicitHeight : 0
+                        text: W.t("findTime"); iconName: "people"
+                        onTriggered: { card.close(); card.findTimeRequested(card.info) }
                     }
                     OMenuItem {
                         visible: card.others.length > 0 || (!!card.info.organizer && card.info.canRespond); height: visible ? implicitHeight : 0

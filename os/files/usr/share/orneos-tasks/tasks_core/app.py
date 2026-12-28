@@ -198,7 +198,7 @@ class App(QObject):
 
     def handle_args(self, args, activation_token=""):
         """--show=UID, --new, --view=day|week|all|list:<href>|…, --search=WORDS, --add TEXT (natural language, from
-        KRunner), --add-json JSON (from Notes), --refresh (Plume tagged a mail « À faire »), --agent (no window:
+        KRunner), --add-json JSON (from Notes), --refresh (Plume tagged a mail « À faire »), --place=JSON, --tick=UID, --back=MARK (from the Agenda), --agent (no window:
         reminders only)."""
         show = "--agent" not in args
         actions, i = [], 0
@@ -212,6 +212,9 @@ class App(QObject):
                 actions.append((arg[2:].split("=", 1)[0], arg.split("=", 1)[1]))
             elif arg == "--refresh":
                 actions.append(("refresh", ""))
+                show = False
+            elif arg.startswith(("--place=", "--tick=", "--back=")):         # from the Agenda: no window
+                actions.append((arg[2:].split("=", 1)[0], arg.split("=", 1)[1]))
                 show = False
             elif arg in ("--add", "--add-json") and i + 1 < len(args):
                 actions.append(("add" if arg == "--add" else "addjson", args[i + 1]))

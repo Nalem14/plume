@@ -4,6 +4,7 @@ Occurrences are expanded from the cache on demand (a week is a few dozen objects
 waits for the network. `revision` moves whenever the cache changes: views read their range again.
 """
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -16,7 +17,7 @@ from PySide6.QtCore import QCoreApplication, QObject, QTimer, Property, Signal, 
 
 import cloud
 import system
-from plume_core import ical, mime
+from plume_core import calplan, calweb, ical
 from plume_core.store import fold
 
 FALLBACK_COLORS = ["#002FA7", "#2F7D6D", "#F0A202", "#1A5F7A", "#C8381E", "#6B7A93"]
@@ -49,6 +50,7 @@ class Agenda(QObject):
         sync.calendarsChanged.connect(self._bump)
         self._weeksRead.connect(self._weeks_from_cloud)
         sync.busyChanged.connect(self.busyChanged)
+        self._web = calweb.CalWeb(self, store, sync, plume)
 
     def _bump(self):
         self._revision += 1
@@ -62,6 +64,11 @@ class Agenda(QObject):
     def busy(self):
         return self._sync.busy()
 
+    @Property(QObject, constant=True)
+    def web(self):
+        """What Agenda has in the browser too: the figures of the days, polls, booking pages, sharing, settings, Ornis"""
+        return self._web
+
     def _calendars(self):
         rows = self._store.query("SELECT * FROM collections WHERE kind = 'calendar' ORDER BY shared, sort, name")
         return [{
@@ -70,6 +77,9 @@ class Agenda(QObject):
             "personal": r["href"].rstrip("/").endswith("/personal"),
             # read-only and mine: a calendar followed from a link (holidays, a club…)
             "followed": bool(r["readonly"]) and not bool(r["shared"]),
+            "behalf": r["behalf"],                # whose agenda I look after, by their account name
+            # in the menus where one is chosen: whose it is, as « Travail » may be theirs and mine
+            "label": f"{r['name']} · {r['owner_name']}" if (r["shared"] or r["behalf"]) and r["owner_name"] else r["name"],
         } for r in rows]
 
     @staticmethod
@@ -84,7 +94,7 @@ class Agenda(QObject):
     @Property(int, notify=changed)
     def pending(self):
         rows = self._store.query("SELECT COUNT(*) FROM events e JOIN collections c ON c.id = e.collection_id "
-                                 "WHERE e.pending = 1 AND c.enabled = 1 AND (e.end_ts IS NULL OR e.end_ts >= ?)",
+                                 "WHERE e.pending = 1 AND c.enabled = 1 AND c.behalf = '' AND (e.end_ts IS NULL OR e.end_ts >= ?)",
                                  (int(time.time()),))
         return rows[0][0]
 
@@ -98,13 +108,18 @@ class Agenda(QObject):
             if not cal["readonly"] and not cal["shared"]:
                 return cal["id"]
         for cal in self._calendars():
-            if not cal["readonly"]:
+            if not cal["readonly"] and not cal["behalf"]:
                 return cal["id"]
         return 0
 
     @Slot(int, bool)
     def setEnabled(self, calendar_id, enabled):
         self._store.execute("UPDATE collections SET enabled = ? WHERE id = ?", (int(enabled), calendar_id))
+        row = self._collection(calendar_id)
+        if row is not None and row["behalf"]:       # the same ones ticked in the browser; read once wanted
+            self._web.show_behalf(row["href"], enabled)
+            if enabled:
+                self.refresh()
         self._bump()
 
     @Slot()
@@ -112,12 +127,26 @@ class Agenda(QObject):
         self._sync.refresh()
 
     # ---- the calendars themselves ------------------------------------------------------------------------
-    @Slot(str, str)
-    def createCalendar(self, name, color):
-        if name.strip():
-            self._sync.create_calendar(name.strip()[:120], color)
+    @Slot(str, str, result=int)
+    @Slot(str, str, bool, result=int)
+    def createCalendar(self, name, color, tasks=False):
+        """→ its id: it is in the list at once"""
+        return self._sync.create_calendar(name.strip()[:120], color, "", tasks) if name.strip() else 0
 
-    @Slot(str, str, str)
+    @Slot(int, int)
+    def moveCalendar(self, calendar_id, step):
+        """One place up (-1) or down (1), among those of its group"""
+        cals = [c for c in self._calendars() if not c["behalf"]]
+        cal = next((c for c in cals if c["id"] == calendar_id), None)
+        if cal is None:
+            return
+        group = [c["id"] for c in cals if (c["shared"], c["followed"]) == (cal["shared"], cal["followed"])]
+        at = group.index(calendar_id)
+        if 0 <= at + step < len(group):
+            group[at], group[at + step] = group[at + step], group[at]
+            self._sync.order_calendars(group)
+
+    @Slot(str, str, str, result=int)
     def subscribeCalendar(self, url, name, color):
         """A calendar followed from a link (holidays, a club, a school): read-only, kept up to date by the cloud."""
         url = url.strip()
@@ -126,7 +155,8 @@ class Agenda(QObject):
         elif url.lower().startswith("webcal://"):
             url = "https://" + url[9:]
         if url.startswith(("https://", "http://")):
-            self._sync.create_calendar((name.strip() or urllib.parse.urlsplit(url).netloc)[:120], color, url)
+            return self._sync.create_calendar((name.strip() or urllib.parse.urlsplit(url).netloc)[:120], color, url)
+        return 0
 
     @Slot(int, str)
     def renameCalendar(self, calendar_id, name):
@@ -161,21 +191,22 @@ class Agenda(QObject):
         start = datetime.fromisoformat(start_iso[:10]).replace(tzinfo=tz)
         end = start + timedelta(days=days)
         rows = self._store.query(
-            "SELECT e.id, e.ics, e.collection_id, c.color, c.readonly, c.id AS cid FROM events e "
+            "SELECT e.id, e.ics, e.collection_id, c.color, c.readonly, c.behalf, c.id AS cid FROM events e "
             "JOIN collections c ON c.id = e.collection_id WHERE c.enabled = 1 AND e.start_ts < ? "
             "AND (e.end_ts IS NULL OR e.end_ts >= ?)", (int(end.timestamp()), int(start.timestamp())))
         found = []
         hidden = list(self._hidden.values())
         for row in rows:
             color = self._color({"color": row["color"], "id": row["cid"]})
-            for item in ical.occurrences(row["ics"], start, end, self._sync.addresses):
+            me = self._sync.addresses_of(row["behalf"])
+            for item in ical.occurrences(row["ics"], start, end, me):
                 if any(h[0] == row["id"] and (h[2] == "all" or (h[2] == "this" and h[1] == item["rid"])
                                               or (h[2] == "future" and item["startTs"] >= h[3])) for h in hidden):
                     continue
                 # movable: mine to change (not someone else's invitation, not a read-only calendar)
-                mine = not item["organizer"] or item["organizer"] in self._sync.addresses
+                mine = not item["organizer"] or item["organizer"] in me
                 item.update({"key": f"{row['id']}:{item['rid']}", "eventId": row["id"], "calendarId": row["collection_id"],
-                             "color": color, "readonly": bool(row["readonly"]), "movable": not row["readonly"] and mine})
+                             "color": color, "readonly": bool(row["readonly"]), "movable": not row["readonly"] and mine, "behalf": row["behalf"]})
                 found.append(item)
         found.sort(key=lambda i: (not i["allDay"], i["startTs"], -(i["endTs"] - i["startTs"]), i["title"]))
         return found
@@ -256,104 +287,160 @@ class Agenda(QObject):
         return any(not i.get("allDay") and i.get("myStatus") != "DECLINED" and i["startTs"] < b.timestamp() and i["endTs"] > a.timestamp()
                    and abs(i["startTs"] - a.timestamp()) >= 60 for i in self.occurrences(a.date().isoformat(), max(1, (b.date() - a.date()).days + 1)))
 
-    @Slot(str, int, result="QVariantList")
-    def tasks(self, start_iso, days):
-        """Tasks of Tâches due in the range, read in its cache (read-only): shown beside the events, a click opens
-        them in Tâches. Done and deleted ones are not."""
-        path = system.DATA / "tasks.db"
+    @Slot(result="QVariantList")
+    def taskLists(self):
+        """The lists of Tâches: [{href, name, color, readonly, shown}]"""
+        path, hidden = system.DATA / "tasks.db", self._store.get("cal_task_hidden", []) or []
         if not path.exists():
             return []
-        tz = ical.local_zone()
-        start = datetime.fromisoformat(start_iso[:10]).replace(tzinfo=tz)
-        end = start + timedelta(days=days)
         try:
             db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
-            db.row_factory = sqlite3.Row
             try:
-                rows = db.execute("SELECT t.uid, t.data, l.color, l.name FROM tasks t LEFT JOIN lists l ON l.href = t.list "
-                                  "WHERE t.deleted = 0").fetchall()
+                rows = db.execute("SELECT href, name, color, readonly FROM lists ORDER BY name").fetchall()
             finally:
                 db.close()
         except sqlite3.Error:
             return []
-        found = []
+        return [{"href": h, "name": n or "", "color": c if c and len(c) >= 7 else "#6B7A93", "readonly": bool(r), "board": "/app-generated--deck" in h, "shown": h not in hidden} for h, n, c, r in rows]
+
+    @Slot(str, bool)
+    def showTaskList(self, href, on):
+        hidden = [h for h in self._store.get("cal_task_hidden", []) or [] if h != href]
+        self._store.set("cal_task_hidden", hidden if on else hidden + [href])
+        self._bump()
+
+    def _task_rows(self):
+        """Every task of Tâches with its list, read in its cache (read-only): [(row, data)]"""
+        path = system.DATA / "tasks.db"
+        if not path.exists():
+            return []
+        try:
+            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
+            db.row_factory = sqlite3.Row
+            try:
+                rows = db.execute("SELECT t.uid, t.href, t.data, t.list, l.name, l.color, l.readonly FROM tasks t LEFT JOIN lists l ON l.href = t.list WHERE t.deleted = 0 "
+                                  "ORDER BY t.rowid DESC").fetchall()
+            finally:
+                db.close()
+        except sqlite3.Error:
+            return []
+        out = []
         for row in rows:
             try:
                 data = json.loads(row["data"] or "{}")
             except json.JSONDecodeError:
                 continue
-            due = int(data.get("due_ts") or 0)
-            if not due or data.get("done") or data.get("cancelled") or not (start.timestamp() <= due < end.timestamp()):
+            if data and not data.get("cancelled"):
+                out.append((dict(row), data))
+        return out
+
+    @staticmethod
+    def _task_place(data):
+        """Where a task stands on the days, as in the browser: the hour kept for it, else its due date, else its start.
+        (ISO, a day or a moment; « » without a date)"""
+        start, due = str(data.get("start") or ""), str(data.get("deadline") or "")
+        if len(start) > 10:
+            return start[:16]
+        if start or due:
+            return due[:16] or start
+        ts = int(data.get("due_ts") or 0)           # kept by an older Tâches
+        when = datetime.fromtimestamp(ts, ical.local_zone()) if ts else None
+        return "" if when is None else when.strftime("%Y-%m-%d" if data.get("all_day") else "%Y-%m-%dT%H:%M")
+
+    @staticmethod
+    def _task_open(row):
+        """Can its hour be changed from here? Not on a list shared to read, nor on a card of the Kanban"""
+        return not row.get("readonly") and "/app-generated--deck" not in str(row.get("href") or "")
+
+    @Slot(str, int, result="QVariantList")
+    def tasks(self, start_iso, days):
+        """Tasks of Tâches in the range, shown beside the events: at their hour when one is kept for them, else on their
+        day. A click opens them in Tâches."""
+        tz = ical.local_zone()
+        first = start_iso[:10]
+        last = (datetime.fromisoformat(first) + timedelta(days=days)).date().isoformat()
+        found, hidden, cards = [], self._store.get("cal_task_hidden", []) or [], self._web.prefs.get("cards") is not False
+        for row, data in self._task_rows():
+            board = "/app-generated--deck" in str(row["list"])
+            if row["list"] in hidden or board and not cards:
                 continue
-            when = datetime.fromtimestamp(due, tz)
-            all_day = bool(data.get("all_day"))
-            day = when.replace(hour=0, minute=0, second=0, microsecond=0)
+            place = self._task_place(data)
+            if not place or not first <= place[:10] < last:
+                continue
+            all_day, minutes = len(place) == 10, int(data.get("minutes") or 0) or 30
+            deck = re.search(r"/app-generated--deck--board-(\d+)", str(row["list"]))
+            begin = datetime.fromisoformat(place).replace(tzinfo=tz)
+            end = begin + (timedelta(days=1) if all_day else timedelta(minutes=minutes))
             found.append({
                 "key": "task:" + row["uid"], "task": True, "uid": row["uid"], "eventId": 0, "rid": "",
                 "title": data.get("title") or "", "location": "", "listName": row["name"] or "",
-                "start": day.isoformat(), "end": (day + timedelta(days=1)).isoformat(),
-                "startTs": day.timestamp(), "endTs": (day + timedelta(days=1)).timestamp(),
-                "allDay": True, "time": "" if all_day else when.strftime("%H:%M"), "dueTs": due,
+                "start": begin.isoformat(), "end": end.isoformat(), "startTs": begin.timestamp(), "endTs": end.timestamp(),
+                "allDay": all_day, "time": "" if all_day else begin.strftime("%H:%M"), "dueTs": int(data.get("due_ts") or 0),
                 "color": row["color"] if row["color"] and len(row["color"]) >= 7 else "#6B7A93",
-                "recurring": False, "myStatus": "", "meet": "", "meetName": "", "readonly": True, "movable": False,
-                "flagged": bool(data.get("flagged")),
+                "recurring": bool(data.get("rrule")), "myStatus": "", "meet": "", "meetName": "", "readonly": True, "movable": False,
+                "flagged": bool(data.get("flagged")), "done": bool(data.get("done")), "minutes": minutes, "placeable": self._task_open(row) and not data.get("done"),
+                "look": "task", "ownColor": "", "travel": 0, "free": True, "others": 0, "people": [],
+                "due": str(data.get("deadline") or "")[:10], "percent": int(data.get("percent") or 0), "tags": [str(x) for x in data.get("tags") or []][:6],
+                "note": " ".join(re.sub(r"<[^>]{1,200}>", " ", str(data.get("notes") or "")[:900]).split())[:280], "board": int(deck[1]) if deck else 0,
             })
-        found.sort(key=lambda t: (t["startTs"], t["time"] or "99", t["title"]))
+        found.sort(key=lambda t: (t["startTs"], t["title"]))
         return found
+
+    @Slot("QVariant", result=str)
+    def placeTasks(self, items):
+        """Give tasks their hour ({uid, day, minute (-1: that day, -2: no hour any more), minutes}): Tâches writes it. → the mark to take it back"""
+        items = items.toVariant() if hasattr(items, "toVariant") else items
+        mark = uuid.uuid4().hex[:12]
+        order = {"mark": mark, "items": [{"uid": x["uid"], "day": x["day"], "minute": int(x["minute"]), "minutes": int(x.get("minutes") or 0)} for x in items]}
+        if not system.launch("tasks", "--place=" + json.dumps(order)):
+            return ""
+        self._tasks_moved()
+        return mark
+
+    @Slot(str)
+    def unplaceTasks(self, mark):
+        if system.launch("tasks", "--back=" + mark):
+            self._tasks_moved()
+
+    @Slot(str)
+    def tickTask(self, uid):
+        if system.launch("tasks", "--tick=" + uid):
+            self._tasks_moved()
+        else:
+            self._plume.toast.emit(self._plume.t["app_missing"])
+
+    def _tasks_moved(self):
+        """Tâches writes its cache at once in Plume, a moment later in its own window (Orneos OS): read again then"""
+        self._bump()
+        for wait in (400, 1500):
+            QTimer.singleShot(wait, self._bump)
 
     @Slot(str)
     def openTask(self, uid):
-        if not system.launch("tasks", "--show=" + uid):
+        if not system.launch("tasks", *(["--show=" + uid] if uid else [])):
             self._plume.toast.emit(self._plume.t["app_missing"])
 
     @Slot(result="QVariantList")
     def openTasks(self):
-        """Open tasks from Tâches for the Time-Blocking sidebar: [{uid, title, listName, color, due, marks, rank, url}]."""
-        path = system.DATA / "tasks.db"
-        if not path.exists():
-            return []
-        try:
-            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
-            db.row_factory = sqlite3.Row
-            try:
-                rows = db.execute("SELECT t.uid, t.href, t.data, l.name, l.color FROM tasks t "
-                                  "LEFT JOIN lists l ON l.href = t.list WHERE t.deleted = 0 ORDER BY t.rowid DESC").fetchall()
-            finally:
-                db.close()
-        except sqlite3.Error:
-            return []
+        """« À placer »: the open tasks without an hour, those due within a week first: [{uid, title, listName, color, due, day,
+        minutes, marks, rank, url}]."""
+        import links as _links
         server = (self._plume.account() or ("",))[0]
-        tz = ical.local_zone()
+        soon = (datetime.now(ical.local_zone()) + timedelta(days=7)).date().isoformat()
         out = []
-        for row in rows:
-            try:
-                data = json.loads(row["data"] or "{}")
-            except ValueError:
+        for row, data in self._task_rows():
+            title, place = str(data.get("title") or "").strip(), self._task_place(data)
+            if data.get("done") or not title or not self._task_open(row) or len(place) > 10 or place > soon:
                 continue
-            if data.get("done") or data.get("cancelled"):
-                continue
-            title = str(data.get("title") or "").strip()
-            if not title:
-                continue
-            due = data.get("due_ts")
-            due_label = ""
-            if due:
-                dt = datetime.fromtimestamp(due, tz)
-                due_label = dt.strftime("%d/%m") if data.get("all_day") else dt.strftime("%d/%m %H:%M")
-            import links as _links
             out.append({
-                "uid": row["uid"],
-                "title": title,
-                "listName": row["name"] or "",
+                "uid": row["uid"], "title": title, "listName": row["name"] or "",
                 "color": row["color"] if row["color"] and len(row["color"]) >= 7 else "#002FA7",
-                "due": due_label,
-                "dueTs": int(due or 0),
-                "marks": ical.priority_marks(data.get("priority")),
-                "rank": int(data.get("priority") or 0) or 10,
+                "due": f"{place[8:10]}/{place[5:7]}" if place else "", "dueTs": int(data.get("due_ts") or 0), "day": place, "minutes": int(data.get("minutes") or 0) or 30,
+                "marks": ical.priority_marks(data.get("priority")), "rank": int(data.get("priority") or 0) or 10,
                 "url": _links.task_url(server, row["href"], row["uid"]),
             })
-        out.sort(key=lambda t: (t["rank"], t["dueTs"] or 9999999999, t["title"].lower()))
-        return out[:40]
+        out.sort(key=lambda t: (t["day"] or "9", t["rank"], t["title"].lower()))
+        return out[:80]
 
     @Slot(str, str, str, str, result=int)
     def scheduleTask(self, title, start_iso, end_iso, task_url=""):
@@ -390,7 +477,7 @@ class Agenda(QObject):
         for row in rows:
             color = self._color({"color": row["color"], "id": row["cid"]})
             info = ical.details(row["ics"], "", self._sync.addresses)
-            haystack = fold(" ".join([info.get("title", ""), info.get("location", ""), info.get("description", "")]
+            haystack = fold(" ".join([info.get("title", ""), info.get("location", ""), info.get("description", ""), info.get("organizerName", ""), info.get("organizer", "")]
                                      + [a.get("name", "") + " " + a["email"] for a in info.get("attendees", [])]))
             if not all(w in haystack for w in words):
                 continue
@@ -405,15 +492,16 @@ class Agenda(QObject):
 
     @Slot(int, str, result="QVariantMap")
     def details(self, event_id, rid):
-        rows = self._store.query("SELECT e.ics, e.collection_id, c.name, c.color, c.readonly, c.id AS cid "
+        rows = self._store.query("SELECT e.ics, e.collection_id, c.name, c.color, c.readonly, c.behalf, c.owner_name, c.id AS cid "
                                  "FROM events e JOIN collections c ON c.id = e.collection_id WHERE e.id = ?", (event_id,))
         if not rows:
             return {}
         row = rows[0]
-        info = ical.details(row["ics"], rid, self._sync.addresses)
-        info.update({"eventId": event_id, "calendarId": row["collection_id"], "calendarName": row["name"],
+        me = self._sync.addresses_of(row["behalf"])
+        info = ical.details(row["ics"], rid, me)
+        info.update({"behalf": row["owner_name"] if row["behalf"] else "", "eventId": event_id, "calendarId": row["collection_id"], "calendarName": row["name"],
                      "color": self._color({"color": row["color"], "id": row["cid"]}), "readonly": bool(row["readonly"]),
-                     "canRespond": info.get("myStatus", "") != "" and info.get("organizer", "") not in self._sync.addresses})
+                     "canRespond": info.get("myStatus", "") != "" and info.get("organizer", "") not in me})
         return info
 
     @Slot(str, result="QVariantList")
@@ -425,7 +513,7 @@ class Agenda(QObject):
         since = now - timedelta(days=30) if kind == "history" else now
         rows = self._store.query(
             "SELECT e.id, e.ics, c.name, c.color, c.id AS cid FROM events e JOIN collections c ON c.id = e.collection_id "
-            "WHERE c.enabled = 1 AND e.ics LIKE '%ATTENDEE%' AND (e.end_ts IS NULL OR e.end_ts >= ?)",
+            "WHERE c.enabled = 1 AND c.behalf = '' AND e.ics LIKE '%ATTENDEE%' AND (e.end_ts IS NULL OR e.end_ts >= ?)",
             (int(since.timestamp()),))
         found = []
         for row in rows:
@@ -454,7 +542,12 @@ class Agenda(QObject):
         return found
 
     # ---- writing ------------------------------------------------------------------------------------
-    def _me(self):
+    def _me(self, collection=None):
+        """Who writes: me, or the one whose agenda I look after (their calendar: they organise)"""
+        behalf = collection["behalf"] if collection is not None else ""
+        for owner in (self._store.get("behalf", None) or []) if behalf else []:
+            if owner["id"] == behalf:
+                return {"email": owner.get("email") or "", "name": owner.get("name") or ""}
         profile = self._plume.profile
         email = profile.get("email", "")
         return {"email": email, "name": profile.get("name", "")}
@@ -485,8 +578,9 @@ class Agenda(QObject):
             fields["repeat"]["byday"] = [str(d) for d in fields["repeat"].get("byday") or []]
         self._created = []
         if not event_id:
-            uid, ics = ical.new_event(fields, self._me())
-            self.rememberCalendar(target["id"])
+            uid, ics = ical.new_event(fields, self._me(target))
+            if not target["behalf"]:
+                self.rememberCalendar(target["id"])
             done = self._sync.save_event(target["id"], target["href"] + uid + ".ics", ics, "")
             self._made(uid)
             return done
@@ -494,7 +588,7 @@ class Agenda(QObject):
         if row is None:
             return False
         if rid and scope == "future":
-            split = ical.split_series(row["ics"], rid, fields, self._me())
+            split = ical.split_series(row["ics"], rid, fields, self._me(target))
             if split is not None:
                 old, uid, ics = split
                 self._sync.save_event(row["collection_id"], row["href"], old, row["etag"])
@@ -502,12 +596,22 @@ class Agenda(QObject):
                 self._made(uid)
                 return done
             scope = "all"                   # the first occurrence: the whole series
-        ics = ical.update_event(row["ics"], fields, rid, scope, self._me())
+        if "allDay" in fields and not {"alarms", "reminders"} & set(fields):
+            fields.update(self._usual_reminders(row, target, rid, bool(fields["allDay"])))
+        ics = ical.update_event(row["ics"], fields, rid, scope, self._me(target))
         if row["collection_id"] != target["id"]:
             # Another calendar: the object moves first, then the change is written there
             href = self._move(row, target)
             return self._sync.save_event(target["id"], href, ics, None)
         return self._sync.save_event(row["collection_id"], row["href"], ics, row["etag"])
+
+    def _usual_reminders(self, row, target, rid, all_day):
+        """An event dragged from an hour to a whole day (or back) that still has the usual reminders takes those of its new kind"""
+        info = ical.details(row["ics"], rid, self._sync.addresses)
+        if bool(info.get("allDay")) == all_day or info.get("otherAlarms"):
+            return {}
+        was = self._web.alarms(row["collection_id"], not all_day)
+        return {"alarms": self._web.alarms(target["id"], all_day)} if was and info.get("alarms") == was else {}
 
     def _writable(self, collection_id):
         row = self._collection(collection_id) if collection_id else None
@@ -519,6 +623,8 @@ class Agenda(QObject):
         if calendar_id and self._store.get("cal_last", 0) != calendar_id:
             self._store.set("cal_last", int(calendar_id))
             self.lastCalendarChanged.emit()
+        if calendar_id:
+            self._web.used(int(calendar_id))
 
     @Property(int, notify=lastCalendarChanged)
     def lastCalendar(self):
@@ -705,7 +811,7 @@ class Agenda(QObject):
             return []
         monday = datetime.fromisoformat(start_iso[:10])
         writable = {c["href"]: c for c in self._store.query("SELECT * FROM collections WHERE kind = 'calendar' AND readonly = 0")}
-        fallback = self.lastCalendar or self.defaultCalendar
+        fallback = self._web.newCalendar
         out = []
         for e in week.get("events") or []:
             day = monday + timedelta(days=int(e.get("day", 0)))
@@ -790,8 +896,8 @@ class Agenda(QObject):
         row = self._event(event_id)
         if row is None:
             return
-        if rid and scope == "this":
-            self._sync.save_event(row["collection_id"], row["href"], ical.delete_occurrence(row["ics"], rid), row["etag"])
+        if rid and scope == "this" and (left := ical.delete_occurrence(row["ics"], rid)) is not None:
+            self._sync.save_event(row["collection_id"], row["href"], left, row["etag"])
         elif rid and scope == "future" and (ended := ical.end_series(row["ics"], rid)) is not None:
             self._sync.save_event(row["collection_id"], row["href"], ended, row["etag"])
         else:
@@ -888,13 +994,20 @@ class Agenda(QObject):
 
     @Slot(int, str)
     def respond(self, event_id, status):
+        self.answer(event_id, "", status, "", "")
+
+    @Slot(int, str, str, str, str)
+    def answer(self, event_id, rid, status, note, counter):
+        """My answer to an invitation: for all its dates, or one (rid); a word for who organises it, the time asked instead"""
         row = self._event(event_id)
         if row is not None and status in ("ACCEPTED", "TENTATIVE", "DECLINED"):
+            home = self._collection(row["collection_id"])
+            ics = ical.set_status(row["ics"], self._sync.addresses_of(home["behalf"] if home is not None else ""), status, rid, note, counter or None)
             # etag None: the one known when the write leaves (an invitation just added may still wait for it)
             self._sync.save_event(row["collection_id"], row["href"],
-                                  ical.set_status(row["ics"], self._sync.addresses, status), None)
+                                  ics, None)
             if ical.client_scheduled(row["ics"]):
-                self._reply_by_mail(row["ics"], status)
+                self._reply_by_mail(ics, status, rid, note)
 
     # ---- invitations received by mail ------------------------------------------------------------------
     # An invitation sent to an address the cloud knows as mine is answered by the cloud (its scheduling
@@ -989,8 +1102,8 @@ class Agenda(QObject):
         if row is not None:
             self._sync.delete("events", row["collection_id"], row["href"], row["etag"])
 
-    def _reply_by_mail(self, ics, status):
-        info = ical.details(ics, "", self._sync.addresses)
+    def _reply_by_mail(self, ics, status, rid="", note=""):
+        info = ical.details(ics, rid, self._sync.addresses)
         address = self._my_address(info)
         if not address or not info.get("organizer"):
             return
@@ -999,9 +1112,9 @@ class Agenda(QObject):
         subject = t["invite_subject_" + status].replace("%1", title)
         name = self._me().get("name", "")
         self.replyMail.emit({
-            "ics": ical.reply(ics, address, status, name), "from": address, "subject": subject,
+            "ics": ical.reply(ics, address, status, name, rid, note), "from": address, "subject": subject,
             "to": f'{info.get("organizerName") or ""} <{info["organizer"]}>'.strip(),
-            "text": t["invite_text_" + status].replace("%1", name or address).replace("%2", title),
+            "text": t["invite_text_" + status].replace("%1", name or address).replace("%2", title) + ("\n\n" + note if note else ""),
         })
 
     @Slot(str)
@@ -1072,7 +1185,9 @@ class Agenda(QObject):
 
     # ---- reminders where Plume shows them itself (Windows, macOS, Linux without Orneos OS) -------------
     # On Orneos OS the cloud's own reminders reach Plasma through orneos-notify: Plume stays quiet there.
-    def start_reminders(self):
+    def start_reminders(self, only_leave=False):
+        """only_leave: the reminders come from elsewhere (Orneos OS), « Partez dans 10 min » does not"""
+        self._only_leave = only_leave
         self._fired = list(self._store.get("cal_reminded", []) or [])
         self._reminder_timer = QTimer(self)
         self._reminder_timer.setInterval(30000)
@@ -1084,29 +1199,40 @@ class Agenda(QObject):
         tz = ical.local_zone()
         now = datetime.now(tz)
         stamp = now.timestamp()
-        due = []
+        due, leave = [], []
+        prefs = self._web.prefs
+        lead = int(prefs.get("leaveMinutes") or 0) if prefs.get("leave", True) else None
         # a week ahead each time; every five minutes, the reminders set up to a month before
         far = stamp - getattr(self, "_far_at", 0) > 300
         if far:
             self._far_at = stamp
         for occ in self.occurrences((now - timedelta(days=1)).date().isoformat(), 33 if far else 9):
-            if occ.get("myStatus") == "DECLINED":
+            if occ.get("myStatus") == "DECLINED" or occ["behalf"] or self._web.quiet(occ["calendarId"]):
                 continue
-            for minutes in occ.get("alarms") or []:
+            for minutes in [] if self._only_leave else occ.get("alarms") or []:
                 when = occ["startTs"] - minutes * 60
                 key = f"{occ['key']}:{minutes}"
                 # a reminder missed while Plume was closed still comes for 10 minutes, never later
                 if stamp - 600 <= when <= stamp and key not in self._fired:
                     due.append((occ, key))
-        if not due:
+            # time to go: the way there, and a few minutes to get ready
+            if lead is not None and occ.get("travel") and not occ["allDay"] and calplan.takes(occ):
+                when, key = occ["startTs"] - (occ["travel"] + lead) * 60, f"{occ['key']}:leave"
+                if stamp - 600 <= when <= stamp and key not in self._fired:
+                    leave.append((occ, key))
+        if not due and not leave:
             return
         for occ, key in due:
             self._fired.append(key)
             self._notify(occ)
+        for occ, key in leave:
+            self._fired.append(key)
+            minutes = max(0, round((occ["startTs"] - stamp) / 60) - occ["travel"])
+            self._notify(occ, self._web.say("leaveSoon", n=minutes, t=occ["title"] or self._plume.t["untitled"]))
         self._fired = self._fired[-400:]
         self._store.set("cal_reminded", self._fired)
 
-    def _notify(self, occ):
+    def _notify(self, occ, title=""):
         t = self._plume.t
         tz = ical.local_zone()
         start = datetime.fromisoformat(occ["start"]).astimezone(tz)
@@ -1123,40 +1249,8 @@ class Agenda(QObject):
             when = t["day_at"].replace("%1", day).replace("%2", start.strftime("%H:%M"))
         body = " · ".join(x for x in (when, occ.get("location") or "", occ.get("meetName") and t["join_on"].replace("%1", occ["meetName"]) or "") if x)
         value = f"{occ['eventId']}|{occ['start']}|{occ['rid']}"
-        system.notify(occ["title"] or t["untitled"], body,
+        system.notify(title or occ["title"] or t["untitled"], body,
                       lambda: (self._plume.handle_args(["--calendar", "--event=" + value]), self._plume.raiseRequested.emit()))
-
-    @Slot(str, result=int)
-    def importFile(self, path):
-        """Events of an .ics file into the default calendar; returns how many were added."""
-        target = self._collection(self.defaultCalendar)
-        if target is None:
-            return 0
-        try:
-            text = Path(mime.local_path(path)).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return 0
-        cal = ical.parse(text)
-        if cal is None:
-            return 0
-        by_uid = {}
-        for event in cal.walk("VEVENT"):
-            by_uid.setdefault(str(event.get("UID") or uuid.uuid4()), []).append(event)
-        zones = [z for z in cal.walk("VTIMEZONE")]
-        added = 0
-        for uid, events in by_uid.items():
-            out = ical.Calendar()
-            out.add("PRODID", ical.PRODID)
-            out.add("VERSION", "2.0")
-            for zone in zones:
-                out.add_component(zone)
-            for event in events:
-                event.pop("METHOD", None)
-                out.add_component(event)
-            safe = "".join(ch for ch in uid if ch.isalnum() or ch in "-_.@")[:120] or str(uuid.uuid4())
-            if self._sync.save_event(target["id"], target["href"] + safe + ".ics", out.to_ical().decode(), ""):
-                added += 1
-        return added
 
     @Slot(str, "QVariantList", result=str)
     def freeBusy(self, day, emails):

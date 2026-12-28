@@ -12,6 +12,19 @@ function same(a, b) { return a.length === b.length && a.every(x => b.indexOf(x) 
 
 function empty() { return { freq: "", interval: 1, byday: [], monthly: "day", nth: 0, count: 0, until: "", editable: true } }
 
+// The rule a sentence says (« FREQ=WEEKLY;BYDAY=MO »), as the editor holds it
+function fromText(text) {
+    const r = empty()
+    for (const part of String(text || "").split(";")) {
+        const [key, value] = part.split("=")
+        if (key === "FREQ") r.freq = value
+        else if (key === "INTERVAL") r.interval = parseInt(value) || 1
+        else if (key === "BYDAY") r.byday = value.split(",")
+        else if (key === "COUNT") r.count = parseInt(value) || 0
+    }
+    return r
+}
+
 // The preset of the editor's list for a rule (custom: anything else the editor can write)
 function presetOf(r, start) {
     if (!r || !r.freq) return "none"

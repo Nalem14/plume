@@ -79,7 +79,12 @@ def ask(account, system_prompt, prompt, seconds=90, cancelled=lambda: False, app
     if not isinstance(task, dict) or task.get("id") is None:
         why = _failure(account, json.dumps(body))
         raise why if why.kind == "quota" or status != 429 else blocked(account)
-    number = urllib.parse.quote(str(task["id"]), safe="")
+    return follow(account, task["id"], seconds, cancelled)
+
+
+def follow(account, ident, seconds=90, cancelled=lambda: False, forget=""):
+    """The answer of a request the cloud took, then nothing of it left there (forget: the path that erases it)"""
+    number = urllib.parse.quote(str(ident), safe="")
     path = f"/ocs/v2.php/taskprocessing/task/{number}?format=json"
     end, pause, lost, over = time.time() + seconds, 0.5, 0, False
     try:
@@ -112,7 +117,7 @@ def ask(account, system_prompt, prompt, seconds=90, cancelled=lambda: False, app
         if not over:        # given up: the cloud does not finish it (nor count it)
             cloud.ocs(*account, f"/ocs/v2.php/taskprocessing/tasks/{number}/cancel?format=json", method="POST")
         # the mail it was about is not kept in the cloud once answered (privacy page, #plume); its usage stays counted
-        cloud.ocs(*account, path, method="DELETE")
+        cloud.ocs(*account, forget or path, method="DELETE")
 
 
 def tone_key(emails):

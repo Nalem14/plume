@@ -98,6 +98,7 @@ class Library(Acts, Plans, Lists, Capture, Cards, Port, QObject):
         self._rows = RowsModel(self)
         self._sel, self._picked, self._last_pick = "", [], ""
         self._been = []                  # the pages before this one
+        self._agenda_marks = {}                  # what the Agenda placed, by its mark: how to take it back
         self._undos, self._undo_id, self._last_undo, self._inside = OrderedDict(), 0, 0, False
         self._held = {}                  # deleted a moment ago → until when the cloud is not told
         self._ticks = {}                 # ticked a moment ago → its timer

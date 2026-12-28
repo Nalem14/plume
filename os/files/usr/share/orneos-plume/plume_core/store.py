@@ -123,6 +123,10 @@ MIGRATIONS = [
     """
     ALTER TABLE messages ADD COLUMN tags TEXT NOT NULL DEFAULT '';
     """,
+    # A calendar of somebody who lets me look after their agenda (« Au nom de »): whose, by their account name
+    """
+    ALTER TABLE collections ADD COLUMN behalf TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 

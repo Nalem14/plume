@@ -139,7 +139,7 @@ Rectangle {
         }
         Item { width: 1; height: rail.gap === 6 ? 12 : 4 }
         RailButton { module: "mail"; iconName: "mail"; text: plume.t.mail; badge: mail.state === "ready" ? mail.inboxUnseen : plume.unread }
-        RailButton { module: "calendar"; iconName: "calendar"; text: plume.t.calendar; badge: agenda.pending }
+        RailButton { module: "calendar"; iconName: "agenda"; text: plume.t.calendar; badge: agenda.pending }
         RailButton { module: "contacts"; iconName: "contacts"; text: plume.t.contacts }
         RailButton { visible: plume.modules.indexOf(module) >= 0; module: "meet"; iconName: "video"; text: plume.t.meet; badge: suite.badges.meet || 0
                      live: !!suite.call.active

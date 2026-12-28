@@ -342,7 +342,9 @@ def main():
         system.set_badge_hook(suite_count)
         app.aboutToQuit.connect(lambda: show_suite_count(0))
     if own:
-        agenda.start_reminders()          # Orneos OS: the cloud's reminders come through orneos-notify
+        agenda.start_reminders()
+    elif edition == "calendar":
+        agenda.start_reminders(only_leave=True)          # Orneos OS: the cloud's reminders come through orneos-notify
     sync.failed.connect(plume.syncFailed)
     sync.reached.connect(plume.reached)
     if edition == "calendar" and not (system.WINDOWS or system.MACOS):

@@ -41,6 +41,8 @@ def build(qt):
             library.quickAdd(value, [])
         elif action == "refresh":
             library.refresh()
+        elif action in ("place", "tick", "back"):
+            library.from_agenda(action, value)
     app.actionRequested.connect(act)
     qt.aboutToQuit.connect(library.shutdown)
     qt.aboutToQuit.connect(lambda: cloud.tasks_owner(None))

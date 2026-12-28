@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from dateutil.rrule import rrulestr
 import meeting
+from plume_core import icalmore
 from plume_core.store import fold
 from icalendar import Alarm, Calendar, Event, Timezone, TimezoneDaylight, TimezoneStandard, vCalAddress, vRecur, vUri
 
@@ -40,6 +41,41 @@ def local_zone():
         return ZoneInfo(zone_key())
     except Exception:
         return timezone.utc
+
+
+def zone_text(key):
+    """The VTIMEZONE of a zone, as text (the hours of work are kept with it)"""
+    return vtimezone(key).to_ical().decode()
+
+
+def trashed(ics):
+    """What a thing of the trash was: {title, start, allDay}; None when it cannot be read"""
+    try:
+        cal = Calendar.from_ical(ics)
+    except ValueError:
+        return None
+    for comp in cal.walk():
+        if comp.name in ("VEVENT", "VTODO"):
+            when = comp.get("DTSTART") or comp.get("DUE")
+            start = getattr(when, "dt", None)
+            return {"title": str(comp.get("SUMMARY", "")), "start": start.isoformat() if start is not None else "", "allDay": start is not None and not isinstance(start, datetime)}
+    return None
+
+
+def joined(files):
+    """Several calendars as one: (text, how many events)"""
+    out, zones, count = Calendar(), set(), 0
+    out.add("PRODID", "-//Orneos//Agenda//FR")
+    out.add("VERSION", "2.0")
+    for raw in files:
+        for comp in Calendar.from_ical(raw).subcomponents:
+            if comp.name == "VTIMEZONE":
+                if str(comp.get("TZID")) in zones:
+                    continue
+                zones.add(str(comp.get("TZID")))
+            count += comp.name in ("VEVENT", "VTODO") and "RECURRENCE-ID" not in comp
+            out.add_component(comp)
+    return out.to_ical().decode(), count
 
 
 # ---- reading ---------------------------------------------------------------------------------------------
@@ -235,6 +271,7 @@ def _occurrence(event, start, end, all_day, rid, recurring, my_addresses):
     my_status = _my_status(event, my_addresses)
     return {
         "rid": rid,
+        "uid": str(event.get("UID", "")),
         "title": str(event.get("SUMMARY", "")) or "",
         "location": str(event.get("LOCATION", "") or ""),
         "start": start.isoformat(),
@@ -249,11 +286,13 @@ def _occurrence(event, start, end, all_day, rid, recurring, my_addresses):
         "meetName": _call(event)[1],
         "alarms": sorted({m for m in (_simple_alarm(sub) for sub in event.walk("VALARM")) if m is not None}),
         "organizer": _address(event["ORGANIZER"]) if "ORGANIZER" in event else "",
+        **icalmore.brief(event, my_addresses),
     }
 
 
-def occurrences(ics, range_start, range_end, my_addresses=()):
-    """Occurrences overlapping [range_start, range_end) (aware datetimes), in the session's zone."""
+def occurrences(ics, range_start, range_end, my_addresses=(), cancelled=False):
+    """Occurrences overlapping [range_start, range_end) (aware datetimes), in the session's zone. cancelled: those called
+    off too (the views show them struck out)."""
     tz = local_zone()
     events = _events(_read(ics))
     master = _master(events)
@@ -289,14 +328,15 @@ def occurrences(ics, range_start, range_end, my_addresses=()):
                 if o_end > range_start or (o_end == moment and moment >= range_start):
                     found.append(_occurrence(master, moment, o_end, all_day, rid, True, my_addresses))
     elif end > range_start and start < range_end or (start == end and range_start <= start < range_end):
-        found.append(_occurrence(master, start, end, all_day, "", recurring, my_addresses))
+        # one date of a series, the only one here with the others asked: it is told apart by its date
+        rid = _rid_key(master.decoded("RECURRENCE-ID"), tz) if "RECURRENCE-ID" in master else ""
+        found.append(_occurrence(master, start, end, all_day, rid, recurring, my_addresses))
     for rid, event in overrides.items():
         o_start, o_end, o_all_day = _span(event, tz)
         if o_start is not None and (o_end > range_start and o_start < range_end):
             item = _occurrence(event, o_start, o_end, o_all_day, rid, True, my_addresses)
-            if not item["cancelled"]:
-                found.append(item)
-    return [item for item in found if not item["cancelled"]]
+            found.append(item)
+    return found if cancelled else [item for item in found if not item["cancelled"]]
 
 
 # ---- reminders: the ones Plume edits are "N minutes before the start" shown on screen; any other (an e-mail,
@@ -325,8 +365,8 @@ def _zone_times(event, start, end, all_day):
     return start.astimezone(zone).strftime("%H:%M") + " – " + end.astimezone(zone).strftime("%H:%M")
 
 
-def _tzid(event):
-    start = event.get("DTSTART")
+def _tzid(event, which="DTSTART"):
+    start = event.get(which)
     value = start.dt if start is not None else None
     if isinstance(value, datetime) and value.tzinfo is not None:
         key = getattr(value.tzinfo, "key", None) or str(start.params.get("TZID", ""))
@@ -449,6 +489,9 @@ def details(ics, rid="", my_addresses=()):
             "name": str(attendee.params.get("CN", "")),
             "status": str(attendee.params.get("PARTSTAT", "NEEDS-ACTION")).upper(),
             "optional": str(attendee.params.get("ROLE", "")).upper() == "OPT-PARTICIPANT",
+            "role": str(attendee.params.get("ROLE", "") or "REQ-PARTICIPANT").upper(),
+            "type": str(attendee.params.get("CUTYPE", "") or "INDIVIDUAL").upper(),
+            "lost": str(attendee.params.get("SCHEDULE-STATUS", "")).strip('"')[:2] in ("3.", "5."),      # the invitation did not reach them
         })
     return {
         "uid": str(master.get("UID", "")),
@@ -473,6 +516,7 @@ def details(ics, rid="", my_addresses=()):
         "myStatus": _my_status(event, my_addresses),
         "meet": _meet_link(event),
         "meetName": _call(event)[1],
+        **icalmore.full(event, my_addresses),
     }
 
 
@@ -529,20 +573,21 @@ def _nth_weekday(year, month, weekday, nth):
     return last - timedelta(days=(last.weekday() - weekday) % 7)
 
 
-def _parse_local(value, all_day):
-    """"2026-10-22T12:30" or "2026-10-22" from the editor → date or aware datetime in the session's zone."""
+def _parse_local(value, all_day, zone=""):
+    """"2026-10-22T12:30" or "2026-10-22" from the editor → date or aware datetime in the session's zone (or the one said)."""
     moment = datetime.fromisoformat(value)
     if all_day:
         return moment.date()
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=local_zone())
-    return moment.astimezone(local_zone())
+        moment = moment.replace(tzinfo=ZoneInfo(zone) if zone else local_zone())
+    return moment.astimezone(ZoneInfo(zone) if zone else local_zone())
 
 
 def _set_times(event, fields):
     all_day = bool(fields.get("allDay"))
-    start = _parse_local(fields["start"], all_day)
-    end = _parse_local(fields.get("end") or fields["start"], all_day)
+    zone = str(fields.get("zone") or "")            # its hours are those of there, and stay so
+    start = _parse_local(fields["start"], all_day, zone)
+    end = _parse_local(fields.get("end") or fields["start"], all_day, str(fields.get("zoneEnd") or zone))
     if all_day and end <= start:
         end = start + timedelta(days=1)
     if not all_day and end < start:
@@ -553,8 +598,14 @@ def _set_times(event, fields):
     before, after, was_all_day = _span(event, tz)
     if before is not None and was_all_day == all_day:
         same = (before.date() == start and after.date() == end) if all_day else (before == start and after == end)
-        if same:
+        if same and (not zone or zone == _tzid(event)):
             return
+    was = _tzid(event)
+    if was and not zone and not all_day:            # moved from here: still a meeting of there
+        try:
+            start, end = start.astimezone(ZoneInfo(was)), end.astimezone(ZoneInfo(was))
+        except Exception:  # noqa: BLE001 - a zone unknown here
+            pass
     for key in ("DTSTART", "DTEND", "DURATION"):
         event.pop(key, None)
     event.add("DTSTART", start)
@@ -618,6 +669,7 @@ def _apply(event, fields, me):
             alarm.add("DESCRIPTION", fields.get("title") or str(event.get("SUMMARY", "")))
             alarm.add("TRIGGER", timedelta(minutes=-value))
             event.add_component(alarm)
+    icalmore.put(event, {k: v for k, v in fields.items() if k != "roles"})
     if "attendees" in fields:
         current = {_address(a): a for a in _attendees(event)}
         event.pop("ATTENDEE", None)
@@ -645,6 +697,8 @@ def _apply(event, fields, me):
             event.add("ORGANIZER", organizer, encode=0)
         if not wanted:
             event.pop("ORGANIZER", None)
+    if "roles" in fields:
+        icalmore.put(event, {"roles": fields["roles"]})
     event.pop("DTSTAMP", None)
     event.add("DTSTAMP", datetime.now(timezone.utc))
     seq = int(event.get("SEQUENCE", 0) or 0)
@@ -653,7 +707,11 @@ def _apply(event, fields, me):
 
 
 def _ensure_zone(cal):
-    key = zone_key()
+    for key in {zone_key()} | {_tzid(e, k) for e in cal.walk("VEVENT") for k in ("DTSTART", "DTEND")} - {""}:
+        _add_zone(cal, key)
+
+
+def _add_zone(cal, key):
     if key == "UTC":
         return
     for comp in cal.walk("VTIMEZONE"):
@@ -684,57 +742,249 @@ def new_event(fields, me=None):
     return uid, cal.to_ical().decode()
 
 
+def _exception(cal, master, rid, tz):
+    """The occurrence of this day on its own (RECURRENCE-ID): the one already there, or a copy of the series added to cal"""
+    target = next((e for e in _events(cal) if "RECURRENCE-ID" in e and _rid_key(e.decoded("RECURRENCE-ID"), tz) == rid), None)
+    if target is not None or master is None:
+        return target
+    target = Event()
+    for key, value in master.property_items(recursive=False):
+        if key not in ("BEGIN", "END", "RRULE", "RDATE", "EXDATE", "RECURRENCE-ID", "DTSTART", "DTEND", "DURATION"):
+            target.add(key, value, encode=0)
+    origin = _rid_value(rid, master, tz)
+    start, end, _ = _span(master, tz)
+    target.add("RECURRENCE-ID", origin)
+    target.add("DTSTART", origin)
+    target.add("DTEND", origin + (end - start) if isinstance(origin, datetime) else origin + timedelta(days=max(1, (end - start).days)))
+    cal.add_component(target)
+    return target
+
+
+def _series(events):
+    """The object the dates of a series come from; None when only some of its dates are here (asked to two of them)."""
+    return next((e for e in events if "RECURRENCE-ID" not in e), None)
+
+
 def update_event(ics, fields, rid="", scope="all", me=None):
-    """Edited ics. scope "this" changes one occurrence (RECURRENCE-ID), "all" the master."""
+    """Edited ics. scope "this" changes one occurrence (RECURRENCE-ID), "all" the whole series, moved as that one is."""
     cal = parse(ics)
     events = _events(cal)
-    master = _master(events)
+    master = _series(events)
     tz = local_zone()
-    target = master
-    if rid and scope == "this":
-        target = next((e for e in events if "RECURRENCE-ID" in e and _rid_key(e.decoded("RECURRENCE-ID"), tz) == rid), None)
-        if target is None:
-            target = Event()
-            for key, value in master.property_items(recursive=False):
-                if key not in ("BEGIN", "END", "RRULE", "RDATE", "EXDATE"):
-                    target.add(key, value, encode=0)
-            target.pop("RECURRENCE-ID", None)
-            origin = _rid_value(rid, master, tz)
-            target.add("RECURRENCE-ID", origin)
-            m_start, m_end, _ = _span(master, tz)
-            for key in ("DTSTART", "DTEND", "DURATION"):
-                target.pop(key, None)
-            if isinstance(origin, datetime):
-                target.add("DTSTART", origin)
-                target.add("DTEND", origin + (m_end - m_start))
-            else:
-                target.add("DTSTART", origin)
-                target.add("DTEND", origin + timedelta(days=max(1, (m_end - m_start).days)))
-            cal.add_component(target)
-    elif rid and scope == "all" and "start" in fields and "RRULE" in master:
-        # Moving "all" from one occurrence shifts the series by the same amount
-        start, _, all_day = _span(master, tz)
-        moved = _parse_local(fields["start"], bool(fields.get("allDay")))
-        origin = _rid_value(rid, master, tz)
-        shift = (moved if isinstance(moved, datetime) else datetime.combine(moved, time(), tz)) - \
-                (origin if isinstance(origin, datetime) else datetime.combine(origin, time(), tz))
-        end_moved = _parse_local(fields.get("end") or fields["start"], bool(fields.get("allDay")))
-        length = (end_moved if isinstance(end_moved, datetime) else datetime.combine(end_moved, time(), tz)) - \
-                 (moved if isinstance(moved, datetime) else datetime.combine(moved, time(), tz))
-        new_start = start + shift
-        fields = dict(fields)
-        fields["start"] = (new_start.date() if fields.get("allDay") else new_start).isoformat()
-        fields["end"] = ((new_start + length).date() if fields.get("allDay") else new_start + length).isoformat()
-    _apply(target, fields, me or {})
-    if target is master:
-        _set_rule(master, fields)
+    if master is None:                      # only some dates of a series are here: the one meant, never another
+        target = (_exception(cal, None, rid, tz) if rid else None) or events[0]
+        _change(target, {k: v for k, v in fields.items() if k not in ("repeat", "freq", "rrule")}, me)
+    elif rid and scope == "this" and ("RRULE" in master or "RDATE" in master):
+        _change(_exception(cal, master, rid, tz), {k: v for k, v in fields.items() if k not in ("repeat", "freq", "rrule")}, me)
+    else:
+        _whole(cal, master, rid, fields, me)
     _ensure_zone(cal)
     return cal.to_ical().decode()
+
+
+def _change(event, fields, me):
+    """_apply; at another time, everybody has to answer again (except who organises, and the rooms)"""
+    tz = local_zone()
+    was = _span(event, tz)
+    _apply(event, fields, me or {})
+    if was[0] is None or _span(event, tz) == was:
+        return
+    organizer = _address(event["ORGANIZER"]) if "ORGANIZER" in event else ""
+    for attendee in _attendees(event):
+        if _address(attendee) != organizer and str(attendee.params.get("CUTYPE", "")).upper() not in ("ROOM", "RESOURCE"):
+            attendee.params["PARTSTAT"] = "NEEDS-ACTION"
+
+
+# ---- everything of a series that names a date follows its start (as js/agenda-ics.js does: a change goes in both) ----
+_NOT_TEXT = ("start", "end", "allDay", "zone", "zoneEnd", "repeat", "freq", "rrule", "status", "guestNames", "optional", "roles")
+
+
+def _wall(value, zone):
+    """The hour of a clock of there, without its zone"""
+    if isinstance(value, datetime):
+        return value.astimezone(zone).replace(tzinfo=None) if value.tzinfo else value
+    return datetime.combine(value, time())
+
+
+def _home_zone(event):
+    key = _tzid(event)
+    try:
+        return ZoneInfo(key) if key else local_zone()
+    except Exception:  # noqa: BLE001 - a zone unknown here
+        return local_zone()
+
+
+def _dates_of(event, key):
+    """The dates left out of a series (EXDATE), or added to it (RDATE)"""
+    values = event.get(key)
+    if values is None:
+        return []
+    return [item.dt[0] if isinstance(item.dt, tuple) else item.dt
+            for entry in (values if isinstance(values, list) else [values]) for item in getattr(entry, "dts", [])]
+
+
+def _put_dates(event, key, values):
+    event.pop(key, None)
+    for value in values:
+        event.add(key, value)
+
+
+def _really(event, fields):
+    """Of the fields given, those that change something here (the editor gives them all)"""
+    def shape(one):
+        for key in ("DTSTAMP", "SEQUENCE", "LAST-MODIFIED"):
+            one.pop(key, None)
+        return one.to_ical()
+    out = {}
+    before = shape(Event.from_ical(event.to_ical()))
+    for key, value in fields.items():
+        if key in _NOT_TEXT:
+            continue
+        if key == "alarms" and {str(v) for v in value or []} == {str(m) for m in (_simple_alarm(a) for a in event.subcomponents if a.name == "VALARM") if m is not None}:
+            continue
+        one = {key: value} | ({k: fields[k] for k in ("guestNames", "optional", "roles") if k in fields} if key == "attendees" else {})
+        copy = Event.from_ical(event.to_ical())
+        _apply(copy, one, {})
+        if shape(copy) != before:
+            out.update(one)
+    return out
+
+
+def _same_rule(fields, master):
+    """The editor gives the repetition as it was: it is not a wish about it"""
+    if "rrule" in fields:
+        return False
+    repeat, rule = fields.get("repeat"), master.get("RRULE")
+    if not isinstance(repeat, dict):
+        return not fields.get("freq") or (rule is not None and str(rule.get("FREQ", [""])[0]).upper() == str(fields["freq"]).upper()) if "freq" in fields else True
+    if repeat.get("keep"):
+        return True
+    start = master.decoded("DTSTART")
+    one, two = build_rule(repeat, start), build_rule(repeat_info(rule, start), start) if rule is not None else None
+    return (one is None and two is None) or (one is not None and two is not None and repeat_info(rule, start)["editable"] and one.to_ical() == two.to_ical())
+
+
+def _shift_rule(rule, was, now):
+    """The weekdays (or the day of the month) of a rule follow a start moved by whole days"""
+    days = (now - was).days
+    byday = [str(d).upper() for d in rule.get("BYDAY") or []]
+    if not days:
+        return
+    freq = str((rule.get("FREQ") or [""])[0]).upper()
+    if freq == "WEEKLY" and byday:
+        rule["BYDAY"] = [DAYS[now.weekday()]] if len(byday) == 1 else [DAYS[(DAYS.index(d[-2:]) + days) % 7] for d in byday]
+        return
+    if len(byday) == 1 and len(byday[0]) > 2:
+        nth = -1 if byday[0].startswith("-") or now.day > 28 else (now.day - 1) // 7 + 1
+        rule["BYDAY"] = [f"{nth}{DAYS[now.weekday()]}"]
+    if len(rule.get("BYMONTHDAY") or []) == 1:
+        rule["BYMONTHDAY"] = [now.day]
+    if freq == "YEARLY" and len(rule.get("BYMONTH") or []) == 1:
+        rule["BYMONTH"] = [now.month]
+
+
+def _shift_until(rule, master, go, day, old, new):
+    """The end of a rule, when the series moved: never before its last date, and written as its start is"""
+    until = (rule.get("UNTIL") or [None])[0]
+    if until is None:
+        return
+    start, _, was_day = _span(master, local_zone())
+    bare = Event.from_ical(master.to_ical())
+    bare.pop("EXDATE", None)
+    bare.pop("RDATE", None)
+    moments = list(_rule_set(bare, start, was_day))
+    last = go(_wall(moments[-1] if moments else start, old) if not was_day else (moments[-1] if moments else start.replace(tzinfo=None)))
+    whole = was_day or not isinstance(until, datetime)
+    end = datetime.combine(until.date() if isinstance(until, datetime) else until, time(23, 59, 59)) if whole else _wall(until, old)
+    late = max(end, last)
+    if day:
+        rule["UNTIL"] = [late.date()]
+    elif whole or end < last:
+        rule["UNTIL"] = [datetime.combine(late.date(), time(23, 59, 59), new).astimezone(timezone.utc)]
+
+
+def _whole(cal, master, rid, fields, me):
+    """The whole series: its start moves as the date rid was moved, its length is the one given"""
+    tz = local_zone()
+    fields = dict(fields)
+    start, end, was_day = _span(master, tz)
+    others = [e for e in _events(cal) if e is not master and "RECURRENCE-ID" in e]
+    repeats = "RRULE" in master or "RDATE" in master
+    own = not _same_rule(fields, master)
+    if repeats and not own:
+        for key in ("repeat", "freq"):
+            fields.pop(key, None)
+    texts = _really(master, fields) if others else {}
+    rule = None
+    if repeats and "start" in fields:
+        day, zone = bool(fields.get("allDay")), str(fields.get("zone") or "")
+        old = tz if was_day else _home_zone(master)
+        new = ZoneInfo(zone) if zone else tz if was_day else old
+        first, last = _parse_local(fields["start"], day, zone), _parse_local(fields.get("end") or fields["start"], day, str(fields.get("zoneEnd") or zone))
+        length = max(last - first, timedelta(days=1) if day else timedelta())
+        here, there = _wall(_rid_value(rid, master, tz) if rid else master.decoded("DTSTART"), old), _wall(first, new)
+        shift = there - here if day == was_day else timedelta(days=(there.date() - here.date()).days)
+
+        def go(wall):
+            return wall + shift if day == was_day else datetime.combine(wall.date() + shift, there.time())
+
+        def write(wall):
+            return wall.date() if day else wall.replace(tzinfo=new)
+
+        moved = bool(shift) or day != was_day or (not day and str(new) != str(old))
+        head = _wall(master.decoded("DTSTART"), old)
+        for event in others:
+            origin = event.decoded("RECURRENCE-ID")
+            o_start, o_end, o_day = _span(event, tz)
+            if o_start is None:
+                continue
+            target = go(_wall(origin, old))
+            put = None
+            if o_day == was_day and o_start == _when(origin, tz)[0] and o_end - o_start == end - start:
+                put = target                # only its words were changed: it keeps the hour of the series
+            elif o_day != day:
+                put = datetime.combine(o_start.date(), time() if day else target.time())
+            if put is not None:
+                for key in ("DTSTART", "DTEND", "DURATION"):
+                    event.pop(key, None)
+                event.add("DTSTART", write(put))
+                event.add("DTEND", write(put) + length if day else (write(put).astimezone(timezone.utc) + length).astimezone(new))
+            if moved:
+                event.pop("RECURRENCE-ID", None)
+                event.add("RECURRENCE-ID", write(target))
+        if "RRULE" in master and not own:
+            rule = vRecur(dict(master["RRULE"]))
+            _shift_rule(rule, head.date(), go(head).date())
+            if moved:
+                _shift_until(rule, master, go, day, old, new)
+        if moved:
+            for key in ("EXDATE", "RDATE"):
+                _put_dates(master, key, [write(go(_wall(value, old))) for value in _dates_of(master, key)])
+        begin = write(go(head))
+        fields["start"] = begin.isoformat()
+        fields["end"] = (begin + length if day else (begin.astimezone(timezone.utc) + length).astimezone(new)).isoformat()
+    _change(master, fields, me)
+    if rule is not None:
+        master.pop("RRULE", None)
+        master.add("RRULE", rule)
+    if own:
+        _set_rule(master, fields)
+        if repeats and "RRULE" not in master:   # no longer repeated: one date is left
+            _put_dates(master, "EXDATE", [])
+            _put_dates(master, "RDATE", [])
+            for event in others:
+                cal.subcomponents.remove(event)
+            others = []
+    if texts:
+        for event in others:
+            _apply(event, texts, me or {})
 
 
 def _wanted_rule(fields, event):
     """The RRULE the editor asks for (None: no repetition). "repeat" (full) wins over "freq" (simple)."""
     start = event.decoded("DTSTART") if "DTSTART" in event else None
+    if fields.get("rrule"):                 # as a sentence says it (« FREQ=WEEKLY;BYDAY=MO »)
+        return vRecur.from_ical(str(fields["rrule"]))
     if isinstance(fields.get("repeat"), dict):
         return build_rule(fields["repeat"], start) if start is not None else None
     if fields.get("freq"):
@@ -744,6 +994,11 @@ def _wanted_rule(fields, event):
 
 def _set_rule(master, fields):
     repeat = fields.get("repeat")
+    if "rrule" in fields:
+        master.pop("RRULE", None)
+        if fields["rrule"]:
+            master.add("RRULE", _wanted_rule(fields, master))
+        return
     if isinstance(repeat, dict):
         if repeat.get("keep"):
             return
@@ -807,93 +1062,93 @@ def _later(event, origin, tz):
     return moment is not None and limit is not None and moment >= limit
 
 
-def end_series(ics, rid):
-    """ics of the series ended before the occurrence rid (its later changes removed), or None when rid is the
-    first one (the whole series goes)."""
-    cal = parse(ics)
+def _alive(cal):
+    """Whether a date is left of it"""
+    cal = parse(cal.to_ical())              # as it will be read: a rule just written does not hold its values the same way
     tz = local_zone()
     events = _events(cal)
-    master = _master(events)
-    if master is None or "RRULE" not in master:
-        return None
+    master = _series(events)
+    if len(events) > (master is not None):
+        return True
+    if master is None:
+        return False
+    if "RRULE" not in master and "RDATE" not in master:
+        return True
+    start, _, all_day = _span(master, tz)
+    try:
+        return next(iter(_rule_set(master, start, all_day)), None) is not None
+    except Exception:  # noqa: BLE001 - a rule nobody can read: it stays
+        return True
+
+
+def _keep_dates(master, keep):
+    for key in ("EXDATE", "RDATE"):
+        if key in master:
+            _put_dates(master, key, [value for value in _dates_of(master, key) if keep(value)])
+
+
+def _cut_before(cal, master, rid, tz):
+    """The series ended just before rid: its rule, the dates left out or added, its changed dates. False when nothing
+    is left of it before."""
+    start, _, _ = _span(master, tz)
     origin = _rid_value(rid, master, tz)
-    ended, _ = _end_before(master, rid, tz)
-    if ended is None:
-        return None
-    for event in events:
+    limit = _when(origin, tz)[0]
+    if limit <= start:
+        return False
+    if "RRULE" in master and _end_before(master, rid, tz)[0] is None:
+        return False
+    _keep_dates(master, lambda value: _when(value, tz)[0] < limit)
+    for event in _events(cal):
         if event is not master and "RECURRENCE-ID" in event and _later(event, origin, tz):
             cal.subcomponents.remove(event)
-    return cal.to_ical().decode()
+    return _alive(cal)
+
+
+def end_series(ics, rid):
+    """ics of the series ended before the occurrence rid (its later changes removed), or None when nothing comes
+    before it (the whole series goes)."""
+    cal = parse(ics)
+    tz = local_zone()
+    master = _series(_events(cal))
+    if master is None or ("RRULE" not in master and "RDATE" not in master):
+        return None
+    return cal.to_ical().decode() if _cut_before(cal, master, rid, tz) else None
 
 
 def split_series(ics, rid, fields, me=None):
-    """(old ics, new uid, new ics): the series ends before rid, a new one with the editor's fields starts at
-    rid and keeps the later changes and exceptions (moved with it). None when rid is the first occurrence."""
-    cal = parse(ics)
+    """(old ics, new uid, new ics): the series ends before rid, a new one starts there with its later changes, then takes
+    the editor's fields as a whole series does. None when nothing comes before rid."""
+    cal, new = parse(ics), parse(ics)
     tz = local_zone()
-    events = _events(cal)
-    master = _master(events)
-    if master is None or "RRULE" not in master:
+    master, head = _series(_events(cal)), _series(_events(new))
+    if master is None or ("RRULE" not in master and "RDATE" not in master):
         return None
-    m_start, m_end, all_day = _span(master, tz)
+    start, end, all_day = _span(master, tz)
     origin = _rid_value(rid, master, tz)
-    original_rule = dict(master["RRULE"])
-    copy = Event.from_ical(master.to_ical())
-    ended, before = _end_before(master, rid, tz)
-    if ended is None:
+    limit = _when(origin, tz)[0]
+    counted = "RRULE" in master and "COUNT" in master["RRULE"]
+    before = _plain_moments(master, start, all_day, datetime.combine(origin, time()) if not isinstance(origin, datetime) else origin) if counted else 0
+    if not _cut_before(cal, master, rid, tz):
         return None
-
     uid = str(uuid.uuid4())
-    new = Calendar()
-    new.add("PRODID", PRODID)
-    new.add("VERSION", "2.0")
-    new.add("CALSCALE", "GREGORIAN")
-    for zone in cal.walk("VTIMEZONE"):
-        new.add_component(zone)
-    head = copy
-    for key in ("UID", "RECURRENCE-ID", "EXDATE", "RDATE", "DTSTART", "DTEND", "DURATION", "SEQUENCE", "CREATED"):
+    for event in _events(new):
+        if event is not head and not _later(event, origin, tz):
+            new.subcomponents.remove(event)
+            continue
+        event.pop("UID", None)
+        event.add("UID", uid)
+    _keep_dates(head, lambda value: _when(value, tz)[0] >= limit)
+    for key in ("DTSTART", "DTEND", "DURATION", "SEQUENCE", "CREATED"):
         head.pop(key, None)
-    head.add("UID", uid)
     head.add("CREATED", datetime.now(timezone.utc))
     head.add("DTSTART", origin)
-    head.add("DTEND", origin + (m_end - m_start) if isinstance(origin, datetime) else origin + timedelta(days=max(1, (m_end - m_start).days)))
-    rule = dict(original_rule)
-    if "COUNT" in rule:
-        rule["COUNT"] = max(1, int(rule["COUNT"][0]) - before)
-    head.pop("RRULE", None)
-    head.add("RRULE", rule)
-    fields = dict(fields)
-    _apply(head, fields, me or {})
-    repeat_changed = isinstance(fields.get("repeat"), dict) and not fields["repeat"].get("keep")
-    if repeat_changed or (fields.get("freq") and fields.get("freq") != str(rule.get("FREQ", [""])[0])):
-        _set_rule(head, fields)
-    new.add_component(head)
-
-    # later exceptions and changes follow the series, shifted with it when its time moved
-    new_start = head.decoded("DTSTART")
-    shift = None
-    if not repeat_changed and type(new_start) is type(origin):
-        shift = new_start - origin
-    old_ex = master.get("EXDATE")
-    if old_ex is not None and shift is not None:
-        for entry in old_ex if isinstance(old_ex, list) else [old_ex]:
-            for item in getattr(entry, "dts", []):
-                moment, _ = _when(item.dt, tz)
-                limit, _ = _when(origin, tz)
-                if moment is not None and moment >= limit:
-                    head.add("EXDATE", item.dt + shift)
-    for event in events:
-        if event is not master and "RECURRENCE-ID" in event and _later(event, origin, tz):
-            cal.subcomponents.remove(event)
-            if shift is None:
-                continue
-            moved = Event.from_ical(event.to_ical())
-            rid_value = moved.decoded("RECURRENCE-ID")
-            moved.pop("RECURRENCE-ID", None)
-            moved.pop("UID", None)
-            moved.add("UID", uid)
-            moved.add("RECURRENCE-ID", rid_value + shift)
-            new.add_component(moved)
+    head.add("DTEND", origin + (end - start) if isinstance(origin, datetime) else origin + timedelta(days=max(1, (end - start).days)))
+    if counted:
+        rule = vRecur(dict(head["RRULE"]))
+        rule["COUNT"] = [max(1, int(rule["COUNT"][0]) - before)]
+        head.pop("RRULE", None)
+        head.add("RRULE", rule)
+    _whole(new, head, rid, fields, me)
     _ensure_zone(new)
     master.pop("DTSTAMP", None)
     master.add("DTSTAMP", datetime.now(timezone.utc))
@@ -911,16 +1166,17 @@ def _rid_value(rid, master, tz):
 
 
 def delete_occurrence(ics, rid):
-    """ics without one occurrence (EXDATE on the master, its override removed)."""
+    """ics without one occurrence (EXDATE on the series, its override removed), or None when nothing is left."""
     cal = parse(ics)
     tz = local_zone()
     events = _events(cal)
-    master = _master(events)
+    master = _series(events)
     for event in events:
         if event is not master and "RECURRENCE-ID" in event and _rid_key(event.decoded("RECURRENCE-ID"), tz) == rid:
             cal.subcomponents.remove(event)
-    master.add("EXDATE", _rid_value(rid, master, tz))
-    return cal.to_ical().decode()
+    if master is not None:
+        master.add("EXDATE", _rid_value(rid, master, tz))
+    return cal.to_ical().decode() if _alive(cal) else None
 
 
 # What says when an event is: changed here and there, only one of the two can be right
@@ -1025,16 +1281,32 @@ def _put_facts(event, key, facts):
         event.add(name, value, encode=0)
 
 
-def set_status(ics, my_addresses, status):
-    """Answer an invitation on every occurrence: ACCEPTED, TENTATIVE or DECLINED."""
+def set_status(ics, my_addresses, status, rid="", note="", counter=None):
+    """Answer an invitation: ACCEPTED, TENTATIVE or DECLINED, on every occurrence or on one (rid), with a word for who
+    organises it (the cloud puts it in its answer). counter: the time I asked for instead, kept on the event."""
     cal = parse(ics)
-    for event in _events(cal):
+    events = _events(cal)
+    master = _master(events)
+    if rid and _series(events) is None:         # asked to some dates of a series only: this one
+        events = [_exception(cal, None, rid, local_zone()) or events[0]]
+    elif rid and master is not None and ("RRULE" in master or "RDATE" in master):
+        events = [_exception(cal, master, rid, local_zone())]
+    for event in events:
         for attendee in _attendees(event):
             if _address(attendee) in my_addresses:
                 attendee.params["PARTSTAT"] = status
                 attendee.params.pop("RSVP", None)
+                attendee.params.pop("X-RESPONSE-COMMENT", None)
+                said = " ".join(str(note or "").replace('"', "'").split())[:250]
+                if said:
+                    attendee.params["X-RESPONSE-COMMENT"] = said
+        if counter is not None:
+            event.pop("X-ORNEOS-COUNTER", None)
+            if counter:
+                event.add("X-ORNEOS-COUNTER", counter)
         event.pop("DTSTAMP", None)
         event.add("DTSTAMP", datetime.now(timezone.utc))
+    _ensure_zone(cal)
     return cal.to_ical().decode()
 
 
@@ -1102,9 +1374,9 @@ def sequence(ics):
     return int(master.get("SEQUENCE", 0) or 0) if master is not None else 0
 
 
-def reply(ics, my_address, status, name=""):
-    """iTIP REPLY of my answer to the organizer: one ATTENDEE (me) per VEVENT, nothing else changed."""
-    cal = parse(ics)
+def reply(ics, my_address, status, name="", rid="", note=""):
+    """iTIP REPLY of my answer to the organizer: one ATTENDEE (me) per VEVENT (only the occurrence answered: rid)."""
+    cal, tz = parse(ics), local_zone()
     out = Calendar()
     out.add("PRODID", PRODID)
     out.add("VERSION", "2.0")
@@ -1112,6 +1384,8 @@ def reply(ics, my_address, status, name=""):
     for zone in cal.walk("VTIMEZONE"):
         out.add_component(zone)
     for event in _events(cal):
+        if rid and not ("RECURRENCE-ID" in event and _rid_key(event.decoded("RECURRENCE-ID"), tz) == rid):
+            continue
         answer = Event()
         for key in ("UID", "RECURRENCE-ID", "SEQUENCE", "DTSTART", "DTEND", "DURATION", "SUMMARY", "ORGANIZER"):
             if key in event:
@@ -1127,5 +1401,7 @@ def reply(ics, my_address, status, name=""):
         attendee.params["PARTSTAT"] = status
         answer.add("ATTENDEE", attendee, encode=0)
         answer.add("DTSTAMP", datetime.now(timezone.utc))
+        if note:
+            answer.add("COMMENT", note)
         out.add_component(answer)
     return out.to_ical().decode()

@@ -1,4 +1,4 @@
-// The month at a glance: Monday first, today in Klein, the selected week tinted. Click a day to pick it.
+// The month at a glance: Monday first (or firstDay), a bar under the days that hold something (loads: ISO day → 0 to 1), today in Klein, the selected week tinted. Click a day to pick it.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -9,10 +9,13 @@ ColumnLayout {
     property date selected: new Date()
     property date shown: D.startOfMonth(selected)
     property bool weekBand: true
+    property int firstDay: 1                    // 0: Sunday
+    property var loads: null
+    function weekStart(d) { return D.addDays(d, -((d.getDay() - firstDay + 7) % 7)) }
     signal picked(date day)
     readonly property var c: theme.c
     readonly property var loc: Qt.locale(plume.locale)
-    readonly property date first: D.startOfWeek(D.startOfMonth(shown))
+    readonly property date first: weekStart(D.startOfMonth(shown))
     spacing: 4
 
     onSelectedChanged: if (selected.getMonth() !== shown.getMonth() || selected.getFullYear() !== shown.getFullYear()) shown = D.startOfMonth(selected)
@@ -42,7 +45,7 @@ ColumnLayout {
                 required property int index
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
-                text: mini.loc.dayName((index + 1) % 7, Locale.NarrowFormat).toUpperCase()
+                text: mini.loc.dayName((index + mini.firstDay) % 7, Locale.NarrowFormat).toUpperCase()
                 font.family: "JetBrains Mono"; font.pixelSize: 11
                 color: mini.c.muted
             }
@@ -56,7 +59,7 @@ ColumnLayout {
                 readonly property bool today: D.sameDay(day, new Date())
                 readonly property bool inMonth: day.getMonth() === mini.shown.getMonth()
                 readonly property bool isSelected: D.sameDay(day, mini.selected)
-                readonly property bool inWeek: mini.weekBand && D.sameDay(D.startOfWeek(day), D.startOfWeek(mini.selected))
+                readonly property bool inWeek: mini.weekBand && D.sameDay(mini.weekStart(day), mini.weekStart(mini.selected))
                 visible: index < 35 || D.addDays(mini.first, 35).getMonth() === mini.shown.getMonth()
                 Layout.fillWidth: true
                 implicitHeight: 28
@@ -67,6 +70,14 @@ ColumnLayout {
                     anchors.centerIn: parent
                     width: 28; height: 28; radius: 14
                     color: cell.today ? mini.c.action : cell.isSelected || cell.inWeek ? mini.c.tint : cell.hovered ? mini.c.hover : "transparent"
+                    Rectangle {
+                        readonly property real load: mini.loads ? mini.loads[D.iso(cell.day)] || 0 : 0
+                        visible: load > 0
+                        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 2 }
+                        width: 4 + 12 * Math.min(1, load); height: 2; radius: 1
+                        color: cell.today ? mini.c.actionText : mini.c.action
+                        opacity: cell.inMonth ? 0.8 : 0.35
+                    }
                 }
                 contentItem: Text {
                     textFormat: Text.PlainText

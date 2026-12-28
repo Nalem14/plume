@@ -47,6 +47,7 @@ Popup {
     onAboutToHide: {
         last = ({ at: Date.now(), parent: parent, x: x, y: y })
         giveBack()
+        fading = parent && parent.Window ? { had: null, now: parent.Window.activeFocusItem, at: 0 } : null
     }
     function takeKeys() {
         if (!visible)
@@ -61,6 +62,25 @@ Popup {
         if (before && keys.holds(keys.Window.activeFocusItem))
             before.forceActiveFocus(Qt.PopupFocusReason)
         before = null
+    }
+    // once faded, Qt gives the keyboard to the page, even to a field nobody sees, though a card or a dialog has it by then
+    // (28/12: Échap no longer closed the card of an event). What had it just before that has it again.
+    property var fading: null            // {had, now, at}: who has the keyboard while it fades
+    Connections {
+        target: menu.fading && menu.parent ? menu.parent.Window.window : null
+        function onActiveFocusItemChanged() {
+            const f = menu.fading, t = Date.now()
+            if (!f) return
+            if (t - f.at > 30) f.had = f.now
+            f.at = t
+            f.now = menu.parent.Window.activeFocusItem
+        }
+    }
+    onClosed: {
+        const f = fading
+        fading = null
+        if (f && f.had && f.had !== f.now && f.had.visible && Date.now() - f.at < 30)
+            f.had.forceActiveFocus(Qt.PopupFocusReason)
     }
     // a line was chosen: the keyboard goes back first, so that what the line opens or edits keeps it
     function done() {
@@ -117,7 +137,7 @@ Popup {
         case Qt.Key_Return: case Qt.Key_Enter: case Qt.Key_Space:
             if (current) current.clicked()
             break
-        case Qt.Key_Escape: close(); last = ({ at: 0 }); break
+        case Qt.Key_Escape: done(); break
         default:
             if (!typed(event)) return
             letter(event.text)

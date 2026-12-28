@@ -228,6 +228,7 @@ def calendar_data(acc, start, end):
                 if not item.get("cancelled"):
                     events.append({k: item[k] for k in ("title", "start", "end", "startTs", "endTs", "allDay", "meet")})
                     events[-1]["calendar"] = name
+                    events[-1]["travel"] = item.get("travel") or 0
         return events
 
     with ThreadPoolExecutor(max_workers=4) as pool:

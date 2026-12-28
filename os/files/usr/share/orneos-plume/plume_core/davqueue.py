@@ -17,7 +17,7 @@ import system
 
 PATH = system.DATA / "plume-dav-queue.db"
 CLAIM_FOR = 180          # seconds: past that, whoever claimed an operation is gone (a crash)
-FIELDS = ("id", "owner", "kind", "tbl", "home", "href", "dest", "data", "etag", "base", "tries", "own", "sent")
+FIELDS = ("id", "owner", "kind", "tbl", "home", "href", "dest", "data", "etag", "base", "tries", "own", "sent", "quiet")
 
 
 class DavQueue:
@@ -42,7 +42,13 @@ class DavQueue:
                          "href TEXT NOT NULL, dest TEXT NOT NULL DEFAULT '', data TEXT NOT NULL DEFAULT '', etag TEXT, "
                          "base TEXT NOT NULL DEFAULT '', tries INTEGER NOT NULL DEFAULT 0, own INTEGER NOT NULL DEFAULT 0, "
                          "sent TEXT NOT NULL DEFAULT '', "
-                         "claimed_by TEXT NOT NULL DEFAULT '', claimed_at REAL NOT NULL DEFAULT 0)")
+                         "claimed_by TEXT NOT NULL DEFAULT '', claimed_at REAL NOT NULL DEFAULT 0, quiet INTEGER NOT NULL DEFAULT 0)")
+        # quiet: brought in from a file, the cloud must not write to the guests
+        if "quiet" not in {r["name"] for r in self._db.execute("PRAGMA table_info(ops)")}:
+            try:
+                self._db.execute("ALTER TABLE ops ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass                                 # another window of Plume did it at the same moment
 
     def _last(self, owner, href):
         rows = self._db.execute("SELECT * FROM ops WHERE owner = ? AND (href = ? OR dest = ?) ORDER BY id DESC LIMIT 1",
@@ -52,7 +58,7 @@ class DavQueue:
     def _free(self, row):
         return not row["claimed_by"] or time.time() - row["claimed_at"] > CLAIM_FOR
 
-    def add(self, owner, kind, tbl, home, href, data="", etag=None, dest="", base=""):
+    def add(self, owner, kind, tbl, home, href, data="", etag=None, dest="", base="", quiet=False):
         """One more operation, or the one waiting for the same object changed into both."""
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
@@ -60,12 +66,14 @@ class DavQueue:
                 last = self._last(owner, href)
                 if last is not None and kind in ("put", "delete") and last["kind"] in ("put", "delete") and self._free(last):
                     self._merge(last, kind, data, base)
+                    if not quiet and last["quiet"]:
+                        self._db.execute("UPDATE ops SET quiet = 0 WHERE id = ?", (last["id"],))
                 else:
                     if last is not None and kind in ("put", "delete"):
                         etag = None              # the operation before it (being sent, or a move) leaves the version
-                    self._db.execute("INSERT INTO ops (owner, kind, tbl, home, href, dest, data, etag, base) "
-                                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                     (owner, kind, tbl, home, href, dest, data, etag, base))
+                    self._db.execute("INSERT INTO ops (owner, kind, tbl, home, href, dest, data, etag, base, quiet) "
+                                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                     (owner, kind, tbl, home, href, dest, data, etag, base, int(quiet)))
                 self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")

@@ -3,6 +3,8 @@ at once, and the menus that offer it. A part of Library (library.py): every chan
 
 ⚠️ The same as nextcloud/apps/orneos_tasks/js/{tasks-rows,tasks-store,tasks-drag}.js, words and rules.
 """
+import json
+
 from PySide6.QtCore import QTimer
 
 from tasks_core import todo
@@ -208,6 +210,36 @@ class Acts:
         if t:
             minutes = minutes if minutes and minutes != self.book.minutes(t) else 0
             self._does(lambda: self._store.edit(key, self.book.fields_to_place(t, day, minute, minutes)), self.w.say("placedAt", t=hm(minute)))
+
+    def from_agenda(self, action, value):
+        """An order of the Agenda: place [{uid, day, minute, minutes}] on its grid ({mark, items}), tick one, or take back a mark"""
+        if action == "back":
+            self.undo(self._agenda_marks.pop(value, 0))
+            return
+        if self._store is None:
+            return
+        if action == "tick":
+            key = self._store.by_uid(value)
+            if key and self._editable(key):
+                self.do_tick(key)
+            return
+        try:
+            order = json.loads(value)
+            items = [(self._store.by_uid(str(x["uid"])), str(x["day"]), int(x["minute"]), int(x.get("minutes") or 0)) for x in order["items"]]
+        except (ValueError, KeyError, TypeError):
+            return
+
+        def write():
+            for key, day, minute, minutes in items:
+                t = self._store.task(key) if key else None
+                if t and self.book.can_edit(t):
+                    if minute == -2:                     # out of the agenda: no hour any more
+                        self._store.edit(key, self.book.fields_to_unplace(t))
+                    elif minute < 0:                     # some time that day
+                        self._store.edit(key, self.book.fields_for_day(t, day))
+                    else:
+                        self._store.edit(key, self.book.fields_to_place(t, day, minute, minutes if minutes != self.book.minutes(t) else 0))
+        self._agenda_marks[str(order.get("mark") or "")] = self._does(write)
 
     def do_unplace(self, key):
         t = next(iter(self._editable(key)), None)

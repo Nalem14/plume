@@ -4,7 +4,8 @@ import QtQuick.Controls
 Switch {
     id: sw
     readonly property var c: theme.c
-    spacing: 10
+    spacing: text === "" ? 0 : 10
+    rightPadding: text === "" ? 0 : padding       // alone, it ends where its line does
     font.family: "Schibsted Grotesk"
     font.pixelSize: 14
     indicator: Rectangle {

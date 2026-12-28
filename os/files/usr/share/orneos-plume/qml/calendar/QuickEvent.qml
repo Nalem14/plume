@@ -2,7 +2,7 @@
 // the calendar (the last one used, changed in one click), Entrée creates it at once. What I already wrote that
 // starts the same way is offered below the title, with its calendar, its length, its place and its reminders: a
 // week of the same appointments is typed in a few letters. The phrase can say the rest, read here as it is typed
-// (when.js): « Dentiste demain 18h30 », « Sport tous les lundis de 7h à 8h #Perso », « Call friday 3pm for 45 min
+// by the same parser as the browser (sentence.js): « Dentiste demain 18h30 », « Sport tous les lundis de 7h à 8h #Perso », « Call friday 3pm for 45 min
 // @ Bureau »; or be dictated (the microphone). « Plus d'options » opens the whole editor with it.
 import QtQuick
 import QtQuick.Controls
@@ -11,8 +11,8 @@ import QtQuick.Layouts
 import "../components"
 import "../components/colors.js" as Colors
 import "../components/dates.js" as D
-import "repeat.js" as R
-import "when.js" as W
+import "sentence.js" as S
+import "words.js" as W
 
 Popup {
     id: quick
@@ -64,11 +64,15 @@ Popup {
                 quick.meet = url
             else
                 plume.toast(plume.t.meet_failed)
-            const go = quick.savingAfterMeet && !!url
+            const go = quick.savingAfterMeet
+            if (!url) quick.noMeet = true          // said above: the event is kept all the same
             quick.savingAfterMeet = false
             if (go && quick.visible) quick.save()
         }
     }
+    property var folk: []                      // the people a phrase can name
+    property int travel: 0
+    property bool noMeet: false                // taken away by hand
     readonly property var writable: agenda.calendars.filter(c => !c.readonly)
     readonly property var calendar: writable.find(c => c.id === calendarId) || ({ name: "", color: "#002FA7" })
     // the slot it was opened on, and what the phrase and a suggestion taken change of it
@@ -77,8 +81,16 @@ Popup {
     property bool baseAllDay: false
     property int baseCalendar: 0
     property var picked: null
-    property string freq: ""
-    readonly property var parsed: W.parse(titleField.text, new Date(), writable)
+    property string rrule: ""
+    // {title, rest: the words read, day, start, end, minutes, allDay, location, calendarId, rrule, who, meet, travel, alarm}
+    readonly property var parsed: {
+        const text = titleField.text
+        if (!text.trim()) return { title: "", rest: "", day: null, start: null, end: null, minutes: null, allDay: false, location: "", calendarId: 0, rrule: "", who: [], meet: false, travel: 0, alarm: null }
+        const r = S.read(text, folk), dated = r.spans.some(x => x[2] === "day" || x[2] === "repeat")
+        return { title: r.title, rest: r.spans.filter(x => x[2] !== "who").map(x => text.slice(x[0], x[1]).trim()).filter(x => x).join(" "),
+                 day: dated && r.day ? W.date(r.day) : null, days: r.days || 1, start: r.start, end: r.end, minutes: r.minutes || null, allDay: !!r.all || (r.start === null && r.days > 1),
+                 location: r.place || "", calendarId: r.cal || 0, rrule: r.rrule || "", who: r.who || [], meet: !!r.meet, travel: r.travel || 0, alarm: r.alarm }
+    }
     readonly property bool understood: parsed.rest !== ""
     readonly property var suggestions: parsed.title.length >= 2 ? agenda.suggestions(parsed.title) : []
     onParsedChanged: recompute()
@@ -93,16 +105,18 @@ Popup {
     signal saveRequested(var fields)             // the view writes it (and keeps it for Ctrl+Z)
 
     function defaultAlarms(allDayEvent) {
-        const pref = plume.prefs.cal_reminder
-        return pref === "" || pref === undefined || pref === null ? [] : [String(allDayEvent ? R.convert(pref, true) : pref)]
+        return agenda.web.alarms(calendarId, allDayEvent)
     }
     function show(start, end, wholeDay, anchorItem, calendar) {
         baseFrom = start; baseTo = end; baseAllDay = wholeDay; baseCalendar = calendar
         from = start; to = end; allDay = wholeDay
-        sized = !wholeDay && Math.round((end - start) / 60000) !== (plume.prefs.cal_duration || 60)
+        sized = !wholeDay && Math.round((end - start) / 60000) !== (agenda.web.prefs.minutes)
         calendarId = calendar
         place = ""
-        freq = ""
+        rrule = ""
+        travel = 0
+        noMeet = false
+        folk = agenda.web.known()
         picked = null
         alarms = defaultAlarms(wholeDay)
         current = -1
@@ -168,12 +182,12 @@ Popup {
             if (!p.day && baseAllDay) {
                 f = baseFrom; t = baseTo
             } else {
-                f = day; t = D.addDays(day, 1)
+                f = day; t = D.addDays(day, p.days || 1)
             }
         } else {
-            const usual = plume.prefs.cal_duration || 60
+            const usual = agenda.web.prefs.minutes
             const startMin = p.start !== null ? p.start
-                           : baseAllDay ? (plume.prefs.cal_day_start || 9) * 60 : D.minutes(baseFrom)
+                           : baseAllDay ? ((agenda.web.freeTimes(D.iso(day), usual, 1)[0] || [540])[0]) : D.minutes(baseFrom)
             const length = p.end !== null ? p.end - p.start
                          : p.minutes !== null ? p.minutes
                          : s && !s.allDay && s.minutes > 0 && !sized ? s.minutes
@@ -185,18 +199,22 @@ Popup {
         from = f; to = t; allDay = whole
         calendarId = p.calendarId || (s && writable.some(c => c.id === s.calendarId) ? s.calendarId : baseCalendar)
         place = p.location || (s ? s.location || "" : "")
-        alarms = s && (s.alarms || []).length ? s.alarms.slice() : defaultAlarms(whole)
-        freq = p.freq
+        alarms = p.alarm !== null ? [String(p.alarm)] : s && (s.alarms || []).length ? s.alarms.slice() : defaultAlarms(whole)
+        rrule = p.rrule
+        travel = whole ? 0 : p.travel || agenda.web.trip(place)
         if (changed)
             changedRange(from, to, allDay)
     }
     function fields() {
-        return {
-            eventId: 0, rid: "", calendarId: calendarId, title: parsed.title || plume.t.untitled, freq: freq,
+        const more = {}
+        if (rrule) more.rrule = rrule
+        if (travel) more.travel = travel
+        return Object.assign(more, {
+            eventId: 0, rid: "", calendarId: calendarId, title: parsed.title || plume.t.untitled,
             allDay: allDay, start: allDay ? D.iso(from) : D.isoLocal(from),
             end: allDay ? D.iso(to > from ? to : D.addDays(from, 1)) : D.isoLocal(to),
             location: place, description: meet ? "Orneos Meet : " + meet : "", meet: meet, attendees: guests.slice(), alarms: alarms
-        }
+        })
     }
     function save() {
         if (current >= 0 && current < suggestions.length) {
@@ -209,6 +227,11 @@ Popup {
         }
         if (creatingMeet) {
             savingAfterMeet = true
+            return
+        }
+        if (!meet && !noMeet && (parsed.meet || (agenda.web.prefs.meet && guests.length))) {
+            creatingMeet = true; savingAfterMeet = true
+            agenda.createMeet(parsed.title || plume.t.untitled)
             return
         }
         const f = fields()
@@ -383,14 +406,13 @@ Popup {
             // repeated (« tous les lundis », « every day »)
             RowLayout {
                 Layout.fillWidth: true
-                visible: quick.freq !== ""
+                visible: quick.rrule !== ""
                 spacing: 10
                 Icon { name: "repeat"; size: 17; color: quick.c.muted }
                 Text {
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
-                    text: quick.freq === "DAILY" ? plume.t.cal_repeat_daily
-                          : plume.t.cal_repeat_weekly.replace("%1", quick.loc.dayName(quick.from.getDay(), Locale.LongFormat))
+                    text: quick.rrule ? D.capitalize(W.ruleText(quick.rrule)) : ""
                     elide: Text.ElideRight
                     font.family: "Schibsted Grotesk"; font.pixelSize: 14; font.weight: Font.DemiBold
                     color: quick.c.text
@@ -409,6 +431,22 @@ Popup {
                     elide: Text.ElideRight
                     font.family: "Schibsted Grotesk"; font.pixelSize: 14
                     color: quick.c.text
+                }
+            }
+            // the people the phrase names: invited with a click, never without it
+            Flow {
+                Layout.fillWidth: true
+                visible: named.count > 0
+                spacing: 5
+                Repeater {
+                    id: named
+                    model: quick.parsed.who.filter(x => quick.guests.indexOf(x.email) < 0)
+                    Chip {
+                        required property var modelData
+                        iconName: "people"; ink: quick.c.okInk; ground: quick.c.okTint
+                        text: W.t("inviteN", { n: modelData.name.split(/\s+/)[0] })
+                        onClicked: { quick.guests = quick.guests.concat([modelData.email]); titleField.forceActiveFocus() }
+                    }
                 }
             }
             // guests: a name or an address, Entrée adds it; each shows whether that slot is free for them
@@ -540,7 +578,7 @@ Popup {
                     visible: !!quick.meet
                     kind: "quiet"; iconName: "close"; iconSize: 12; height_: 24; implicitWidth: 24
                     tip: plume.t.delete
-                    onClicked: quick.meet = ""
+                    onClicked: { quick.meet = ""; quick.noMeet = true }
                 }
                 Item { Layout.fillWidth: !quick.meet }
             }
@@ -578,7 +616,7 @@ Popup {
                             model: quick.writable
                             OMenuItem {
                                 required property var modelData
-                                text: modelData.name
+                                text: modelData.label
                                 dot: Colors.display(modelData.color, theme.dark)
                                 onTriggered: { quick.baseCalendar = modelData.id; quick.calendarId = modelData.id; titleField.forceActiveFocus() }
                             }

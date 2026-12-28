@@ -21,3 +21,12 @@ function display(hex, dark) {
     const base = tint(hex, 1)
     return Qt.rgba(base.r + (1 - base.r) * 0.38, base.g + (1 - base.g) * 0.38, base.b + (1 - base.b) * 0.38, 1)
 }
+
+// A calendar colour deep enough to carry white text (4.5:1), whatever was picked for it.
+function deep(hex) {
+    let c = tint(hex, 1)
+    const lin = v => v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+    for (let i = 0; i < 24 && 1.05 / (0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b) + 0.05) < 4.5; ++i)
+        c = Qt.rgba(c.r * 0.94, c.g * 0.94, c.b * 0.94, 1)
+    return c
+}

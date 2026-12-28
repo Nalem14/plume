@@ -50,12 +50,9 @@ PREFS = {"mail_advance": True, "mail_confirm": True, "ornis_panel": False,
          # Courrier: seconds before an opened message counts as read (0: at once), a warning when the text speaks
          # of an attachment and there is none
          "mail_read_delay": 0, "mail_attach_check": True, "mail_smart_from": True, "mail_spell": True, "mail_zoom": 100, "mail_board_folded": False, "mail_letters_open": False, "composer_size": [860, 720],
-         # Agenda: the view it opens on, the hour its grid shows first, a new event's length (minutes), reminder
-         # and calendar (-1: the last one used, 0: the cloud's « Personnel »), the tasks of Tâches shown on their day
-         "cal_view": "week", "cal_day_start": 7, "cal_duration": 60, "cal_reminder": "10", "cal_default": -1,
-         "cal_tasks": True,
-         # the Week view on 5 days, the working hours (« 9-18 »: the others greyed, "" : none), the height of an hour
-         "cal_workweek": False, "cal_work_hours": "", "cal_zoom": 56,
+         # Agenda: the last view shown. Its settings are those of the account (calweb.py), which takes over once what
+         # was chosen here before 28/12/2026 (_from_plume): length and reminder of a new event, 5-day week, hours, zoom
+         "cal_view": "week", "cal_duration": 60, "cal_reminder": "10", "cal_workweek": False, "cal_work_hours": "", "cal_zoom": 56,
          # Tâches: the list the last task made from Plume went to (the « Nouvelle tâche » dialog starts there)
          "task_list": ""}
 
@@ -720,7 +717,7 @@ class Plume(QObject):
         events, mails, tasks_out = [], [], []
         try:
             for r in self._store.query(
-                    "SELECT e.id, e.ics FROM events e JOIN collections c ON c.id = e.collection_id WHERE c.enabled = 1 "
+                    "SELECT e.id, e.ics FROM events e JOIN collections c ON c.id = e.collection_id WHERE c.enabled = 1 AND c.behalf = '' "
                     "AND e.start_ts < ? AND (e.end_ts IS NULL OR e.end_ts >= ?)", (day_end, int(today.timestamp()))):
                 for o in ical.occurrences(r["ics"], today, tomorrow, set(self._store.get("my_addresses", []) or [])):
                     if o["myStatus"] == "DECLINED" or not o["allDay"] and o["endTs"] <= now.timestamp():

@@ -15,6 +15,7 @@ import os
 import threading
 import time
 import traceback
+import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
@@ -100,6 +101,12 @@ class Sync(QObject):
     def addresses(self):
         """Who "me" is in invitations: the cloud's addresses for this account, then Plume's other mailboxes."""
         return self._addresses | self.extra_addresses()
+
+    def addresses_of(self, behalf):
+        """Who « me » is in a calendar: its owner when I look after it for them"""
+        if not behalf:
+            return self.addresses
+        return {o["email"].lower() for o in self._store.get("behalf", None) or [] if o["id"] == behalf and o.get("email")}
 
     def server_addresses(self):
         """The addresses the cloud answers invitations for by itself (its scheduling)."""
@@ -232,39 +239,64 @@ class Sync(QObject):
             self._addresses = found
             self._store.set("my_addresses", sorted(found))
 
+    def _on_behalf(self, client, home):
+        """The calendars of those who let me look after their agenda (store « behalf »: [{id, name, email}])"""
+        found = []
+        for owner in self._store.get("behalf", None) or []:
+            theirs = home.rstrip("/").rsplit("/", 1)[0] + "/" + urllib.parse.quote(owner["id"], safe="@") + "/"
+            try:
+                cols = client.collections(theirs, "calendar")
+            except DavError as error:
+                if error.status in (0, 401):
+                    raise
+                continue                             # no longer mine to look after
+            found += [{**c, "behalf": owner["id"], "shared": True, "owner_name": owner.get("name") or owner["id"]} for c in cols if not c["subscribed"]]
+        return found
+
     def _sync_kind(self, client, home, kind):
         remote = client.collections(home, kind)
+        if kind == "calendar":
+            mine = {c["href"] for c in remote}
+            remote += [c for c in self._on_behalf(client, home) if c["href"] not in mine]
+        shown = set(((self._store.get("cal_web", None) or {}).get("prefs") or {}).get("asOn") or [])
         rows = {r["href"]: r for r in self._store.query("SELECT * FROM collections WHERE kind = ?", (kind,))}
         changed = False
-        touched = {client.path(h) for h in self._queue.touched(self._owner())}
+        touched = {client.key(h) for h in self._queue.touched(self._owner())}
         for gone in set(rows) - {c["href"] for c in remote}:
+            if client.key(gone) in touched:
+                continue                             # just made here
             self._store.execute("DELETE FROM collections WHERE href = ?", (gone,))
             changed = True
         for col in remote:
-            if client.path(col["href"]) in touched:
+            if client.key(col["href"]) in touched:
                 continue                             # renamed or deleted here since: the cloud has yet to hear of it
             row = rows.get(col["href"])
-            values = (col["name"], col["color"], col["order"], int(col["readonly"]), int(col["shared"]), col["owner_name"])
+            values = (col["name"], col["color"], col["order"], int(col["readonly"]), int(col["shared"]), col["owner_name"], col.get("behalf", ""))
             if row is None:
                 self._store.execute(
-                    "INSERT INTO collections (kind, href, name, color, sort, readonly, shared, owner_name) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (kind, col["href"]) + values)
+                    "INSERT INTO collections (kind, href, name, color, sort, readonly, shared, owner_name, behalf, enabled) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (kind, col["href"]) + values + (int(not col.get("behalf") or col["href"] in shown),))
                 row = self._store.query("SELECT * FROM collections WHERE href = ?", (col["href"],))[0]
                 changed = True
-            elif (row["name"], row["color"], row["sort"], row["readonly"], row["shared"], row["owner_name"]) != values:
+            elif (row["name"], row["color"], row["sort"], row["readonly"], row["shared"], row["owner_name"], row["behalf"]) != values:
                 self._store.execute(
-                    "UPDATE collections SET name = ?, color = ?, sort = ?, readonly = ?, shared = ?, owner_name = ? "
+                    "UPDATE collections SET name = ?, color = ?, sort = ?, readonly = ?, shared = ?, owner_name = ?, behalf = ? "
                     "WHERE id = ?", values + (row["id"],))
                 changed = True
-            if col["sync_token"] and col["sync_token"] == row["sync_token"]:
-                continue
+            if col["sync_token"] and col["sync_token"] == row["sync_token"] or col.get("behalf") and not row["enabled"]:
+                continue                             # nothing new, or somebody else's calendar left unticked
             changed |= self._sync_collection(client, row["id"], col["href"], row["sync_token"], kind)
         return changed
 
     def _sync_collection(self, client, collection_id, href, token, kind):
         table = "events" if kind == "calendar" else "contacts"
         local = {r["href"]: r["etag"] for r in self._store.query(f"SELECT href, etag FROM {table} WHERE collection_id = ?", (collection_id,))}
-        local_paths = {client.path(h): h for h in local}
+        local_paths, twice = {}, []
+        for h in local:
+            if local_paths.setdefault(client.key(h), h) != h:
+                twice.append(h)                      # kept twice by an earlier Plume, under two spellings
+        if twice:
+            token = ""                               # all of it is compared again: the one kept is the cloud's
         try:
             try:
                 new_token, changed, deleted = client.sync(href, token)
@@ -275,7 +307,7 @@ class Sync(QObject):
                 token = ""
             if not token:
                 # Full listing: whatever the cache has and the server did not list is gone
-                listed = {client.path(h) for h in changed}
+                listed = {client.key(h) for h in changed}
                 deleted = [h for p, h in local_paths.items() if p not in listed]
         except DavError as error:
             if error.status in (0, 401):
@@ -283,18 +315,18 @@ class Sync(QObject):
             # No sync-collection on this server: compare every etag
             new_token = ""
             remote = client.etags(href)
-            changed = {h: e for h, e in remote.items() if local.get(local_paths.get(client.path(h), h)) != e}
-            listed = {client.path(h) for h in remote}
+            changed = {h: e for h, e in remote.items() if local.get(local_paths.get(client.key(h), h)) != e}
+            listed = {client.key(h) for h in remote}
             deleted = [h for p, h in local_paths.items() if p not in listed]
-        stale = {h: e for h, e in changed.items() if local.get(local_paths.get(client.path(h), h)) != e}
+        stale = {h: e for h, e in changed.items() if local.get(local_paths.get(client.key(h), h)) != e}
         fetched = client.multiget(href, stale.keys(), kind) if stale else {}
         rows = []
         # changed here while this was read: mine stays, its own write brings both together
-        touched = {client.path(h) for h in self._queue.touched(self._owner())}
+        touched = {client.key(h) for h in self._queue.touched(self._owner())}
         for ref, (etag, data) in fetched.items():
-            if client.path(ref) in touched:
+            if client.key(ref) in touched:
                 continue
-            ref = local_paths.get(client.path(ref), ref)
+            ref = local_paths.get(client.key(ref), ref)
             if kind == "calendar":
                 info = ical.index(data, self.addresses)
                 if info is None:
@@ -318,7 +350,8 @@ class Sync(QObject):
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(collection_id, href) DO UPDATE SET etag = excluded.etag, "
                 "uid = excluded.uid, name = excluded.name, sort_key = excluded.sort_key, org = excluded.org, "
                 "emails = excluded.emails, phones = excluded.phones, categories = excluded.categories, vcard = excluded.vcard", rows)
-        gone = [(collection_id, local_paths.get(client.path(h), h)) for h in deleted if client.path(h) not in touched]
+        gone = [(collection_id, local_paths.get(client.key(h), h)) for h in deleted if client.key(h) not in touched]
+        gone += [(collection_id, h) for h in twice]
         if gone:
             self._store.many(f"DELETE FROM {table} WHERE collection_id = ? AND href = ?", gone)
         self._store.execute("UPDATE collections SET sync_token = ? WHERE id = ?", (new_token or "", collection_id))
@@ -340,14 +373,27 @@ class Sync(QObject):
         homes = self._store.get("homes") or {}
         return homes.get("calendars")
 
-    def create_calendar(self, name, color, url=""):
-        """A new calendar, or one followed from a link (url): it shows once the cloud has made it."""
+    def create_calendar(self, name, color, url="", tasks=False):
+        """A new calendar, or one followed from a link (url): in the list at once, the cloud makes it next. → its id"""
         home = self._calendar_home()
         if not home:
-            return
+            return 0
         href = home.rstrip("/") + "/" + uuid.uuid4().hex[:12] + "/"
-        self._write("calmake", "", href, href, json.dumps({"name": name, "color": color, "url": url}))
+        self._store.execute("INSERT INTO collections (kind, href, name, color, sort, readonly, shared, owner_name) VALUES ('calendar', ?, ?, ?, 0, ?, 0, '')",
+                            (href, name, color, int(bool(url))))
+        self._write("calmake", "", href, href, json.dumps({"name": name, "color": color, "url": url, "tasks": tasks}))
+        self.calendarsChanged.emit()
         self.refresh()
+        return self._id_of(href)
+
+    def order_calendars(self, ids):
+        """The calendars in this order, here and in the browser"""
+        for place, collection_id in enumerate(ids):
+            row = self._store.query("SELECT href, sort FROM collections WHERE id = ?", (collection_id,))
+            if row and row[0]["sort"] != place:
+                self._store.execute("UPDATE collections SET sort = ? WHERE id = ?", (place, collection_id))
+                self._write("calprops", "", row[0]["href"], row[0]["href"], json.dumps({"order": place}))
+        self.calendarsChanged.emit()
 
     def update_calendar(self, collection_id, name=None, color=None):
         row = self._store.query("SELECT * FROM collections WHERE id = ?", (collection_id,))
@@ -375,8 +421,8 @@ class Sync(QObject):
         self.refresh()
 
     # ---- writing ------------------------------------------------------------------------------------
-    def save_event(self, collection_id, href, ics, etag):
-        """Write an event: in the cache now (the window redraws), on the server next."""
+    def save_event(self, collection_id, href, ics, etag, quiet=False, tell=True):
+        """Write an event: in the cache now (the window redraws), on the server next. quiet: no word to its guests"""
         info = ical.index(ics, self.addresses)
         if info is None:
             return False
@@ -389,8 +435,9 @@ class Sync(QObject):
             "recurring = excluded.recurring, pending = excluded.pending, ics = excluded.ics",
             (collection_id, href, etag or "", info["uid"], info["title"], info["start_ts"], info["end_ts"],
              int(info["recurring"]), int(info["pending"]), ics))
-        self.calendarsChanged.emit()
-        self.push(collection_id, href, ics, etag, "events", base)
+        if tell:                                     # many at once (an import) say it themselves, once
+            self.calendarsChanged.emit()
+        self.push(collection_id, href, ics, etag, "events", base, quiet)
         return True
 
     def save_contact(self, collection_id, href, card_text, etag, base=""):
@@ -408,10 +455,10 @@ class Sync(QObject):
         self.contactsChanged.emit()
         self.push(collection_id, href, card_text, etag, "contacts", base)
 
-    def delete(self, table, collection_id, href, etag):
+    def delete(self, table, collection_id, href, etag, quiet=False):
         self._store.execute(f"DELETE FROM {table} WHERE collection_id = ? AND href = ?", (collection_id, href))
         (self.calendarsChanged if table == "events" else self.contactsChanged).emit()
-        self.remove(collection_id, href, etag, table)
+        self.remove(collection_id, href, etag, table, quiet)
 
     def move_event(self, collection_id, href, target_id, target_href):
         """An event into another calendar: in the cache now, on the server next (MOVE)."""
@@ -420,11 +467,11 @@ class Sync(QObject):
         self.calendarsChanged.emit()
         self._write("move", "events", self._href_of(collection_id), href, dest=target_href, base=self._href_of(target_id))
 
-    def _write(self, kind, table, home, href, data="", etag=None, dest="", base=""):
+    def _write(self, kind, table, home, href, data="", etag=None, dest="", base="", quiet=False):
         """On disk first, then to the cloud as soon as the worker is free."""
         if self._account is None:
             return
-        self._queue.add(self._owner(), kind, table, home, href, data, etag, dest, base)
+        self._queue.add(self._owner(), kind, table, home, href, data, etag, dest, base, quiet)
         self._submit(self._flush)
 
     def _outdated(self, href, etag):
@@ -451,16 +498,16 @@ class Sync(QObject):
             if len(self._written) > 500:
                 self._written.pop(next(iter(self._written)))
 
-    def push(self, collection_id, href, data, etag, table, base=""):
+    def push(self, collection_id, href, data, etag, table, base="", quiet=False):
         """PUT data (create when etag is ""), then keep the server's new etag. etag None: the one known when the
         write leaves; so it is too when an earlier write of the same object is still on its way."""
         if etag and self._outdated(href, etag):
             etag = None                  # read just before our last write of it came back: its etag is the new one
-        self._write("put", table, self._href_of(collection_id), href, data, etag, base=base)
+        self._write("put", table, self._href_of(collection_id), href, data, etag, base=base, quiet=quiet)
 
-    def remove(self, collection_id, href, etag, table):
+    def remove(self, collection_id, href, etag, table, quiet=False):
         self._write("delete", table, self._href_of(collection_id), href,
-                    etag=None if not etag or self._outdated(href, etag) else etag)
+                    etag=None if not etag or self._outdated(href, etag) else etag, quiet=quiet)
 
     # ---- sending what waits -----------------------------------------------------------------------------
     def _flush(self):
@@ -494,7 +541,7 @@ class Sync(QObject):
                 self._send_put(client, op)
             elif kind == "delete":
                 etag = op["etag"] or self._etag_now(op["tbl"], self._id_of(op["home"]), href)
-                client.delete(href, etag or None)
+                client.delete(href, etag or None, bool(op["quiet"]))
                 self._queue.done(op)
             elif kind == "move":
                 self._send_move(client, op)
@@ -503,11 +550,11 @@ class Sync(QObject):
                 if kind == "caldelete":
                     client.delete(href)
                 elif kind == "calprops":
-                    client.update_calendar(href, values.get("name"), values.get("color"))
+                    client.update_calendar(href, values.get("name"), values.get("color"), values.get("order"))
                 elif values.get("url"):
                     client.subscribe(href, values["url"], values["name"], values["color"])
                 else:
-                    client.make_calendar(href, values["name"], values["color"])
+                    client.make_calendar(href, values["name"], values["color"], bool(values.get("tasks")))
                 self._queue.done(op)
         except DavError as error:
             if error.status in AWAY or error.status >= 500 and error.status not in (501, 507):
@@ -518,12 +565,12 @@ class Sync(QObject):
             self._refused(client, op, error)
 
     def _send_put(self, client, op):
-        href, table, data = op["href"], op["tbl"], op["data"]
+        href, table, data, quiet = op["href"], op["tbl"], op["data"], bool(op["quiet"])
         collection_id = self._id_of(op["home"])
         etag = op["etag"] if op["etag"] is not None else self._etag_now(table, collection_id, href)
         content = "text/calendar; charset=utf-8" if table == "events" else "text/vcard; charset=utf-8"
         try:
-            new = client.put(href, data, content, etag or None)
+            new = client.put(href, data, content, etag or None, quiet)
         except DavError as error:
             if error.status not in (404, 412):
                 raise
@@ -532,7 +579,7 @@ class Sync(QObject):
                 # deleted elsewhere since, changed here: what I wrote is kept, unless it is all gone (a calendar)
                 if error.status == 404:
                     raise
-                new = client.put(href, data, content, None)
+                new = client.put(href, data, content, None, quiet)
             else:
                 theirs_etag, theirs = next(iter(found.values()))
                 if _same(theirs, data):              # it had arrived: only the answer was lost
@@ -543,7 +590,7 @@ class Sync(QObject):
                                                 or self._merge(table, op["sent"], data, theirs))
                     if not merged:
                         raise
-                    new = client.put(href, merged, content, theirs_etag or None)
+                    new = client.put(href, merged, content, theirs_etag or None, quiet)
                     if merged != data and not self._queue.pending(op["owner"], href, op["id"]):
                         self._keep(table, collection_id, href, new, merged)
         self._wrote(href, etag, new)

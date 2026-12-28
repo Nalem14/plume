@@ -1,5 +1,5 @@
 // New or edited event: title, when, repeat, calendar, place, Meet, guests (and when those of the cloud are busy),
-// reminder, notes.
+// reminders, notes, files, links to the other apps, and the details (MoreFields.qml).
 // Enter saves from the title; a recurring event asks whether the change is for one or all. When it is (start,
 // end, all day, repeat) sits together in one well; the dialog carries Agenda's saffron band.
 import QtQuick
@@ -8,6 +8,7 @@ import QtQuick.Layouts
 import "../components"
 import "../components/dates.js" as D
 import "repeat.js" as R
+import "words.js" as W
 
 ODialog {
     guard: true
@@ -15,14 +16,27 @@ ODialog {
     id: editor
     property var info: ({})
     property var guests: []
-    property var optional: []          // guests whose presence is optional (ROLE=OPT-PARTICIPANT)
+    property var roles: ({})           // address → its ROLE, when it is not simply expected to come
+    readonly property var roleWords: ({ "REQ-PARTICIPANT": ["roleReq", ""], "OPT-PARTICIPANT": ["roleOpt", "optional"], "CHAIR": ["roleChair", "leads"], "NON-PARTICIPANT": ["roleInfo", "forInfo"] })
     property var knownNames: ({})      // names the event already had for its guests
     property var rule: R.empty()       // the repetition being edited (ical.repeat_info)
     property var ruleLoaded: R.empty() // as the event had it: unchanged, it is written back untouched
     property string preset: "none"
     property bool ruleKept: false      // a rule the editor cannot show: written back as it is unless changed
-    property var alarms: []            // reminders, minutes before the start
-    property int otherAlarms: 0        // reminders it does not show (by e-mail, at a fixed date): kept
+    property var reminders: []         // [{before (minutes), end, at, action, index (as the event had it, -1: new)}]
+    property bool remindersOwn: false  // changed by hand: they no longer follow the calendar's usual one
+    property int travel: 0             // the minutes to go there, kept before it
+    property var was: ({})             // the other fields as the event had them: only what changed is written
+    property alias extraFields: extra
+    property alias alarmBox: alarmDialog
+    function blank(d) {
+        return { free: d ? !!d.free : false, cls: d && d.cls || "PUBLIC", status: d && d.status || "CONFIRMED", tags: d && d.tags || [], eventColor: d && d.eventColor || "",
+                 focus: !!(d && d.focus), closed: !!(d && d.closed), attach: d && d.attach || [], links: d && d.links || [], zone: "", zoneEnd: "" }
+    }
+    function usual(calendar, allDay) { return agenda.web.alarms(calendar, allDay).map(m => ({ before: parseInt(m), end: false, at: "", action: usualAction, index: -1 })) }
+    readonly property string usualAction: agenda.web.settings.alarmType === "EMAIL" ? "EMAIL" : "DISPLAY"
+    /** Still the usual ones? They follow then a change of calendar or of kind, as those of a new event */
+    function stillUsual(list, calendar, allDay) { const u = usual(calendar, allDay); return list.length === u.length && u.length > 0 && list.every((r, i) => !r.at && !r.end && r.before === u[i].before && r.action === u[i].action) }
     property string originalMeet: ""
     // the mails, notes, tasks linked to it (orneos:// addresses of its notes): shown as links, never as text
     property var linked: []
@@ -33,6 +47,7 @@ ODialog {
     }
     property string meet: ""
     property bool creatingMeet: false
+    property bool noMeet: false              // taken away by hand: « Salle Meet dès qu'on invite » does not bring it back
     property bool savingAfterMeet: false
     property int ornisRequest: -1
     property string ornisError
@@ -95,11 +110,12 @@ ODialog {
         const day = D.addDays(D.startOfDay(startDate.value), slotDay)
         const busy = [].concat.apply([], result.people.filter(p => p.known).map(p => p.busy)).sort((a, b) => a[0] - b[0])
         const now = new Date()
-        let from = slotDay === 0 ? slotFrom : (plume.prefs.cal_day_start || 8) * 60
+        const opens = agenda.web.prefs.from * 60
+        let from = slotDay === 0 ? slotFrom : opens
         if (D.sameDay(day, now))
             from = Math.max(from, Math.ceil(D.minutes(now) / 15) * 15)
-        from = Math.max(from, (plume.prefs.cal_day_start || 8) * 60)
-        const last = 19 * 60
+        from = Math.max(from, opens)
+        const last = agenda.web.prefs.to * 60
         let t = Math.ceil(from / 15) * 15
         for (const b of busy) {
             if (b[1] <= t) continue
@@ -156,13 +172,9 @@ ODialog {
     width: Math.min(600, parent ? parent.width - 48 : 600)
     tint: theme.c.famOrganize
 
-    // the calendar chosen in the settings while it is still there and writable (by default the last one used:
-    // a week planned in « Travail » stays in « Travail »), else the cloud's « Personnel »
-    function newCalendar() {
-        const pref = plume.prefs.cal_default
-        const chosen = pref === -1 || pref === undefined || pref === null ? agenda.lastCalendar : pref
-        return agenda.calendars.some(c => c.id === chosen && !c.readonly) ? chosen : agenda.defaultCalendar
-    }
+    // the calendar chosen in the settings of the account, else the last one used (a week planned in « Travail » stays
+    // in « Travail »), else « Personnel »
+    function newCalendar() { return agenda.web.newCalendar }
 
     function openNew(when, allDay, until) {
         const start = when || D.withTime(new Date(), (new Date().getHours() + 1) + ":00")
@@ -176,7 +188,7 @@ ODialog {
         allDaySwitch.checked = !!allDay
         startDate.value = start
         startTime.value = D.hm(start)
-        const end = until && until > start ? until : new Date(start.getTime() + (plume.prefs.cal_duration || 60) * 60000)
+        const end = until && until > start ? until : new Date(start.getTime() + agenda.web.prefs.minutes * 60000)
         endDate.value = allDay ? start : end
         endTime.value = D.hm(end)
         rule = R.empty()
@@ -185,16 +197,18 @@ ODialog {
         preset = "none"
         calendarBox.select(newCalendar())
         guestField.text = ""
-        creatingMeet = false; savingAfterMeet = false
+        creatingMeet = false; savingAfterMeet = false; noMeet = false
         location.text = ""
         guests = []
-        optional = []
+        roles = ({})
         knownNames = ({})
         meet = ""
         originalMeet = ""
-        const pref = plume.prefs.cal_reminder
-        alarms = pref === "" || pref === undefined || pref === null ? [] : [String(allDay ? R.convert(pref, true) : pref)]
-        otherAlarms = 0
+        reminders = usual(newCalendar(), !!allDay); remindersOwn = false
+        travel = 0
+        was = blank(null)
+        extra.v = Object.assign(blank(null), { free: !!allDay })      // a whole day takes no time, unless one says so
+        extra.unfolded = false
         slotNote = ""
         slotSearching = false
         notes.text = ""
@@ -213,9 +227,11 @@ ODialog {
         if (q.calendarId)
             calendarBox.select(q.calendarId)
         location.text = q.location || ""
-        alarms = (q.alarms || []).slice()
-        if (q.freq)
-            setPreset(q.freq)
+        if (q.alarms) reminders = q.alarms.map(m => ({ before: parseInt(m), end: false, at: "", action: "DISPLAY", index: -1 }))
+        if (q.guests && q.guests.length) guests = q.guests.slice()
+        if (q.meet) meet = q.meet
+        if (q.travel) travel = q.travel
+        if (q.rrule) { rule = R.fromText(q.rrule); preset = R.presetOf(rule, startValue) }
     }
     // something dropped on the grid (a mail, a note): its title and link, at that time
     function openProposed(e) {
@@ -286,17 +302,22 @@ ODialog {
         preset = R.presetOf(rule, s)
         calendarBox.select(details.calendarId)
         guestField.text = ""
-        creatingMeet = false; savingAfterMeet = false
+        creatingMeet = false; savingAfterMeet = false; noMeet = false
         location.text = details.location
         guests = details.attendees.map(a => a.email)
-        optional = details.attendees.filter(a => a.optional).map(a => a.email)
+        const had = {}
+        for (const a of details.attendees) if (a.role !== "REQ-PARTICIPANT") had[a.email] = a.role
+        roles = had
         const names = {}
         for (const a of details.attendees) if (a.name) names[a.email] = a.name
         knownNames = names
         meet = details.meet || ""
         originalMeet = meet
-        alarms = (details.alarms || []).slice()
-        otherAlarms = details.otherAlarms || 0
+        reminders = (details.reminders || []).slice(); remindersOwn = !stillUsual(reminders, details.calendarId, details.allDay)
+        travel = details.travel || 0
+        was = blank(details); was.travel = travel; was.reminders = JSON.stringify(reminders)
+        extra.v = blank(details)
+        extra.unfolded = !!details.eventColor || (details.tags || []).length > 0 || was.cls !== "PUBLIC" || was.status !== "CONFIRMED" || was.focus
         slotNote = ""
         slotSearching = false
         // the Meet line Plume wrote stays out of the notes: the Meet row shows it
@@ -312,13 +333,15 @@ ODialog {
         const theirs = !!details.readonly || !!details.canRespond
         openEdit(details)
         info = { eventId: 0, calendarId: newCalendar(), rid: "", recurring: false }
+        was = {}
+        reminders = reminders.map(r => Object.assign({}, r, { index: -1 }))
         calendarBox.select(newCalendar())
         if (details.rid && details.recurring) {     // one occurrence copied: not the whole series
             rule = R.empty(); ruleLoaded = rule; ruleKept = false; preset = "none"
         }
         if (theirs) {
             guests = []
-            optional = []
+            roles = ({})
             originalMeet = ""
         }
     }
@@ -355,13 +378,19 @@ ODialog {
                                                x.monthly === "weekday" ? x.nth || 0 : 0, x.count || 0, x.until || ""])
         const unchanged = !!info.eventId && plainRule(wanted) === plainRule(ruleLoaded)
         const r = preset === "keep" || ruleKept || unchanged ? { keep: true } : Object.assign({}, wanted)
-        return {
+        // of the other fields, only what changed is written: what another app keeps in the event stays as it was
+        const other = {}
+        for (const k of Object.keys(extra.v))
+            if (JSON.stringify(extra.v[k]) !== JSON.stringify(was[k])) other[k] = extra.v[k]
+        if (other.attach) other.attach = other.attach.map(x => ({ url: x.url, name: x.name, type: x.type, id: x.id }))
+        if (travel !== (was.travel || 0)) other.travel = allDaySwitch.checked ? 0 : travel
+        if (JSON.stringify(reminders) !== was.reminders) other.reminders = reminders
+        return Object.assign(other, {
             eventId: info.eventId || 0, rid: info.rid || "", calendarId: calendarBox.currentValue,
             title: title.text, allDay: allDaySwitch.checked, start: start, end: end,
             repeat: r, location: place, description: description, meet: meet,
-            attendees: guests, guestNames: names, optional: optional.filter(o => guests.indexOf(o) >= 0),
-            alarms: alarms
-        }
+            attendees: guests, guestNames: names, roles: guests.reduce((o, g) => { o[g] = roles[g] || "REQ-PARTICIPANT"; return o }, {})
+        })
     }
 
     function save() {
@@ -383,6 +412,12 @@ ODialog {
         const f = fields()
         if (!f.title.trim())
             f.title = plume.t.untitled
+        const place = location.text.trim().slice(0, 120)
+        if (place && travel > 0 && agenda.web.trip(place) !== travel) {        // proposed the next time one goes there
+            const trips = Object.assign({}, agenda.web.prefs.trips)
+            trips[place] = travel
+            agenda.web.setPref("trips", trips)
+        }
         saveRequested(f, !!info.eventId && !!info.recurring && !!info.rid)
         close()
     }
@@ -555,8 +590,15 @@ ODialog {
             text: plume.t.all_day
             // the reminders follow: "10 minutes before" becomes "the day before at 9:00", and back
             onCheckedChanged: editor.measure()
-            onToggled: editor.alarms = editor.alarms.map(m => String(R.convert(m, checked)))
-                                                  .filter((m, i, all) => all.indexOf(m) === i)
+            onToggled: {
+                if (!editor.remindersOwn) editor.reminders = editor.usual(calendarBox.currentValue, checked)
+                else {
+                    const seen = []
+                    editor.reminders = editor.reminders.map(r => r.at || r.end ? r : Object.assign({}, r, { before: parseInt(R.convert(String(r.before), checked)), index: -1 }))
+                        .filter(r => { const k = [r.before, r.at, r.end].join("|"); return seen.indexOf(k) < 0 && seen.push(k) })
+                }
+                if (!editor.info.eventId) extra.set("free", checked)
+            }
         }
         Item { Layout.fillWidth: true }
         OComboBox {
@@ -718,14 +760,35 @@ ODialog {
         OComboBox {
             id: calendarBox
             Layout.fillWidth: true
-            model: agenda.calendars.filter(c => !c.readonly).map(c => ({ text: c.name, value: c.id, color: c.color }))
+            model: agenda.calendars.filter(c => !c.readonly).map(c => ({ text: c.label, value: c.id, color: c.color }))
+            onActivated: if (!editor.remindersOwn && !editor.info.eventId) editor.reminders = editor.usual(currentValue, allDaySwitch.checked)
         }
     }
     RowLayout {
         Layout.fillWidth: true
         spacing: 10
         Icon { name: "pin"; size: 18; color: theme.c.muted }
-        OTextField { id: location; Layout.fillWidth: true; placeholderText: plume.t.location_ph }
+        PlaceField { id: location; Layout.fillWidth: true; placeholderText: plume.t.location_ph }
+        // the time to go there: kept before the event, on the grid too
+        OButton {
+            id: tripButton
+            readonly property int usual: { agenda.web.rev; return agenda.web.trip(location.text) }
+            visible: !allDaySwitch.checked && !editor.meet && (editor.travel > 0 || location.text.trim() !== "")
+            kind: editor.travel > 0 ? "secondary" : "quiet"
+            height_: 38; iconName: "clock"; iconSize: 15
+            text: editor.travel > 0 ? W.t("trip") + ", " + W.durLong(editor.travel) : W.t("addTrip")
+            onClicked: tripMenu.open()
+            OMenu {
+                id: tripMenu
+                heading: W.t("tripLong")
+                x: parent.width - width; y: parent.height + 4
+                Repeater {
+                    model: [tripButton.usual].concat([5, 10, 15, 20, 30, 45, 60, 90, 120].filter(m => m !== tripButton.usual)).filter(m => m > 0)
+                    OMenuItem { required property int modelData; text: W.durLong(modelData); iconName: editor.travel === modelData ? "check" : modelData === tripButton.usual ? "history" : ""; onTriggered: editor.travel = modelData }
+                }
+                OMenuItem { visible: editor.travel > 0; height: visible ? implicitHeight : 0; text: W.t("noTrip"); iconName: "close"; onTriggered: editor.travel = 0 }
+            }
+        }
     }
     RowLayout {
         Layout.fillWidth: true
@@ -747,7 +810,7 @@ ODialog {
             font.family: "JetBrains Mono"; font.pixelSize: 12
             color: theme.c.accent
         }
-        OButton { visible: !!editor.meet; kind: "quiet"; iconName: "close"; iconSize: 16; height_: 28; implicitWidth: 28; tip: plume.t.delete; onClicked: editor.meet = "" }
+        OButton { visible: !!editor.meet; kind: "quiet"; iconName: "close"; iconSize: 16; height_: 28; implicitWidth: 28; tip: plume.t.delete; onClicked: { editor.meet = ""; editor.noMeet = true } }
         Item { Layout.fillWidth: !editor.meet }
     }
     RowLayout {
@@ -767,7 +830,9 @@ ODialog {
                         id: guestPill
                         required property string modelData
                         required property int index
-                        readonly property bool opt: editor.optional.indexOf(modelData) >= 0
+                        readonly property string role: editor.roles[modelData] || "REQ-PARTICIPANT"
+                        readonly property string said: (editor.roleWords[role] || ["", ""])[1]
+                        readonly property bool opt: role === "OPT-PARTICIPANT" || role === "NON-PARTICIPANT"
                         height: 30; radius: 15
                         width: guestRow.implicitWidth + 16
                         color: opt ? "transparent" : theme.c.hover
@@ -776,7 +841,7 @@ ODialog {
                             id: guestRow
                             anchors.centerIn: parent
                             spacing: 6
-                            // a click on the name: required ↔ optional
+                            // a click on the name: expected, optional, who leads, for information
                             AbstractButton {
                                 id: guestToggle
                                 anchors.verticalCenter: parent.verticalCenter
@@ -784,12 +849,23 @@ ODialog {
                                 Accessible.name: guestPill.modelData
                                 ToolTip.visible: hovered
                                 ToolTip.delay: 450
-                                ToolTip.text: guestPill.modelData + " · " + (guestPill.opt ? plume.t.guest_optional_tip : plume.t.guest_required_tip)
-                                onClicked: editor.optional = guestPill.opt ? editor.optional.filter(e => e !== guestPill.modelData)
-                                                                           : editor.optional.concat([guestPill.modelData])
+                                ToolTip.text: guestPill.modelData
+                                onClicked: roleMenu.open()
+                                OMenu {
+                                    id: roleMenu
+                                    y: guestPill.height + 2; heading: W.t("roleW")
+                                    Repeater {
+                                        model: Object.keys(editor.roleWords)
+                                        OMenuItem {
+                                            required property string modelData
+                                            text: W.t(editor.roleWords[modelData][0]); iconName: guestPill.role === modelData ? "check" : ""
+                                            onTriggered: editor.roles = Object.assign({}, editor.roles, { [guestPill.modelData]: modelData })
+                                        }
+                                    }
+                                }
                                 background: null
                                 contentItem: Text {
-                                    text: editor.guestName(guestPill.modelData) + (guestPill.opt ? " · " + plume.t.guest_optional : "")
+                                    text: editor.guestName(guestPill.modelData) + (guestPill.said ? " · " + W.t(guestPill.said) : "")
                                     textFormat: Text.PlainText
                                     font.family: "Schibsted Grotesk"; font.pixelSize: 13
                                     font.underline: guestToggle.hovered
@@ -820,7 +896,10 @@ ODialog {
                     const found = (String(typed).toLowerCase().match(pattern) || [])
                     const list = editor.guests.slice()
                     for (const email of found) if (list.indexOf(email) < 0) list.push(email)
-                    if (list.length !== editor.guests.length) editor.guests = list
+                    if (list.length !== editor.guests.length) {
+                        editor.guests = list
+                        if (agenda.web.prefs.meet && !editor.meet && !editor.noMeet && !editor.creatingMeet) { editor.creatingMeet = true; agenda.createMeet(title.text) }
+                    }
                     // what is left once the addresses and the names before them are gone
                     const rest = String(typed).split(/[,;\n]+/).map(x => x.trim()).filter(x => x && !(x.toLowerCase().match(pattern) || []).length).join(", ")
                     text = rest
@@ -992,30 +1071,41 @@ ODialog {
             Layout.fillWidth: true
             spacing: 6
             Repeater {
-                model: editor.alarms
+                model: editor.reminders
                 Rectangle {
                     id: alarmPill
-                    required property string modelData
+                    required property var modelData
                     required property int index
                     height: 34; radius: 17
                     width: alarmRow.implicitWidth + 18
                     color: theme.c.hover
+                    function put(x) { const at = index; editor.remindersOwn = true; editor.reminders = editor.reminders.map((r, i) => i === at ? Object.assign({}, r, x, { index: -1 }) : r) }
                     Row {
                         id: alarmRow
                         anchors.centerIn: parent
                         spacing: 4
-                        Text {
-                            textFormat: Text.PlainText
+                        AbstractButton {
+                            id: alarmText
                             anchors.verticalCenter: parent.verticalCenter
                             leftPadding: 4
-                            text: R.alarmLabel(alarmPill.modelData, allDaySwitch.checked, plume.t)
-                            font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.text
+                            hoverEnabled: true
+                            Accessible.name: W.alarmText(alarmPill.modelData, allDaySwitch.checked)
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            onClicked: pillMenu.open()
+                            contentItem: Txt { text: W.alarmText(alarmPill.modelData, allDaySwitch.checked); font.pixelSize: 13; font.underline: alarmText.hovered || alarmText.visualFocus; wrapMode: Text.NoWrap }
+                            OMenu {
+                                id: pillMenu
+                                y: alarmPill.height + 2
+                                OMenuItem { visible: !agenda.web.settings.alarmType; height: visible ? implicitHeight : 0; text: W.t("byNotif"); iconName: alarmPill.modelData.action === "DISPLAY" ? "check" : "bell"; onTriggered: alarmPill.put({ action: "DISPLAY" }) }
+                                OMenuItem { visible: !agenda.web.settings.alarmType; height: visible ? implicitHeight : 0; text: W.t("byEmail"); iconName: alarmPill.modelData.action === "EMAIL" ? "check" : "mail"; onTriggered: alarmPill.put({ action: "EMAIL" }) }
+                                OMenuItem { text: W.t("changeIt"); iconName: "edit"; onTriggered: { alarmDialog.at = alarmPill.index; alarmDialog.show(allDaySwitch.checked, editor.startValue, alarmPill.modelData) } }
+                            }
                         }
                         OButton {
                             anchors.verticalCenter: parent.verticalCenter
                             kind: "quiet"; iconName: "close"; iconSize: 12; height_: 22; implicitWidth: 22
                             tip: plume.t.alarm_remove
-                            onClicked: { const a = editor.alarms.slice(); a.splice(alarmPill.index, 1); editor.alarms = a }
+                            onClicked: { const a = editor.reminders.slice(); a.splice(alarmPill.index, 1); editor.remindersOwn = true; editor.reminders = a }
                         }
                     }
                 }
@@ -1025,30 +1115,31 @@ ODialog {
                 kind: "quiet"
                 height_: 34
                 iconName: "plus"
-                text: editor.alarms.length ? plume.t.alarm_add_more : plume.t.alarm_add
+                text: editor.reminders.length ? plume.t.alarm_add_more : plume.t.alarm_add
                 onClicked: alarmMenu.open()
+                function add(reminder) { editor.remindersOwn = true; editor.reminders = editor.reminders.concat([reminder]).sort((a, b) => b.before - a.before) }
                 OMenu {
                     id: alarmMenu
                     y: addAlarm.height + 4
                     Repeater {
-                        model: (allDaySwitch.checked ? R.ALL_DAY : R.TIMED).filter(m => editor.alarms.indexOf(String(m)) < 0)
+                        model: (allDaySwitch.checked ? R.ALL_DAY : R.TIMED).filter(m => !editor.reminders.some(r => !r.at && !r.end && r.before === m))
                         OMenuItem {
                             required property int modelData
-                            text: R.alarmLabel(modelData, allDaySwitch.checked, plume.t)
-                            onTriggered: editor.alarms = editor.alarms.concat([String(modelData)])
-                                                                  .sort((a, b) => parseInt(b) - parseInt(a))
+                            text: W.alarmText(modelData, allDaySwitch.checked)
+                            onTriggered: addAlarm.add({ before: modelData, end: false, at: "", action: editor.usualAction, index: -1 })
                         }
                     }
+                    OMenuItem { text: W.t("otherReminder"); iconName: "settings"; onTriggered: { alarmDialog.at = -1; alarmDialog.show(allDaySwitch.checked, editor.startValue, null) } }
                 }
             }
-            Text {
-                textFormat: Text.PlainText
-                visible: editor.otherAlarms > 0
-                height: 34
-                verticalAlignment: Text.AlignVCenter
-                text: plume.t.alarm_others.replace("%1", editor.otherAlarms)
-                font.family: "Schibsted Grotesk"; font.pixelSize: 12
-                color: theme.c.muted
+        }
+        AlarmDialog {
+            id: alarmDialog
+            property int at: -1
+            onPicked: (reminder, old) => {
+                if (at < 0) { addAlarm.add(reminder); return }
+                editor.remindersOwn = true
+                editor.reminders = editor.reminders.map((r, i) => i === at ? reminder : r)
             }
         }
     }
@@ -1093,6 +1184,14 @@ ODialog {
             }
             OTextArea { id: notes; Layout.fillWidth: true; Layout.preferredHeight: 96; placeholderText: plume.t.notes_ph }
         }
+    }
+    MoreFields {
+        id: extra
+        Layout.fillWidth: true
+        allDay: allDaySwitch.checked
+        title: title.text
+        guests: editor.guests.length > 0
+        onSaid: text => plume.toast(text)
     }
 
     footer: [

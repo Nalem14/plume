@@ -1,84 +1,239 @@
-// Agenda module: the capture line, the calendars and the month on the side, the account and settings at its
-// foot; on the right the hero (the ring of the day, the title, what comes next, the views), then the day,
-// week, month or schedule on a card.
+// Agenda module, the same app as in the browser (nextcloud/apps/orneos_agenda): on the side the search, the month, the pages
+// and the calendars, the account at its foot; on the right the header (what is shown, how full it is, the sentence that
+// writes an event, the horizon), then the day, week, month, year, schedule or team.
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import "../components"
 import "../components/keys.js" as KeyNames
 import "../components/colors.js" as Colors
 import "../components/dates.js" as D
+import "words.js" as W
 
 Rectangle {
     id: view
     readonly property var c: theme.c
     readonly property var loc: Qt.locale(plume.locale)
     property date anchor: new Date()
-    property string mode: plume.prefs.cal_view || "week"     // the view it opens on: not a binding once changed
-    property string sideTab: "calendars"
+    property string mode: "week"                // day, week, month, year, planning or team
+    property bool tray: false                   // « À placer » beside the grid
     property alias editor: editor
+    property alias card: card
+    property alias replies: replyDialog
+    property alias ornisAdd: ornisAdd
+    property alias sharing: shareDialog
+    property alias calSet: calSettings
+    property alias following: followDialog
+    property alias newCal: calDialog
+    property alias importing: importDialog
     property alias quick: quick
     property alias renamer: renamer
     property alias weekDialog: weekDialog
     property alias timeGrid: timeGrid
-    property alias invitationKind: invitations.kind
     color: c.bg
 
-    readonly property date rangeStart: mode === "week" ? D.startOfWeek(anchor)
-                                     : mode === "month" ? D.startOfWeek(D.startOfMonth(anchor))
-                                     : D.startOfDay(anchor)
-    readonly property int rangeDays: mode === "week" ? 7 : mode === "month" ? 42 : mode === "agenda" ? agendaDays : 1
+    readonly property bool weekends: agenda.web.settings.showWeekends !== false
+    readonly property int firstDay: agenda.web.prefs.first          // 0: Sunday, 1: Monday, 6: Saturday
+    function weekOf(d) { const a = D.startOfDay(d); return D.addDays(a, -((a.getDay() - (weekends ? firstDay : 1) + 7) % 7)) }
+    readonly property date rangeStart: mode === "week" ? weekOf(anchor)
+                                     : mode === "month" ? weekOf(D.startOfMonth(anchor))
+                                     : mode === "planning" ? D.startOfDay(now) : D.startOfDay(anchor)
+    readonly property int rangeDays: mode === "week" ? 7 : mode === "month" ? 42 : mode === "planning" ? agendaDays : 1
+    // the days of the grid, one by one
+    readonly property var gridDays: {
+        const n = mode === "day" ? 1 : weekends ? 7 : 5, out = []
+        for (let i = 0; i < n; ++i) out.push(D.iso(D.addDays(rangeStart, i)))
+        return out
+    }
     property int agendaDays: 60                 // the schedule grows as one scrolls down it
     onAnchorChanged: agendaDays = 60
-    onModeChanged: { agendaDays = 60; selection = []; slot = null }
+    onModeChanged: {
+        agendaDays = 60; selection = []; slot = null; moves = []
+        if (agenda.web.prefs.start === "last") plume.setPref("cal_view", mode)
+    }
+    onVisibleChanged: if (visible) agenda.web.wake()
+    Component.onCompleted: {
+        // the view it opens on: the one chosen in the settings, else the last one
+        const wanted = agenda.web.prefs.start, last = plume.prefs.cal_view || "week"
+        mode = wanted && wanted !== "last" ? wanted : last === "agenda" ? "planning" : last
+        if (visible) agenda.web.wake()
+    }
+    function go(where, day) {
+        if (day) anchor = typeof day === "string" ? W.date(day) : day
+        page = ""
+        if (where !== "week" && where !== "day") { picks = null; tray = false }
+        proposeFrom = ""
+        query = ""; side.search.text = ""
+        mode = where
+    }
+    property string proposeFrom: ""             // the page the panel was opened from: closing it goes back there
+    property string page: ""                    // a page instead of the days: invites, polls, booking, offers, time, trash
+    // ---- Ornis lightens the week: what it would move is shown on the grid, nothing moves before a yes ----
+    property var moves: []
+    property string movesSay: ""
+    property int lightenJob: -1
+    Connections {
+        target: agenda.web
+        function onOrnisSaid(number, answer) {
+            if (number !== view.lightenJob) return
+            view.lightenJob = -1
+            view.moves = answer.moves || []
+            view.movesSay = answer.say || (view.moves.length ? "" : W.t("lightenFine"))
+        }
+        function onOrnisFailed(number, phrase) { if (number === view.lightenJob) { view.lightenJob = -1; calToast.show(phrase) } }
+        function onSaid(text) { calToast.show(text) }
+    }
+    function lighten() {
+        if (mode !== "week") mode = "week"
+        moves = []; movesSay = ""
+        lightenJob = agenda.web.lighten(D.iso(rangeStart))
+    }
+    // offered once, in the week it is about
+    readonly property int fullDays: {
+        agenda.web.rev; plume.prefs.cal_calm
+        if (!mailornis.ready || agenda.web.prefs.suggest === false || (mode !== "week" && mode !== "day")) return 0
+        const a = D.iso(D.startOfWeek(anchor)), today = D.iso(now)
+        if (W.plus(a, 6) < today || String(plume.prefs.cal_calm || "") === a) return 0
+        return agenda.web.loads(a, 7).filter(x => x.load >= 390 && x.day >= today).length
+    }
+    function hush() { plume.setPref("cal_calm", D.iso(D.startOfWeek(anchor))) }
+    function applyMoves(list) {
+        const label = W.t(list.some(m => m.occ.others > 0) ? "adoptedTold" : "adopted")
+        track(label, list.map(m => m.occ.eventId), () => {
+            for (const m of list)
+                agenda.save({ eventId: m.occ.eventId, calendarId: m.occ.calendarId, rid: m.occ.rid || "", scope: m.occ.recurring && m.occ.rid ? "this" : "all",
+                              allDay: false, start: m.start, end: m.end })
+        })
+        moves = []; movesSay = ""
+        calToast.show(label, plume.t.undo, () => view.undo(), 8)
+    }
+    // ---- proposing times: a page to send, chosen on the grid ----
+    property var picks: null                    // [seconds], null: not proposing
+    property int pickLength: 60
+    function propose(form) {
+        const f = form || {}, from = page
+        pickLength = f.minutes || pickLength
+        if (mode !== "week" && mode !== "day" || page !== "") go("week", f.day)
+        else if (f.day) anchor = W.date(f.day)
+        picks = f.picks || []
+        proposeFrom = from
+        proposePanel.open(f)
+    }
+    function openPage(name) { picks = null; tray = false; proposeFrom = ""; query = ""; side.search.text = ""; page = name }
+    // « Trouver un moment » kept: the editor opens with everyone in it, only its title is missing
+    function createMeeting(day, min, length, guests) {
+        const from = new Date(W.date(day).getTime() + min * 60000)
+        go("week", day)
+        editor.openNew(from, false, new Date(from.getTime() + length * 60000))
+        editor.guests = guests.slice()
+    }
+    /** « Trouver un moment »: the week of its guests side by side, and it moves where one clicks */
+    function findTime(info, occ) {
+        const me = (plume.profile.email || "").toLowerCase(), who = (info.attendees || []).filter(p => p.email !== me), names = {}
+        who.forEach(p => names[p.email] = p.name || "")
+        teamView.names = Object.assign({}, teamView.names, names)
+        agenda.web.setPref("team", who.map(p => p.email).slice(0, 20))
+        teamView.minutes = Math.max(15, Math.round((new Date(info.end) - new Date(info.start)) / 60000))
+        teamView.moving = { eventId: info.eventId, rid: info.rid || "", key: occ.key || "", title: info.title || "", occ: occ }
+        const from = new Date(info.start)
+        go("team", from.getTime() > Date.now() ? from : new Date())
+    }
+    function togglePick(at) {
+        const i = picks.indexOf(at)
+        picks = i >= 0 ? picks.filter(x => x !== at) : picks.concat([at]).sort((a, b) => a - b)
+    }
     // the tasks of Tâches due in the range, beside the events (Réglages); read again when the window comes back
     property int tasksRevision: 0
     Connections { target: Qt.application; function onStateChanged() { if (Qt.application.state === Qt.ApplicationActive) view.tasksRevision++ } }
     readonly property var items: {
         agenda.revision; tasksRevision
-        const events = agenda.occurrences(D.iso(rangeStart), rangeDays)
-        return plume.prefs.cal_tasks === false ? events : events.concat(agenda.tasks(D.iso(rangeStart), rangeDays))
+        const all = agenda.occurrences(D.iso(rangeStart), rangeDays)
+        const events = agenda.web.settings.showDeclined ? all : all.filter(o => o.myStatus !== "DECLINED")
+        return agenda.web.settings.showTasks === false ? events : events.concat(agenda.tasks(D.iso(rangeStart), rangeDays))
     }
+    readonly property var toPlace: { tasksRevision; agenda.revision; return agenda.openTasks() }
+    // an event brought to the screen and opened, from a page, the side, a notification
+    function showEvent(occ) {
+        if (occ.task) { taskMenu.show(occ, null); return }
+        go(mode === "day" ? "day" : "week", occ.start ? new Date(occ.start) : null)
+        shown.what = occ
+        Qt.callLater(() => { if (occ.start && !occ.allDay) timeGrid.show(new Date(occ.start)); shown.restart() })
+    }
+    // its card beside it, once the week is drawn and scrolled
+    Timer {
+        id: shown
+        property var what: null
+        interval: 60
+        onTriggered: openCard({ eventId: what.eventId, rid: what.rid || "", key: what.key || "", title: what.title || "", start: what.start, allDay: !!what.allDay, startTs: what.startTs, endTs: what.endTs },
+                              view.blockOf(timeGrid, what.eventId, what.rid || ""))
+    }
+    function blockOf(item, id, rid) {
+        for (const kid of Array.from(item.children || [])) {
+            if (!kid.visible) continue
+            if (kid.occ && kid.occ.eventId === id && (!rid || kid.occ.rid === rid)) return kid
+            const found = blockOf(kid, id, rid)
+            if (found) return found
+        }
+        return null
+    }
+    // an answer, at once: for one date or the series when it repeats and was answered before
+    function answer(occ, status, note, counter) {
+        const info = agenda.details(occ.eventId, occ.rid || ""), who = info.organizerName || info.organizer || ""
+        const label = W.t({ ACCEPTED: "saidYes", TENTATIVE: "saidMaybe", DECLINED: "saidNo" }[status], { n: who })
+        const write = rid => {
+            track(label, [occ.eventId], () => agenda.answer(occ.eventId, rid, status, note || "", counter || ""))
+            if (note && info.organizer)
+                plume.compose(W.mailto([info.organizer], W.t("reSubject", { t: info.title || plume.t.untitled }), note))
+            calToast.show(label, plume.t.undo, () => view.undo(), 6)
+        }
+        if (info.recurring && occ.rid && info.myStatus !== "NEEDS-ACTION")
+            scope.ask(label, info.title || plume.t.untitled, which => write(which === "all" ? "" : occ.rid))
+        else
+            write("")
+    }
+    // tasks given their hour (Tâches writes it), « Annuler » a few seconds
+    function placeTasks(list) {
+        const mark = agenda.placeTasks(list)
+        if (!mark) {                                // no Tâches here: the time is kept as an event
+            if (list.some(x => x.minute < 0)) { calToast.show(plume.t.app_missing); return }      // another day, or no hour any more: only Tâches can
+            const made = []
+            for (const x of list) {
+                const from = new Date(W.date(x.day).getTime() + x.minute * 60000)
+                made.push(agenda.scheduleTask(x.title || "", D.isoLocal(from), D.isoLocal(new Date(from.getTime() + (x.minutes || 30) * 60000)), x.url || ""))
+            }
+            return
+        }
+        const label = list.length === 1 ? (list[0].minute === -2 ? W.t("taskFree") : list[0].minute < 0 ? W.t("dueNow", { d: W.dayName(list[0].day, true) }) : W.t("placedAt", { t: list[0].title, w: W.when(W.date(list[0].day).getTime() / 1000 + list[0].minute * 60, true) })) : W.n("placedN", list.length)
+        let last = mark
+        remember(label, () => agenda.unplaceTasks(last), () => { last = agenda.placeTasks(list) })
+        calToast.show(label, plume.t.undo, () => view.undo(), 8)
+        if (list.length === 1 && (mode === "week" || mode === "day") && gridDays.indexOf(list[0].day) < 0) anchor = W.date(list[0].day)
+    }
+    function confirm(title, text, action, danger, fn) {
+        choice.ask(title, text, [{ id: "cancel", text: W.t("cancel") }, { id: "yes", text: action, kind: danger ? "danger" : "primary" }], fn)
+    }
+    // a vote closed: its event is written, shown where it falls
+    Connections {
+        target: agenda.web
+        function onDone(what, value) {
+            if (what !== "closePoll") return
+            const at = new Date(value.ts * 1000)
+            calToast.show(W.t("pollKept", { w: W.when(value.ts, true) }))
+            view.go("week", at)
+            Qt.callLater(() => timeGrid.show(at))
+        }
+    }
+    function addWithOrnis(text) { ornisAdd.show(text) }
     // the search: events of a year back to two years ahead, the next ones first
     property string query: ""
     readonly property var found: { agenda.revision; return query.trim().length >= 2 ? agenda.search(query) : [] }
 
-    function title() {
-        if (mode === "day")
-            return D.capitalize(loc.toString(anchor, hero.narrow ? "ddd d MMM" : "dddd d MMMM yyyy"))
-        if (mode === "week") {
-            const s = rangeStart, e = D.addDays(rangeStart, shownDays - 1)
-            const head = s.getMonth() === e.getMonth()
-                ? D.capitalize(loc.standaloneMonthName(s.getMonth(), hero.narrow ? Locale.ShortFormat : Locale.LongFormat)) + " " + s.getFullYear()
-                : D.capitalize(loc.monthName(s.getMonth(), Locale.ShortFormat)) + " – " + loc.monthName(e.getMonth(), Locale.ShortFormat) + " " + e.getFullYear()
-            return head
-        }
-        return D.capitalize(loc.standaloneMonthName(anchor.getMonth(), hero.narrow ? Locale.ShortFormat : Locale.LongFormat)) + " " + anchor.getFullYear()
-    }
     function step(n) {
-        anchor = mode === "month" ? D.addMonths(anchor, n) : D.addDays(anchor, n * (mode === "week" ? 7 : mode === "agenda" ? 30 : 1))
+        anchor = mode === "month" ? D.addMonths(anchor, n) : mode === "year" ? new Date(anchor.getFullYear() + n, anchor.getMonth(), 1) : D.addDays(anchor, n * (mode === "week" ? 7 : 1))
     }
-    // Day view of today: the ring of the day (docs/ROADMAP.md › Anneau), 8 h to 20 h, events in the action colour,
-    // the elapsed part in saffron, a dot at the current time; beside it, what comes next.
     property date now: new Date()
     Timer { interval: 30000; running: view.visible; triggeredOnStart: true; repeat: true; onTriggered: view.now = new Date() }
-    readonly property bool dayIsToday: mode === "day" && D.iso(anchor) === D.iso(now)
-    readonly property var timedToday: dayIsToday ? items.filter(i => !i.allDay) : []
-    function dayFrac(ts) {
-        const d = new Date(ts * 1000)
-        if (D.iso(d) !== D.iso(now)) return d < now ? 0 : 1
-        return Math.max(0, Math.min(1, (d.getHours() + d.getMinutes() / 60 - 8) / 12))
-    }
-    function dayLine() {
-        const t = now.getTime() / 1000, hm = ts => loc.toString(new Date(ts * 1000), "HH:mm")
-        const cur = timedToday.find(i => i.startTs <= t && i.endTs > t)
-        if (cur) return plume.t.day_now.replace("%1", hm(cur.endTs))
-        const next = timedToday.find(i => i.startTs > t)
-        if (!next) return plume.t.day_free
-        const title = next.title || plume.t.untitled
-        return next.startTs - t < 3600 ? plume.t.day_next_soon.replace("%1", title).replace("%2", Math.max(1, Math.round((next.startTs - t) / 60)))
-                                      : plume.t.day_next.replace("%1", title).replace("%2", hm(next.startTs))
-    }
     // the menu of a calendar: rename and colour (mine, or followed), remove it
     property var menuCalendar: ({})
     function calendarMenu(cal, item) {
@@ -89,13 +244,22 @@ Rectangle {
         calMenu.open()
     }
     function removeCalendar(cal) {
-        const n = agenda.eventCount(cal.id)
-        const own = !cal.shared && !cal.followed
-        choice.ask(own ? plume.t.cal_delete_title.replace("%1", cal.name) : plume.t.cal_remove_title.replace("%1", cal.name),
-                   own ? plume.t.cal_delete_text.replace("%1", n) : cal.followed ? plume.t.cal_unfollow_text : plume.t.cal_unshare_text, [
-            { id: "cancel", text: plume.t.cancel },
-            { id: "delete", text: own ? plume.t.delete : plume.t.cal_remove, kind: "danger" }
-        ], () => agenda.deleteCalendar(cal.id))
+        const own = !cal.shared && !cal.followed, gone = () => { agenda.deleteCalendar(cal.id); calToast.show(W.t(own ? "calDeleted" : cal.followed ? "unfollowed" : "calLeft", { n: cal.name })) }
+        if (!own) { gone(); return }
+        const shares = agenda.web.calendar(cal.id).shares
+        view.confirm(W.t("delCal", { n: cal.name }), [W.n("delCalText", agenda.eventCount(cal.id)), shares.length ? W.t("delCalShared") : "", W.t("delCalKept", { n: 30 })].filter(x => x).join(" "), W.t("delete"), true, gone)
+    }
+    // the sentence added: on the grid at once, brought to the screen, « Annuler » for a few seconds
+    function addNow(fields, open) {
+        const label = plume.t.cal_pasted.replace("%1", fields.title || plume.t.untitled).replace("%2", whenOf({ start: fields.start, allDay: fields.allDay }))
+        track(fields.title || plume.t.untitled, [], () => agenda.save(fields))
+        calToast.show(label, plume.t.undo, () => view.undo(), 8)
+        if (!fields.allDay && (mode === "week" || mode === "day"))
+            timeGrid.show(new Date(fields.start))
+        if (open) {
+            const made = items.find(o => o.title === fields.title && o.start.slice(0, 16) === fields.start.slice(0, 16))
+            if (made) openCard(made, null)
+        }
     }
     function newEvent(when, allDay, until) { editor.openNew(when, allDay, until) }
 
@@ -131,14 +295,22 @@ Rectangle {
         interval: 160
         onTriggered: {
             if (renamer.visible) {
+                if (renameField.activeFocus) return
                 renameField.forceActiveFocus()
+                if (renamer.occ && renameField.text === renamer.occ.title) renameField.selectAll()      // lost with the keyboard: what is typed replaces it
                 return
             }
             view.takeKeys()
         }
     }
+    // (nor from what opened meanwhile: « Nouvel agenda », then « Suivre par son lien », then « Importer »; a menu)
+    function inPopup() {
+        for (let it = view.Window.activeFocusItem; it; it = it.parent)
+            if (it === view.Overlay.overlay) return true
+        return false
+    }
     function takeKeys() {
-        if (plume.module === "calendar" && !editor.visible && !renamer.visible && !quick.visible && !card.visible
+        if (plume.module === "calendar" && !inPopup() && !editor.visible && !renamer.visible && !quick.visible && !card.visible
                 && !weekDialog.visible && !namePrompt.visible && !scope.visible)
             (mode === "month" ? monthView : timeGrid).forceActiveFocus()
     }
@@ -171,7 +343,7 @@ Rectangle {
         selection = selectedKeys[occ.key] ? selection.filter(e => e.key !== occ.key) : selection.concat([occ])
     }
     // the days the grid shows (the Week view may hide the weekend)
-    readonly property int shownDays: mode === "week" && plume.prefs.cal_workweek === true ? 5 : rangeDays
+    readonly property int shownDays: mode === "week" && !weekends ? 5 : rangeDays
     function selectAll() {
         slot = null
         const last = D.addDays(rangeStart, shownDays)
@@ -334,6 +506,10 @@ Rectangle {
     function moveEvent(occ, from, to, allDay) {
         if (allDay === undefined)
             allDay = !!occ.allDay
+        if (occ.task) {
+            placeTasks([{ uid: occ.uid, title: occ.title, day: D.iso(from), minute: allDay ? -1 : D.minutes(from), minutes: allDay ? 0 : Math.round((to - from) / 60000) }])
+            return
+        }
         const group = selectedKeys[occ.key] ? selection.filter(e => e.movable && !e.task && e.key !== occ.key) : []
         if (group.length && allDay === !!occ.allDay) {
             const s = new Date(occ.start)
@@ -409,9 +585,9 @@ Rectangle {
     }
     function openCard(occ, item) {
         if (occ.task)
-            agenda.openTask(occ.uid)
+            taskMenu.show(occ, item || null)
         else
-            card.show(occ, item || view)
+            card.show(occ, item || null)
     }
     function editEvent(info) { editor.openEdit(info) }
     // Deleted at once, « Annuler » for a few seconds (the cloud only hears of it after): a recurring one first
@@ -431,10 +607,10 @@ Rectangle {
 
     // the letters of the views: not while a card or the editor has the keyboard
     readonly property bool keys: plume.module === "calendar" && !card.opened && !editor.opened && !scope.opened && !quick.opened
-                                 && !renamer.opened && !weekDialog.opened && !namePrompt.opened
+                                 && !renamer.opened && !weekDialog.opened && !namePrompt.opened && !head.sentence.typing && !side.search.activeFocus
     // copy, paste, duplicate: also with the card of the selected event open
     readonly property bool clipKeys: plume.module === "calendar" && !editor.opened && !scope.opened && !quick.opened
-                                     && !renamer.opened && !weekDialog.opened && !namePrompt.opened
+                                     && !renamer.opened && !weekDialog.opened && !namePrompt.opened && !head.sentence.typing && !side.search.activeFocus
     Shortcut { enabled: view.clipKeys; sequences: [StandardKey.Copy]; onActivated: view.copySelection() }
     Shortcut { enabled: view.clipKeys; sequences: [StandardKey.Paste]; onActivated: { card.close(); view.paste() } }
     Shortcut { enabled: view.clipKeys; sequence: "Ctrl+D"; onActivated: { card.close(); view.duplicate(1) } }
@@ -463,349 +639,47 @@ Rectangle {
     Shortcut { enabled: view.keys && view.selection.length > 0; sequence: "Alt+Right"; onActivated: view.moveMany(view.selection, 1, 0) }
     Shortcut { enabled: view.keys && view.selection.length === 1; sequence: "F2"; onActivated: view.startRename(view.selection[0], null) }
     Shortcut { enabled: view.keys; sequence: "Ctrl+N"; onActivated: view.newEvent(null, false) }
+    Shortcut { enabled: view.keys; sequence: "N"; onActivated: head.sentence.focusIn() }
     Shortcut { enabled: view.keys; sequence: "T"; onActivated: view.anchor = new Date() }
     Shortcut { enabled: view.keys; sequences: ["J", "Right"]; onActivated: view.step(1) }
     Shortcut { enabled: view.keys; sequences: ["K", "Left"]; onActivated: view.step(-1) }
-    Shortcut { enabled: view.keys; sequence: "D"; onActivated: view.mode = "day" }
-    Shortcut { enabled: view.keys; sequence: "W"; onActivated: view.mode = "week" }
-    Shortcut { enabled: view.keys; sequence: "M"; onActivated: view.mode = "month" }
-    Shortcut { enabled: view.keys; sequence: "A"; onActivated: view.mode = "agenda" }
-    Shortcut { enabled: view.keys; sequences: [StandardKey.Find, "/"]; onActivated: { searchField.forceActiveFocus(); searchField.selectAll() } }
+    Shortcut { enabled: view.keys; sequence: "D"; onActivated: view.go("day") }
+    Shortcut { enabled: view.keys; sequence: "W"; onActivated: view.go("week") }
+    Shortcut { enabled: view.keys; sequence: "M"; onActivated: view.go("month") }
+    Shortcut { enabled: view.keys; sequences: ["L", "A"]; onActivated: view.go("planning") }
+    Shortcut { enabled: view.keys; sequence: "P"; onActivated: view.propose() }
+    Shortcut { enabled: view.keys; sequence: "Y"; onActivated: view.go("year") }
+    Shortcut { enabled: view.keys; sequence: "E"; onActivated: view.go("team") }
+    Shortcut { enabled: view.keys; sequences: [StandardKey.Find, "/"]; onActivated: { side.search.forceActiveFocus(); side.search.selectAll() } }
 
     RowLayout {
         anchors.fill: parent
         spacing: 0
 
-        // ---- side: new event, the month, the calendars ----
-        Rectangle {
+        Side {
+            id: side
+            // a narrow window with a panel open on the right: the days keep the room
+            visible: view.width > 940 || view.page !== "" || (view.picks === null && !tray)
             Layout.preferredWidth: 256
             Layout.fillHeight: true
-            color: view.c.chrome
-            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: view.c.hairline }
-
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 12; anchors.topMargin: 14
-                spacing: 12
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 4; Layout.bottomMargin: -2
-                    spacing: 8
-                    Text {
-                        textFormat: Text.PlainText
-                        text: plume.t.calendar
-                        font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium
-                        font.capitalization: Font.AllUppercase; font.letterSpacing: 0.9
-                        color: view.c.famOrganize
-                    }
-                    Text {
-                        textFormat: Text.PlainText
-                        Layout.fillWidth: true
-                        text: D.capitalize(view.loc.standaloneMonthName(view.now.getMonth())) + " " + view.now.getFullYear()
-                        font.family: "JetBrains Mono"; font.pixelSize: 11
-                        color: view.c.muted
-                        elide: Text.ElideRight
-                    }
-                }
-                // the new-item line: opens the event editor
-                Capture {
-                    Layout.fillWidth: true
-                    enabled: agenda.defaultCalendar > 0
-                    tint: view.c.famOrganize
-                    text: plume.t.new_event_hint
-                    shortcut: plume.k("Ctrl N")
-                    onClicked: view.newEvent(null, false)
-                }
-
-                // Calendars / Invitations / Tasks (Time-Blocking)
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 4
-                    spacing: 4
-                    Repeater {
-                        model: [["calendars", "calendar", plume.t.tab_calendars], ["invitations", "inbox", plume.t.tab_invitations], ["tasks", "checklist", plume.t.tasks]]
-                        AbstractButton {
-                            id: tab
-                            required property var modelData
-                            readonly property bool active: view.sideTab === modelData[0]
-                            Layout.fillWidth: true         // the room left shared: a tab with a count is wider than the others
-                            implicitWidth: tabLine.implicitWidth + 16
-                            implicitHeight: 34
-                            hoverEnabled: true
-                            Accessible.role: Accessible.PageTab
-                            Accessible.name: modelData[2]
-                            onClicked: view.sideTab = modelData[0]
-                            background: Rectangle {
-                                radius: 7
-                                border.width: tab.visualFocus ? 2 : 0; border.color: view.c.saffron
-                                color: tab.active ? view.c.card : tab.hovered ? view.c.hover : "transparent"
-                                Rectangle {
-                                    visible: tab.active
-                                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 10; rightMargin: 10 }
-                                    height: 2; radius: 1; color: view.c.famOrganize
-                                }
-                            }
-                            contentItem: Item {
-                                Row {
-                                    id: tabLine
-                                    spacing: 5
-                                    anchors.centerIn: parent
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: tab.modelData[2]
-                                        font.family: "Schibsted Grotesk"; font.pixelSize: 12; font.weight: tab.active ? Font.DemiBold : Font.Medium
-                                        color: view.c.text
-                                    }
-                                    Rectangle {
-                                        visible: tab.modelData[0] === "invitations" && agenda.pending > 0
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: Math.max(18, badge.implicitWidth + 8); height: 18; radius: 9
-                                        color: view.c.saffron
-                                        Text { id: badge; textFormat: Text.PlainText; anchors.centerIn: parent; text: agenda.pending; font.family: "JetBrains Mono"; font.pixelSize: 11; color: view.c.saffronText }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Flickable {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    contentHeight: view.sideTab === "calendars" ? side.implicitHeight : view.sideTab === "invitations" ? invitations.implicitHeight : tasksSide.implicitHeight
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar {}
-
-                    ColumnLayout {
-                        id: tasksSide
-                        visible: view.sideTab === "tasks"
-                        width: parent.width
-                        spacing: 6
-                        readonly property var items: { view.tasksRevision; agenda.revision; return view.sideTab === "tasks" ? agenda.openTasks() : [] }
-                        Text {
-                            textFormat: Text.PlainText
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 4; Layout.rightMargin: 4; Layout.bottomMargin: 2
-                            text: plume.t.cal_tasks_hint
-                            wrapMode: Text.WordWrap
-                            font.family: "Schibsted Grotesk"; font.pixelSize: 12
-                            color: view.c.muted
-                        }
-                        Text {
-                            textFormat: Text.PlainText
-                            visible: tasksSide.items.length === 0
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 4; Layout.topMargin: 12
-                            text: plume.t.cal_tasks_empty
-                            font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.italic: true
-                            color: view.c.faint
-                        }
-                        Repeater {
-                            model: tasksSide.items
-                            delegate: Rectangle {
-                                id: taskCard
-                                required property var modelData
-                                Layout.fillWidth: true
-                                implicitHeight: taskCol.implicitHeight + 14
-                                radius: 8
-                                color: taskDrag.containsMouse ? view.c.hover : view.c.card
-                                border.width: 1; border.color: view.c.hairline
-                                opacity: taskDrag.drag.active ? 0.55 : 1
-                                Item {
-                                    id: taskDragProxy
-                                    width: taskCard.width; height: taskCard.height
-                                    Drag.active: taskDrag.drag.active
-                                    Drag.dragType: Drag.Automatic
-                                    Drag.hotSpot.x: width / 2; Drag.hotSpot.y: height / 2
-                                    Drag.mimeData: ({
-                                        "application/x-orneos-link": JSON.stringify([{ url: modelData.url, title: modelData.title, kind: "task" }]),
-                                        "text/plain": modelData.url
-                                    })
-                                }
-                                MouseArea {
-                                    id: taskDrag
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    drag.target: taskDragProxy
-                                    cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                                    onClicked: agenda.openTask(taskCard.modelData.uid)
-                                }
-                                RowLayout {
-                                    id: taskCol
-                                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 10 }
-                                    spacing: 8
-                                    Rectangle {
-                                        width: 8; height: 8; radius: 4
-                                        color: Colors.display(taskCard.modelData.color, theme.dark)
-                                    }
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 1
-                                        Text {
-                                            textFormat: Text.PlainText
-                                            Layout.fillWidth: true
-                                            text: (taskCard.modelData.marks ? taskCard.modelData.marks + " " : "") + taskCard.modelData.title
-                                            elide: Text.ElideRight
-                                            font.family: "Schibsted Grotesk"; font.pixelSize: 13; font.weight: Font.Medium
-                                            color: view.c.text
-                                        }
-                                        Text {
-                                            textFormat: Text.PlainText
-                                            visible: taskCard.modelData.due !== "" || taskCard.modelData.listName !== ""
-                                            Layout.fillWidth: true
-                                            text: [taskCard.modelData.listName, taskCard.modelData.due].filter(x => x).join(" · ")
-                                            elide: Text.ElideRight
-                                            font.family: "JetBrains Mono"; font.pixelSize: 11
-                                            color: view.c.muted
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    InvitationsPanel {
-                        id: invitations
-                        visible: view.sideTab === "invitations"
-                        width: parent.width
-                        onOpenRequested: invite => {
-                            view.anchor = new Date(invite.start)
-                            if (view.mode === "agenda" || view.mode === "month")
-                                view.mode = "week"
-                            Qt.callLater(() => view.openCard({ eventId: invite.eventId, rid: invite.rid }))
-                        }
-                    }
-
-                    ColumnLayout {
-                        id: side
-                        visible: view.sideTab === "calendars"
-                        width: parent.width
-                        spacing: 4
-                        Repeater {
-                            model: [
-                                { label: plume.t.my_calendars, shared: false },
-                                { label: plume.t.shared_calendars, shared: true }
-                            ]
-                            ColumnLayout {
-                                id: group
-                                required property var modelData
-                                readonly property var list: agenda.calendars.filter(c => c.shared === modelData.shared)
-                                visible: list.length > 0
-                                Layout.fillWidth: true
-                                Layout.topMargin: modelData.shared ? 14 : 4
-                                spacing: 0
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    Layout.leftMargin: 4; Layout.bottomMargin: 2
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        Layout.fillWidth: true
-                                        text: group.modelData.label
-                                        font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Medium; font.letterSpacing: 0.8
-                                        font.capitalization: Font.AllUppercase
-                                        color: view.c.muted
-                                    }
-                                    // new calendar, or one followed from a link
-                                    OButton {
-                                        id: addCalendar
-                                        visible: !group.modelData.shared
-                                        kind: "quiet"; iconName: "plus"; iconSize: 14; height_: 24; implicitWidth: 24
-                                        tip: plume.t.cal_add
-                                        onClicked: addMenu.open()
-                                        OMenu {
-                                            id: addMenu
-                                            y: addCalendar.height + 4
-                                            OMenuItem { text: plume.t.cal_new; iconName: "calendar"; onTriggered: calDialog.openNew() }
-                                            OMenuItem { text: plume.t.cal_subscribe_menu; iconName: "link"; onTriggered: calDialog.openSubscribe("") }
-                                            OMenuItem { text: plume.t.cal_share_cloud; iconName: "people"; onTriggered: plume.openCloud("/apps/calendar/") }
-                                        }
-                                    }
-                                }
-                                Repeater {
-                                    model: group.list
-                                    AbstractButton {
-                                        id: cal
-                                        required property var modelData
-                                        Layout.fillWidth: true
-                                        implicitHeight: 34
-                                        hoverEnabled: true
-                                        Accessible.name: modelData.name
-                                        Accessible.role: Accessible.CheckBox
-                                        Accessible.checked: modelData.enabled
-                                        onClicked: agenda.setEnabled(modelData.id, !modelData.enabled)
-                                        TapHandler {
-                                            acceptedButtons: Qt.RightButton
-                                            onTapped: view.calendarMenu(cal.modelData, cal)
-                                        }
-                                        background: Rectangle { radius: 6; color: cal.hovered ? view.c.hover : "transparent" }
-                                        contentItem: RowLayout {
-                                            spacing: 10
-                                            Rectangle {
-                                                Layout.leftMargin: 6
-                                                implicitWidth: 16; implicitHeight: 16; radius: 4
-                                                color: cal.modelData.enabled ? Colors.display(cal.modelData.color, theme.dark) : "transparent"
-                                                border.width: 1.5; border.color: Colors.display(cal.modelData.color, theme.dark)
-                                                Icon { anchors.centerIn: parent; visible: cal.modelData.enabled; name: "check"; size: 12; color: theme.dark ? "#0A1424" : "white" }
-                                            }
-                                            Text {
-                                                textFormat: Text.PlainText
-                                                Layout.fillWidth: true
-                                                text: cal.modelData.name
-                                                elide: Text.ElideRight
-                                                font.family: "Schibsted Grotesk"; font.pixelSize: 14
-                                                color: view.c.text
-                                            }
-                                            Text {
-                                                textFormat: Text.PlainText
-                                                visible: cal.modelData.ownerName !== "" && !cal.hovered
-                                                Layout.rightMargin: 4
-                                                Layout.maximumWidth: 80
-                                                text: cal.modelData.ownerName
-                                                elide: Text.ElideRight
-                                                font.family: "Schibsted Grotesk"; font.pixelSize: 12
-                                                color: view.c.muted
-                                            }
-                                            Icon {
-                                                visible: cal.modelData.followed && !cal.hovered
-                                                Layout.rightMargin: 6
-                                                name: "link"; size: 13; color: view.c.faint
-                                            }
-                                            OButton {
-                                                visible: cal.hovered || cal.visualFocus
-                                                kind: "quiet"; iconName: "more"; iconSize: 14; height_: 24; implicitWidth: 24
-                                                tip: plume.t.cal_options
-                                                onClicked: view.calendarMenu(cal.modelData, this)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: view.c.hairline }
-                MiniMonth {
-                    Layout.fillWidth: true
-                    selected: view.anchor
-                    weekBand: view.mode === "week"
-                    onPicked: day => view.anchor = day
-                }
-                AccountBar {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: -4; Layout.rightMargin: -4; Layout.bottomMargin: -6
-                    name: plume.profile.name || ""
-                    email: plume.profile.email || ""
-                    initials: plume.profile.initials || ""
-                    onSettingsRequested: plume.openSettings("")
-                    OMenuItem { text: plume.t.account_manage; iconName: "user"; onTriggered: plume.openAccount() }
-                    OMenuItem { visible: !signin.canSignOut; height: visible ? implicitHeight : 0; text: plume.t.reconnect; iconName: "refresh"; onTriggered: plume.openConnect() }
-                    OMenuItem { visible: signin.canSignOut; height: visible ? implicitHeight : 0; text: plume.t.sign_out; iconName: "lock"; onTriggered: plume.openSettings("") }
-                }
-            }
+            anchor: view.anchor
+            weekBand: view.mode === "week" && view.page === ""
+            now: view.now
+            page: view.page || (view.picks !== null ? view.proposeFrom : "")
+            tray: view.tray && view.page === "" && view.picks === null && (view.mode === "week" || view.mode === "day")
+            toPlace: view.toPlace.length
+            onSearched: text => { view.query = text; if (text.trim().length >= 2) view.page = "" }
+            onDayPicked: day => { view.anchor = day; if (view.page) view.go("week", day) }
+            onPageWanted: name => view.openPage(name)
+            onCalendarWanted: { view.picks = null; view.tray = false; view.go(view.mode) }
+            onTrayWanted: { const on = !(view.tray && tray); if (view.page || (view.mode !== "week" && view.mode !== "day")) view.go("week"); view.picks = null; view.proposeFrom = ""; view.tray = on }
+            onNewWanted: calDialog.openNew()
+            onFollowWanted: followDialog.show("")
+            onTasksMenu: item => { const p = item.mapToItem(view, 0, item.height + 2); tasksMenu.x = p.x; tasksMenu.y = p.y; tasksMenu.lists = agenda.taskLists(); tasksMenu.open() }
+            onCalendarMenu: (cal, item) => view.calendarMenu(cal, item)
+            onOpened: occ => view.showEvent(occ)
+            onPrepareWanted: occ => { card.toPrepare = true; view.showEvent(occ) }
+            onOrnisWanted: view.addWithOrnis("")
         }
 
         // ---- main: toolbar, then the current view ----
@@ -813,155 +687,86 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
-            Hero {
-                id: hero
+            Head {
+                id: head
+                visible: view.page === ""
                 Layout.fillWidth: true
-                Layout.leftMargin: 16; Layout.rightMargin: 16; Layout.topMargin: 14; Layout.bottomMargin: 10
-                tint: view.c.famOrganize
-                // a window on half a screen: the title first, the views in a menu
-                readonly property bool tight: width < 860
-                readonly property bool narrow: width < 760
-                titleSize: narrow ? 20 : 26
-                kicker: view.dayIsToday ? plume.t.today
-                      : view.mode === "week" ? plume.t.week_short.replace("%1", D.weekNumber(view.rangeStart)) : ""
-                title: view.title()
-                meta: view.dayIsToday ? view.dayLine() : ""
-                // the only state of the sync ever shown: offline, with when the cloud last answered
-                offline: !plume.connection.dav.online
-                offlineText: plume.connection.dav.online ? "" : plume.offlineLine("dav")
-                // Day view of today: the ring of the day (docs/ROADMAP.md › Anneau)
-                leading: Ring {
-                    visible: view.dayIsToday
-                    width: visible ? 60 : 0; height: 60
-                    lineWidth: 6
-                    trackColor: view.c.accentLine
-                    markerColor: view.c.saffron
-                    markerOutline: view.c.card
-                    marker: view.dayFrac(view.now.getTime() / 1000)
-                    segments: [{ from: 0, to: view.dayFrac(view.now.getTime() / 1000), color: view.c.saffron }]
-                        .concat(view.timedToday.map(i => ({ from: view.dayFrac(i.startTs) + 0.012, to: view.dayFrac(i.endTs) - 0.012, color: view.c.famOrganize })))
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: view.dayLine()
+                mode: view.mode
+                anchor: view.anchor
+                days: view.mode === "week" || view.mode === "day" ? view.gridDays : []
+                newCalendar: () => editor.newCalendar()
+                lightening: view.lightenJob >= 0
+                onStepped: n => view.step(n)
+                onTodayWanted: view.anchor = new Date()
+                onModeWanted: mode => view.go(mode)
+                onDayWanted: day => view.anchor = day
+                onLightenWanted: view.lighten()
+                onMoreWanted: button => {
+                    const p = button.mapToItem(view, 0, button.height + 6)
+                    moreMenu.x = p.x + button.width - moreMenu.implicitWidth
+                    moreMenu.y = p.y
+                    moreMenu.open()
                 }
-                OTextField {
-                    id: searchField
-                    // a magnifier until it is used (the title of the day keeps its room), then a field
-                    readonly property bool open_: activeFocus || text !== ""
-                    Layout.preferredWidth: open_ ? 240 : 38
-                    Behavior on Layout.preferredWidth { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                    iconName: "search"
-                    placeholderText: open_ ? plume.t.cal_search_ph : ""
-                    Accessible.name: plume.t.cal_search_ph
-                    ToolTip.visible: !open_ && hovered
-                    ToolTip.delay: 450
-                    ToolTip.text: KeyNames.tip(plume.t.cal_search_ph + " (Ctrl+F)")
-                    onTextChanged: searchTimer.restart()
-                    onCleared: view.query = ""
-                    Keys.onEscapePressed: { text = ""; view.query = ""; focus = false }
-                    Timer { id: searchTimer; interval: 220; onTriggered: view.query = searchField.text }
-                }
-                OButton {
-                    id: weeksButton
-                    kind: "quiet"
-                    visible: view.mode === "week" && agenda.defaultCalendar > 0 && !(hero.narrow && searchField.open_)
-                    iconName: "repeat"
-                    text: hero.tight ? "" : plume.t.cal_weeks
-                    Accessible.name: plume.t.cal_weeks
-                    tip: hero.tight ? plume.t.cal_weeks + " · " + plume.t.cal_weeks_tip : plume.t.cal_weeks_tip
-                    onClicked: {
-                        agenda.loadWeeks()
-                        const p = weeksButton.mapToItem(view, 0, weeksButton.height + 4)
-                        weeksMenu.x = Math.min(p.x, view.width - weeksMenu.implicitWidth - 8)
-                        weeksMenu.y = p.y
-                        weeksMenu.open()
+                onSaid: text => calToast.show(text)
+                onSubmitted: (fields, open) => view.addNow(fields, open)
+            }
+            // Ornis and the week: it looks at it, what it would move (seen on the grid, nothing moves before a yes), or its offer
+            // when little air is left in what is to come
+            Rectangle {
+                id: calm
+                readonly property bool busy: view.lightenJob >= 0
+                readonly property bool told: view.moves.length > 0 || view.movesSay !== ""
+                readonly property bool offered: !busy && !told && view.fullDays >= 3
+                visible: view.page === "" && view.picks === null && (busy || told || offered)
+                Layout.fillWidth: true
+                implicitHeight: movesLine.implicitHeight + 20
+                color: view.c.saffronTint
+                RowLayout {
+                    id: movesLine
+                    x: 20; width: parent.width - 32; anchors.verticalCenter: parent.verticalCenter
+                    spacing: 12
+                    Icon { name: "ornis-mascot"; size: 34 }
+                    Column {
+                        Layout.fillWidth: true
+                        Txt { width: parent.width; font.weight: Font.DemiBold; text: calm.busy ? W.t("lightenBusy") : calm.offered ? W.n("fullDays", view.fullDays) : view.movesSay || W.n("movesN", view.moves.length) }
+                        Txt { width: parent.width; visible: text !== ""; font.pixelSize: 13; color: view.c.muted; text: calm.busy ? W.t("lightenBusySub") : calm.offered ? W.t("fullDaysSub") : view.moves.length ? W.t("nothingMoved") : "" }
                     }
-                }
-                OButton { visible: !(hero.narrow && searchField.open_); kind: "quiet"; text: plume.t.today; onClicked: { searchField.clear(); view.anchor = new Date() } }
-                OButton { kind: "quiet"; iconName: "chevronLeft"; tip: plume.t.previous; implicitWidth: 34; onClicked: view.step(-1) }
-                OButton { kind: "quiet"; iconName: "chevronRight"; tip: plume.t.next; implicitWidth: 34; onClicked: view.step(1) }
-                OButton {
-                    id: viewButton
-                    readonly property var names: ({ day: plume.t.view_day, week: plume.t.view_week, month: plume.t.view_month, agenda: plume.t.view_agenda })
-                    visible: hero.narrow
-                    kind: "secondary"
-                    text: names[view.mode] || ""
-                    iconName: "chevronDown"; iconSize: 14
-                    onClicked: viewMenu.open()
-                    OMenu {
-                        id: viewMenu
-                        x: viewButton.width - width; y: viewButton.height + 4
-                        Repeater {
-                            model: [["day", "D"], ["week", "W"], ["month", "M"], ["agenda", "A"]]
-                            OMenuItem {
-                                required property var modelData
-                                text: viewButton.names[modelData[0]]
-                                hint: modelData[1]
-                                iconName: view.mode === modelData[0] ? "check" : "calendar"
-                                onTriggered: view.mode = modelData[0]
-                            }
+                    OButton {
+                        text: W.t(calm.busy ? "stop" : calm.offered ? "noThanks" : view.moves.length ? "leaveIt" : "thanks")
+                        onClicked: {
+                            if (calm.busy) { agenda.web.stop(view.lightenJob); view.lightenJob = -1 }
+                            else if (calm.offered) view.hush()
+                            else { view.moves = []; view.movesSay = "" }
                         }
                     }
-                }
-                Rectangle {
-                    visible: !hero.narrow
-                    Layout.leftMargin: 6
-                    implicitWidth: segments.implicitWidth + 6
-                    implicitHeight: 34
-                    radius: 9
-                    color: view.c.bg
-                    border.width: 1; border.color: view.c.line
-                    Row {
-                        id: segments
-                        anchors.centerIn: parent
-                        spacing: 0
-                        Repeater {
-                            model: [["day", plume.t.view_day], ["week", plume.t.view_week], ["month", plume.t.view_month], ["agenda", plume.t.view_agenda]]
-                            AbstractButton {
-                                id: seg
-                                required property var modelData
-                                readonly property bool active: view.mode === modelData[0]
-                                height: 28
-                                width: segLabel.implicitWidth + 22
-                                hoverEnabled: true
-                                onClicked: view.mode = modelData[0]
-                                Accessible.role: Accessible.RadioButton
-                                Accessible.checked: active
-                                background: Rectangle {
-                                    radius: 7
-                                    color: seg.active ? view.c.card : "transparent"
-                                    border.width: seg.active && theme.dark ? 1 : 0; border.color: view.c.line
-                                }
-                                contentItem: Text {
-                                    id: segLabel
-                                    textFormat: Text.PlainText
-                                    text: seg.modelData[1]
-                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                                    font.family: "Schibsted Grotesk"; font.pixelSize: 13
-                                    font.weight: seg.active ? Font.DemiBold : Font.Medium
-                                    color: seg.active || seg.hovered ? view.c.text : view.c.muted
-                                }
-                            }
-                        }
-                    }
+                    OButton { visible: calm.offered; kind: "primary"; text: W.t("lighten"); onClicked: { view.hush(); view.lighten() } }
+                    OButton { visible: view.moves.length > 0; kind: "primary"; text: W.t("adopt"); onClicked: view.applyMoves(view.moves) }
                 }
             }
-
-            Surface {
+            RowLayout {
+                visible: view.page === ""
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.leftMargin: 16; Layout.rightMargin: 16; Layout.bottomMargin: 16
+                spacing: 0
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
             StackLayout {
                 anchors.fill: parent
-                anchors.margins: 1
                 clip: true
-                currentIndex: view.query.trim().length >= 2 ? 3 : view.mode === "month" ? 1 : view.mode === "agenda" ? 2 : 0
+                currentIndex: view.query.trim().length >= 2 ? 3 : ({ month: 1, planning: 2, year: 4, team: 5 })[view.mode] || 0
                 TimeGrid {
                     id: timeGrid
                     start: view.rangeStart
-                    days: view.mode === "day" ? 1 : plume.prefs.cal_workweek === true ? 5 : 7
+                    days: view.gridDays.length
                     items: view.mode === "day" || view.mode === "week" ? view.items : []
                     selected: view.selectedKeys
-                    slot: view.slot
+                    slot: head.sentence.draft || view.slot
+                    moves: view.moves
+                    picks: view.picks
+                    pickLength: view.pickLength
+                    pickGuests: view.picks !== null ? proposePanel.needed : []
+                    onPickToggled: at => view.togglePick(at)
                     onEventClicked: (occ, item) => { view.select(occ); view.openCard(occ, item) }
                     onEventToggled: occ => view.toggle(occ)
                     onSlotSelected: (from, to, allDay) => view.pickSlot(from, to, allDay)
@@ -974,7 +779,9 @@ Rectangle {
                     onLassoSelected: list => view.lassoed(list)
                     onExternalDropped: (links, from, to) => {
                         const it = links[0] || {}
-                        if (it.kind === "task") {
+                        if (it.kind === "task" && it.uid) {
+                            view.placeTasks([{ uid: it.uid, title: it.title || plume.t.untitled, url: it.url || "", day: D.iso(from), minute: D.minutes(from), minutes: it.minutes || Math.round((to - from) / 60000) }])
+                        } else if (it.kind === "task") {
                             const eid = agenda.scheduleTask(it.title || "", D.isoLocal(from), D.isoLocal(to), it.url || "")
                             if (eid > 0)
                                 calToast.show(plume.t.task_scheduled.replace("%1", it.title || plume.t.untitled), plume.t.undo, () => agenda.removeLater(eid, "", "all", D.isoLocal(from)), 6)
@@ -987,6 +794,12 @@ Rectangle {
                 MonthView {
                     id: monthView
                     shown: view.anchor
+                    first: view.weekOf(D.startOfMonth(view.anchor))
+                    weekends: view.weekends
+                    numbers: agenda.web.settings.showWeekNr !== false
+                    everything: agenda.web.settings.eventLimit === false
+                    dim: agenda.web.prefs.dim !== false
+                    onWeekWanted: day => view.go("week", day)
                     items: view.mode === "month" ? view.items : []
                     selected: view.selectedKeys
                     slot: view.slot
@@ -1000,21 +813,59 @@ Rectangle {
                     onMoveRequested: (occ, days) => view.moveEvent(occ, D.addDays(new Date(occ.start), days), D.addDays(new Date(occ.end), days))
                     onRenameRequested: (occ, item) => view.startRename(occ, item)
                 }
-                AgendaList {
-                    start: view.rangeStart
-                    items: view.mode === "agenda" ? view.items : []
-                    onEventClicked: (occ, item) => view.openCard(occ, item)
-                    onMoreWanted: if (view.agendaDays < 730) view.agendaDays += 60
+                PlanningView {
+                    id: planningView
+                    shown: view.mode === "planning" && view.visible
+                    selected: view.selectedKeys
+                    tasksRevision: view.tasksRevision
+                    onEventClicked: (occ, item) => { view.select(occ); view.openCard(occ, item) }
+                    onEventToggled: occ => view.toggle(occ)
+                    onMenuRequested: (occ, when, item, x, y) => view.eventMenu(occ, when, !!occ.allDay, item, x, y)
+                    onFreeClicked: (from, to, item) => view.quickAt(from, to, false, item)
+                    onDayWanted: day => view.go("day", day)
+                    onAnswered: occ => view.answer(occ, "ACCEPTED")
+                    onTicked: occ => agenda.tickTask(occ.uid)
                 }
-                AgendaList {
-                    searching: true
-                    start: new Date(2000, 0, 1)
-                    items: view.found
-                    emptyText: plume.t.cal_search_none.replace("%1", view.query.trim())
-                    onEventClicked: (occ, item) => {
-                        view.anchor = new Date(occ.start)
-                        view.openCard(occ, item)
+                ColumnLayout {
+                    spacing: 0
+                    AskBand {
+                        id: askBand
+                        Layout.fillWidth: true
+                        question: view.query
+                        onOpened: (occ, item) => { view.anchor = new Date(occ.start); view.openCard(occ, item) }
                     }
+                    AgendaList {
+                        Layout.fillWidth: true; Layout.fillHeight: true
+                        searching: true
+                        start: new Date(2000, 0, 1)
+                        items: view.found
+                        emptyText: askBand.asks ? "" : plume.t.cal_search_none.replace("%1", view.query.trim())
+                        onEventClicked: (occ, item) => {
+                            view.anchor = new Date(occ.start)
+                            view.openCard(occ, item)
+                        }
+                    }
+                }
+                YearView {
+                    shown: view.mode === "year" && view.visible
+                    year: view.anchor.getFullYear()
+                    onDayWanted: day => view.go("day", day)
+                    onMonthWanted: day => view.go("month", day)
+                }
+                TeamView {
+                    id: teamView
+                    shown: view.mode === "team" && view.visible
+                    day: D.iso(view.anchor)
+                    onStepped: n => view.anchor = D.addDays(view.anchor, n)
+                    onStopped: moving = null
+                    onCreateWanted: (day, min, length, guests) => view.createMeeting(day, min, length, guests)
+                    onMoveWanted: (what, day, min, length) => {
+                        moving = null
+                        const from = new Date(W.date(day).getTime() + min * 60000)
+                        view.go("week", day)
+                        view.moveEvent(what.occ, from, new Date(from.getTime() + length * 60000), false)
+                    }
+                    onProposeWanted: people => view.propose({ way: "vote", guests: people })
                 }
             }
             // several events selected: what can be done with them, without hunting for the keys
@@ -1044,6 +895,78 @@ Rectangle {
                 }
             }
             }
+            ProposePanel {
+                id: proposePanel
+                visible: view.picks !== null
+                Layout.preferredWidth: Math.min(360, view.width * 0.34)
+                Layout.fillHeight: true
+                picks: view.picks || []
+                minutes: view.pickLength
+                shownFrom: view.gridDays[0]
+                onPicksWanted: picks => view.picks = picks
+                onMinutesWanted: minutes => view.pickLength = minutes
+                onClosed: { const to = view.proposeFrom; view.picks = null; view.proposeFrom = ""; if (to) view.openPage(to) }
+                onPageWanted: page => view.openPage(page)
+                onSaid: text => calToast.show(text)
+            }
+            DaySide {
+                visible: view.mode === "day" && view.query.trim().length < 2 && view.picks === null && !side.tray && view.width > 760
+                Layout.preferredWidth: Math.min(330, view.width * 0.32)
+                Layout.fillHeight: true
+                day: view.mode === "day" ? D.iso(view.anchor) : ""
+                now: view.now
+                tasks: view.items.filter(o => o.task)
+                onOpened: (occ, item) => { view.select(occ); view.openCard(occ, item) }
+                onTicked: uid => agenda.tickTask(uid)
+                onFreeClicked: (from, to, item) => view.quickAt(from, to, false, item)
+                onSaid: text => calToast.show(text)
+            }
+            Tray {
+                visible: side.tray && view.picks === null
+                Layout.preferredWidth: Math.min(300, view.width * 0.28)
+                Layout.fillHeight: true
+                tasks: view.toPlace
+                onClosed: view.tray = false
+                onPlaced: list => view.placeTasks(list)
+                onSaid: text => calToast.show(text)
+            }
+            }
+            // the pages: made the first time they are opened, kept after
+            Item {
+                visible: view.page !== ""
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                component Slot: Loader {
+                    property string name
+                    readonly property bool wanted: view.page === name
+                    property bool once: false
+                    onWantedChanged: if (wanted) once = true
+                    anchors.fill: parent
+                    active: once
+                    visible: wanted
+                }
+                Slot { name: "invites"; sourceComponent: InvitesPage { onBack: view.page = ""; onOpened: occ => view.showEvent(occ); onAnswered: (occ, status) => view.answer(occ, status); onReplyWanted: (occ, status) => replyDialog.show(occ, status) } }
+                Slot { name: "polls"; sourceComponent: PollsPage { onBack: view.page = ""; onSaid: text => calToast.show(text); onProposeWanted: form => view.propose(form); onAsk: (t, x, a, d, fn) => view.confirm(t, x, a, d, fn) } }
+                Slot { name: "booking"; sourceComponent: BookingPage { onBack: view.page = ""; onSaid: text => calToast.show(text); onAsk: (t, x, a, d, fn) => view.confirm(t, x, a, d, fn) } }
+                Slot { name: "offers"; sourceComponent: OffersPage { onBack: view.page = ""; onSaid: text => calToast.show(text); onProposeWanted: form => view.propose(form); onAsk: (t, x, a, d, fn) => view.confirm(t, x, a, d, fn) } }
+                Slot { name: "time"; sourceComponent: TimePage { onBack: view.page = ""; onOpened: occ => view.showEvent(occ) } }
+                Slot { name: "trash"; sourceComponent: TrashPage { onBack: view.page = ""; onAsk: (t, x, a, d, fn) => view.confirm(t, x, a, d, fn) } }
+            }
+        }
+    }
+    Connections { target: side.search; function onAccepted() { if (askBand.asks && !askBand.said && !askBand.job) askBand.ask() } }
+    ReplyDialog { id: replyDialog; onAnswered: (occ, status, note, counter) => view.answer(occ, status, note, counter); onClosed: view.regainKeys() }
+    OrnisAdd {
+        id: ornisAdd
+        onSaid: text => calToast.show(text)
+        onClosed: view.regainKeys()
+        onAdded: (list, calendar) => {
+            const label = W.n("addedN", list.length)
+            view.track(label, [], () => { for (const f of list) agenda.save(f) })
+            const cal = agenda.calendars.find(x => x.id === calendar)
+            if (cal && !cal.enabled) agenda.setEnabled(calendar, true)
+            view.go(["week", "day", "month", "planning"].indexOf(view.mode) >= 0 ? view.mode : "week", new Date(list[0].start.length === 10 ? list[0].start + "T00:00" : list[0].start))
+            calToast.show(label, plume.t.undo, () => view.undo(), 8)
         }
     }
 
@@ -1054,7 +977,14 @@ Rectangle {
         onEditRequested: info => view.editEvent(info)
         onDeleteRequested: info => view.deleteEvent(info)
         onDuplicateRequested: info => editor.openDuplicate(info)
-        onPrepareRequested: event => mailView.prep.show(event, null)
+        onAnswered: (occ, status) => view.answer(occ, status)
+        onWordRequested: (occ, status) => replyDialog.show(occ, status)
+        onFindTimeRequested: info => view.findTime(info, card.occ)
+        onOpenRequested: occ => view.showEvent(occ)
+        onAgendaWritten: (info, text) => {
+            view.track(W.t("agendaWritten"), [info.eventId], () => agenda.save({ eventId: info.eventId, calendarId: info.calendarId, rid: info.rid || "", scope: info.recurring && info.rid ? "this" : "all", description: text }))
+            calToast.show(W.t("agendaWritten"), plume.t.undo, () => view.undo(), 8)
+        }
     }
     EventEditor {
         id: editor
@@ -1121,6 +1051,9 @@ Rectangle {
             onTriggered: view.removeSelection()
         }
     }
+    // a task or a card: what it says of itself, and what can be done with it from here
+    property alias taskMenu: taskMenu
+    TaskMenu { id: taskMenu; onPlaced: list => view.placeTasks(list) }
     // the menu of an empty slot: create there, paste there
     OMenu {
         id: slotMenu
@@ -1143,6 +1076,23 @@ Rectangle {
             onTriggered: view.selectAll()
         }
     }
+    // the rest of what Agenda does, from the header
+    OMenu {
+        id: moreMenu
+        OMenuItem { text: W.t("offerTitle"); hint: "P"; iconName: "link"; onTriggered: view.propose() }
+        OMenuItem { text: W.t("findTime"); hint: "E"; iconName: "people"; onTriggered: view.go("team") }
+        OMenuItem { text: W.t("typicalWeek"); iconName: "repeat"; visible: agenda.defaultCalendar > 0; height: visible ? implicitHeight : 0
+                    onTriggered: { agenda.loadWeeks(); if (view.mode !== "week") view.go("week"); weeksMenu.x = moreMenu.x; weeksMenu.y = moreMenu.y; weeksMenu.open() } }
+        OMenuItem { visible: mailornis.ready; height: visible ? implicitHeight : 0; text: W.t("addOrnis"); iconName: "ornis"; onTriggered: view.addWithOrnis("") }
+        OMenuItem { text: W.t("offersTitle"); iconName: "send"; visible: agenda.web.open; height: visible ? implicitHeight : 0; onTriggered: view.openPage("offers") }
+        OMenuItem { text: W.t("whereTime"); iconName: "history"; onTriggered: view.openPage("time") }
+        OMenuItem { text: W.t("otherZone"); iconName: "globe"; onTriggered: { zones.x = moreMenu.x; zones.y = moreMenu.y; zones.open() } }
+        OMenuItem { text: W.t("weekends"); iconName: view.weekends ? "check" : ""; onTriggered: agenda.web.setSetting("showWeekends", !view.weekends) }
+        OMenuItem { text: W.t("horizonShown"); iconName: agenda.web.prefs.horizon !== false ? "check" : ""; onTriggered: agenda.web.setPref("horizon", agenda.web.prefs.horizon === false) }
+        OMenuItem { text: W.t("undo"); hint: view.k("Ctrl+Z"); iconName: "restore"; enabled: view.history.length > 0; opacity: enabled ? 1 : 0.45; onTriggered: view.undo() }
+        OMenuItem { text: W.t("settings"); iconName: "settings"; onTriggered: plume.openSettings("calendar") }
+    }
+    ZonePick { id: zones; none: true; value: agenda.web.prefs.zone2 || ""; onPicked: zone => agenda.web.setPref("zone2", zone) }
     // the title typed over the event (double click, F2): Entrée keeps it, Échap leaves it
     Popup {
         id: renamer
@@ -1230,43 +1180,75 @@ Rectangle {
     }
     ChoiceDialog { id: choice }
     ScopeDialog { id: scope }
-    CalendarDialog { id: calDialog }
+    CalendarDialog { id: calDialog; onMade: (id, name) => calToast.show(W.t("calMade", { n: name }), W.t("share"), () => view.shareCalendar(id), 8); onFollowWanted: followDialog.show(""); onClosed: view.regainKeys() }
+    ShareDialog { id: shareDialog; onSaid: text => calToast.show(text); onClosed: view.regainKeys() }
+    CalSettings { id: calSettings; onClosed: view.regainKeys() }
+    FollowDialog {
+        id: followDialog
+        onSaid: text => calToast.show(text)
+        onImportWanted: importDialog.show([], 0)
+        onDropWanted: id => { const cal = agenda.calendars.find(c => c.id === id); if (cal) { agenda.deleteCalendar(id); calToast.show(W.t("unfollowed", { n: cal.name })) } }
+        onClosed: view.regainKeys()
+    }
+    ImportDialog {
+        id: importDialog
+        onFinished: (n, k, day) => {
+            view.remember(W.n("importedN", n), () => agenda.web.undoImport(), () => agenda.web.redoImport())
+            calToast.show(W.n("importedN", n), plume.t.undo, () => view.undo(), 10)
+            if (day) view.go(["day", "week", "month", "planning"].indexOf(view.mode) >= 0 ? view.mode : "week", day)
+        }
+        onClosed: view.regainKeys()
+    }
+    FileDialog { id: exportTo; property int calendarId: 0; fileMode: FileDialog.SaveFile; defaultSuffix: "ics"; nameFilters: ["iCalendar (*.ics)"]; onAccepted: agenda.web.exportCalendars([calendarId], String(selectedFile)) }
+    Connections { target: agenda.web; function onDone(what, data) { if (what === "export" && view.visible) calToast.show(W.n("exportedN", 1)) } }
+    function shareCalendar(id) { const cal = agenda.calendars.find(c => c.id === id); if (cal) shareDialog.show(cal) }
+    // only this one, and back as they were
+    function showOnly(cal) {
+        const was = agenda.calendars.filter(c => !c.behalf).map(c => [c.id, c.enabled])
+        was.forEach(x => { if (x[1] !== (x[0] === cal.id)) agenda.setEnabled(x[0], x[0] === cal.id) })
+        calToast.show(W.t("onlyThis", { n: cal.name }), W.t("putAllBack"), () => was.forEach(x => agenda.setEnabled(x[0], x[1])), 8)
+    }
+    OMenu {
+        id: tasksMenu
+        property var lists: []
+        heading: W.t("tasksLists")
+        Repeater {
+            model: tasksMenu.lists.filter(l => !l.board)
+            OMenuItem { required property var modelData; text: modelData.name; dot: Colors.display(modelData.color, theme.dark); switchable: true; on: modelData.shown; onTriggered: { agenda.showTaskList(modelData.href, !modelData.shown); tasksMenu.lists = agenda.taskLists() } }
+        }
+        OMenuItem { text: W.t("kanbanCards"); iconName: "kanban"; switchable: true; on: agenda.web.prefs.cards !== false; onTriggered: agenda.web.setPref("cards", agenda.web.prefs.cards === false) }
+        OMenuItem { text: W.t("openTasks"); iconName: "done"; onTriggered: agenda.openTask("") }
+    }
     OMenu {
         id: calMenu
-        heading: view.menuCalendar.name || ""
+        readonly property var cal: view.menuCalendar
+        readonly property bool own: !cal.shared && !cal.followed
+        readonly property var group: agenda.calendars.filter(c => !c.behalf && c.shared === cal.shared && c.followed === cal.followed)
+        readonly property int place: group.findIndex(c => c.id === cal.id)
+        heading: cal.name || ""
+        OMenuItem { text: W.t("showOnly"); iconName: "eye"; visible: !calMenu.cal.behalf; height: visible ? implicitHeight : 0; onTriggered: view.showOnly(calMenu.cal) }
         OMenuItem {
-            visible: !view.menuCalendar.shared; height: visible ? implicitHeight : 0
-            text: plume.t.cal_edit; iconName: "draft"
-            onTriggered: calDialog.openEdit(view.menuCalendar)
+            visible: !calMenu.cal.readonly && !calMenu.cal.behalf; height: visible ? implicitHeight : 0
+            text: W.t("defaultCal"); iconName: { agenda.web.rev; return agenda.web.newCalendar === calMenu.cal.id ? "check" : "star" }
+            onTriggered: { const uri = agenda.web.uriOf(calMenu.cal.id); agenda.web.setPref("defCal", uri); agenda.web.setPref("lastCal", uri) }
         }
+        OMenuItem { visible: calMenu.own; height: visible ? implicitHeight : 0; text: W.t("share"); iconName: "people"; onTriggered: shareDialog.show(calMenu.cal) }
+        OMenuItem { text: W.t("calSettings"); iconName: "settings"; onTriggered: calSettings.show(calMenu.cal) }
+        OMenuItem { text: W.t("copyDav"); iconName: "link"; onTriggered: { plume.copyText(agenda.web.davOf(calMenu.cal.id)); calToast.show(W.t("davCopied")) } }
         OMenuItem {
-            text: view.menuCalendar.enabled ? plume.t.cal_hide : plume.t.cal_show; iconName: "eye"
-            onTriggered: agenda.setEnabled(view.menuCalendar.id, !view.menuCalendar.enabled)
+            readonly property string source: { agenda.web.rev; return calMenu.cal.followed && calMenu.cal.id ? agenda.web.calendar(calMenu.cal.id).source : "" }
+            visible: source !== ""; height: visible ? implicitHeight : 0
+            text: W.t("copySource"); iconName: "copy"; onTriggered: { plume.copyText(source); calToast.show(W.t("linkCopied")) }
         }
+        OMenuItem { text: W.t("exportIcs"); iconName: "download"; onTriggered: { exportTo.calendarId = calMenu.cal.id; exportTo.currentFile = exportTo.currentFolder + "/" + encodeURIComponent(calMenu.cal.name.replace(/[\\/:*?"<>|]+/g, " ").trim()) + ".ics"; exportTo.open() } }
+        OMenuItem { visible: !calMenu.cal.readonly; height: visible ? implicitHeight : 0; text: W.t("importIn"); iconName: "upload"; onTriggered: importDialog.show([], calMenu.cal.id) }
+        OMenuItem { visible: calMenu.place > 0; height: visible ? implicitHeight : 0; text: W.t("moveUp"); iconName: "chevronUp"; onTriggered: agenda.moveCalendar(calMenu.cal.id, -1) }
+        OMenuItem { visible: calMenu.place >= 0 && calMenu.place < calMenu.group.length - 1; height: visible ? implicitHeight : 0; text: W.t("moveDown"); iconName: "chevronDown"; onTriggered: agenda.moveCalendar(calMenu.cal.id, 1) }
         OMenuItem {
-            text: plume.t.cal_only; iconName: "check"
-            onTriggered: {
-                for (const c of agenda.calendars)
-                    agenda.setEnabled(c.id, c.id === view.menuCalendar.id)
-            }
-        }
-        OMenuItem {
-            visible: !view.menuCalendar.readonly && agenda.calendars.filter(c => !c.readonly).length > 1; height: visible ? implicitHeight : 0
-            text: plume.t.cal_make_default; iconName: "star"
-            onTriggered: plume.setPref("cal_default", view.menuCalendar.id)
-        }
-        OMenuItem {
-            visible: !view.menuCalendar.shared && !view.menuCalendar.followed; height: visible ? implicitHeight : 0
-            text: plume.t.cal_share_cloud; iconName: "people"
-            onTriggered: plume.openCloud("/apps/calendar/")
-        }
-        OMenuItem {
-            visible: !(view.menuCalendar.personal && !view.menuCalendar.shared)
-            height: visible ? implicitHeight : 0
-            danger: true
-            text: !view.menuCalendar.shared && !view.menuCalendar.followed ? plume.t.cal_delete : plume.t.cal_remove
-            iconName: "trash"
-            onTriggered: view.removeCalendar(view.menuCalendar)
+            visible: !calMenu.cal.behalf && !(calMenu.own && agenda.calendars.filter(c => !c.readonly && !c.shared).length < 2); height: visible ? implicitHeight : 0
+            danger: true; iconName: calMenu.own ? "trash" : "close"
+            text: calMenu.own ? W.t("delete") : W.t(calMenu.cal.followed ? "unfollow" : "leaveCal")
+            onTriggered: view.removeCalendar(calMenu.cal)
         }
     }
     Toast { id: calToast; undoKeys: false }
@@ -1279,17 +1261,24 @@ Rectangle {
         }
         function onCalendarRequested(what, value) {
             if (what === "invitations") {
-                view.sideTab = "invitations"
-                view.invitationKind = "new"
+                view.openPage("invites")
+            } else if (["polls", "booking", "offers", "time", "trash"].indexOf(what) >= 0) {
+                view.openPage(what)
+            } else if (what === "import") {
+                importDialog.show([], 0)
+            } else if (what === "weeks") {
+                agenda.loadWeeks()
+                if (view.mode !== "week" || view.page) view.go("week")
+                weeksMenu.x = (view.width - weeksMenu.width) / 2; weeksMenu.y = 72; weeksMenu.open()
             } else if (what === "subscribe") {
-                calDialog.openSubscribe(value)
+                followDialog.show(value)
             } else if (what === "date" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
                 view.anchor = new Date(value + "T00:00")
             } else if (what === "event") {
                 const [id, start, rid] = value.split("|")
                 view.anchor = new Date(start)
-                if (view.mode === "agenda" || view.mode === "month")
-                    view.mode = "week"
+                if (view.mode !== "week" && view.mode !== "day")
+                    view.go("week")
                 Qt.callLater(() => view.openCard({ eventId: parseInt(id), rid: rid || "" }))
             }
         }
@@ -1301,8 +1290,7 @@ Rectangle {
                 editor.fill(e)
         }
         function onImportRequested(path) {
-            const n = agenda.importFile(path)
-            plume.toast(plume.t.imported_events.replace("%1", n))
+            importDialog.show([path], 0)
         }
     }
 }

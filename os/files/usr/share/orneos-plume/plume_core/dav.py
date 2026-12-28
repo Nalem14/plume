@@ -86,6 +86,11 @@ class Client:
             return href
         return urllib.parse.urlsplit(self.root).path + href
 
+    def key(self, href):
+        """The same address however it is written: « tennis-1@club.ics » here, « tennis-1%40club.ics » in the cloud's answers
+        (28/12: compared as they were, an event brought in was there twice)"""
+        return urllib.parse.unquote(self.path(href))
+
     def _xml(self, method, href, body, depth=None):
         headers = {"Content-Type": "application/xml; charset=utf-8"}
         if depth is not None:
@@ -270,9 +275,12 @@ class Client:
         return result
 
     # ---- writing ------------------------------------------------------------------------------------
-    def put(self, href, data, content_type, etag=None):
-        """Create (etag None) or update an object. Returns its new etag ("" when the server sent none)."""
+    def put(self, href, data, content_type, etag=None, quiet=False):
+        """Create (etag None) or update an object. Returns its new etag ("" when the server sent none).
+        quiet: the guests are told nothing."""
         headers = {"Content-Type": content_type}
+        if quiet:
+            headers["X-NC-Scheduling"] = "false"
         if etag:
             headers["If-Match"] = etag
         else:
@@ -297,11 +305,11 @@ class Client:
         return res_headers.get("etag", "")
 
     # ---- calendars themselves ----------------------------------------------------------------------------
-    def make_calendar(self, href, name, color):
-        """A new calendar of events at href (the address is chosen by whoever asks: asked again, it is not made twice)."""
+    def make_calendar(self, href, name, color, tasks=False):
+        """A new calendar of events (and of tasks) at href (the address is chosen by whoever asks: asked again, it is not made twice)."""
         body = (f'<?xml version="1.0" encoding="utf-8"?><c:mkcalendar {XMLNS}><d:set><d:prop>'
                 f'<d:displayname>{escape(name)}</d:displayname><a:calendar-color>{escape(color)}</a:calendar-color>'
-                '<c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>'
+                f'<c:supported-calendar-component-set><c:comp name="VEVENT"/>{'<c:comp name="VTODO"/>' if tasks else ''}</c:supported-calendar-component-set>'
                 '</d:prop></d:set></c:mkcalendar>')
         status, _, _ = self.request("MKCALENDAR", href, body, {"Content-Type": "application/xml; charset=utf-8"})
         if status not in (200, 201):
@@ -319,8 +327,8 @@ class Client:
             raise DavError(status, "MKCOL subscribed")
         return href
 
-    def update_calendar(self, href, name=None, color=None):
-        props = ""
+    def update_calendar(self, href, name=None, color=None, order=None):
+        props = f"<a:calendar-order>{int(order)}</a:calendar-order>" if order is not None else ""
         if name is not None:
             props += f"<d:displayname>{escape(name)}</d:displayname>"
         if color is not None:
@@ -332,8 +340,10 @@ class Client:
         if status not in (200, 207):
             raise DavError(status, "PROPPATCH")
 
-    def delete(self, href, etag=None):
+    def delete(self, href, etag=None, quiet=False):
         headers = {"If-Match": etag} if etag else {}
+        if quiet:
+            headers["X-NC-Scheduling"] = "false"
         status, _, _ = self.request("DELETE", href, None, headers)
         if status not in (200, 204, 404):
             raise DavError(status, "DELETE")
