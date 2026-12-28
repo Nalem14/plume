@@ -78,11 +78,12 @@ class Days:
     def day(self, day):
         return self.by.get(day, [])
 
-    def busy(self, day):
-        """The busy stretches, joined, trips included. Whole days do not count, nor what one only follows"""
+    def busy(self, day, bands=True):
+        """The busy stretches, joined, trips included. Whole days do not count, nor what one only follows; without `bands`, nor what
+        lasts a day or more (a leave from midnight to midnight)"""
         spans = []
         for item in self.day(day):
-            if not takes(item) or item.get("followed") or item["allDay"]:
+            if not takes(item) or item.get("followed") or item["allDay"] or (not bands and band(item)):
                 continue
             a, z = self.within(item, day)
             if self.first(item) == day:
@@ -97,7 +98,8 @@ class Days:
         return out
 
     def load(self, day):
-        return sum(z - a for a, z in self.busy(day))
+        """The minutes taken: a leave of several days fills none of them"""
+        return sum(z - a for a, z in self.busy(day, False))
 
     def free(self, day, least, start, end):
         """What is free between two times, at least `least` minutes; today, only what is to come"""

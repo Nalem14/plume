@@ -91,13 +91,14 @@ Rectangle {
     }
     // offered once, in the week it is about
     readonly property int fullDays: {
-        agenda.web.rev; plume.prefs.cal_calm
+        agenda.web.rev
+        const said = plume.prefs.cal_calm || []
         if (!mailornis.ready || agenda.web.prefs.suggest === false || (mode !== "week" && mode !== "day")) return 0
         const a = D.iso(D.startOfWeek(anchor)), today = D.iso(now)
-        if (W.plus(a, 6) < today || String(plume.prefs.cal_calm || "") === a) return 0
+        if (W.plus(a, 6) < today || said.includes(a)) return 0
         return agenda.web.loads(a, 7).filter(x => x.load >= 390 && x.day >= today).length
     }
-    function hush() { plume.setPref("cal_calm", D.iso(D.startOfWeek(anchor))) }
+    function hush() { plume.setPref("cal_calm", (plume.prefs.cal_calm || []).concat(D.iso(D.startOfWeek(anchor))).slice(-12)) }
     function applyMoves(list) {
         const label = W.t(list.some(m => m.occ.others > 0) ? "adoptedTold" : "adopted")
         track(label, list.map(m => m.occ.eventId), () => {

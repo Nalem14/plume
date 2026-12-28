@@ -712,7 +712,7 @@ Rectangle {
             // our status, as the others see it: chosen here, its message beside
             readonly property var mine: meet.myStatus
             dot: side.statusColor(mine.status)
-            detail: mine.message ? ((mine.icon ? mine.icon + " " : "") + mine.message) : ""
+            detail: mine.message ? ((mine.icon ? mine.icon + " " : "") + mine.message) : meet.together.mine.line || ""
             OMenuItem { text: side.statusLabel("online", account.mine.status); dot: side.statusColor("online"); onTriggered: meet.setMyStatus("online") }
             OMenuItem { text: side.statusLabel("away", account.mine.status); dot: side.statusColor("away"); onTriggered: meet.setMyStatus("away") }
             OMenuItem { text: side.statusLabel("busy", account.mine.status); dot: side.statusColor("busy"); onTriggered: meet.setMyStatus("busy") }
@@ -720,7 +720,7 @@ Rectangle {
             OMenuItem { text: side.statusLabel("invisible", account.mine.status); dot: side.statusColor("invisible"); onTriggered: meet.setMyStatus("invisible") }
             OMenuItem { text: account.mine.message ? (account.mine.icon ? account.mine.icon + " " : "") + account.mine.message : app.t.status_message
                         iconName: "edit"; onTriggered: statusDialog.start() }
-            OMenuItem { text: app.t.tg_absence; iconName: "calendar"; onTriggered: meet.together.want("absence", {}) }
+            OMenuItem { objectName: "menuAbsence"; text: meet.together.mine.line || app.t.tg_absence; iconName: "calendar"; onTriggered: meet.together.want("absence", {}) }
             OMenuItem { text: app.t.open_in_cloud; iconName: "cloud"; onTriggered: app.openCloud("/apps/spreed/") }
         }
     }

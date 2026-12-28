@@ -212,28 +212,50 @@ class Together(QObject):
 
     @Property("QVariantMap", notify=mineChanged)
     def mine(self):
-        """Our absence: {loaded, set, from, to, short, message, other, otherName}."""
+        """Our absence: {loaded, set, line, from, to, short, message, other, otherName}. line: « Absence du 29 décembre au
+        4 janvier », as long as it is not over: the home, the account at the foot of the list and its menu show it."""
         return self._mine
+
+    def _line(self, first, last):
+        today = datetime.date.today().isoformat()
+        if not first or not last or last < today:
+            return ""
+        months, dot = self.app.t["tg_months"].split(","), "." if self.app.lang == "de" else ""
+
+        def day(iso):
+            d = datetime.date.fromisoformat(iso)
+            return f"{d.day}{dot} {months[d.month - 1]}"
+        if first <= today:
+            return self.app.t["tg_mine_today"] if last == today else self.app.t["tg_mine_until"].replace("%1", day(last))
+        return self.app.t["tg_mine_on"].replace("%1", day(first)) if first == last else \
+            self.app.t["tg_mine_from"].replace("%1", day(first)).replace("%2", day(last))
 
     @Slot()
     def loadMine(self):
-        talk = self.library.talk()
-        self._mine = {"loaded": False}
+        """For its dialog: read again, a failure is said."""
+        self._mine = dict(self._mine, loaded=False)
         self.mineChanged.emit()
+        self.readMine(False)
+
+    def readMine(self, quiet=True):
+        talk = self.library.talk()
         if talk is None:
             return
 
         def then(result):
             status, d = result if isinstance(result, tuple) else (0, None)
             if status not in (200, 404):
-                self._trouble(result, "tg_absence_failed")
+                if not quiet:
+                    self._trouble(result, "tg_absence_failed")
                 return
             d = d if status == 200 and isinstance(d, dict) else {}
             today = datetime.date.today().isoformat()
-            self._mine = {"loaded": True, "set": bool(d.get("firstDay")), "from": d.get("firstDay") or today, "to": d.get("lastDay") or today,
+            mine = {"loaded": True, "set": bool(d.get("firstDay")), "line": self._line(d.get("firstDay"), d.get("lastDay")), "from": d.get("firstDay") or today, "to": d.get("lastDay") or today,
                           "short": d.get("status") or "", "message": d.get("message") or "",
                           "other": d.get("replacementUserId") or "", "otherName": d.get("replacementUserDisplayName") or d.get("replacementUserId") or ""}
-            self.mineChanged.emit()
+            if mine != self._mine:                # the same again: what is being typed in the dialog stays
+                self._mine = mine
+                self.mineChanged.emit()
         self.library._bg(talk.my_absence, then)
 
     @Slot(str, str, str, str, str)
@@ -246,6 +268,9 @@ class Together(QObject):
             if isinstance(result, tuple) and result[0] == 200:
                 self.said.emit(self.app.t["tg_absence_saved"])
                 self.saved.emit()
+                self._mine = dict(self._mine, set=True, line=self._line(first, last), short=short.strip(), message=message.strip(), other=other, **{"from": first, "to": last})
+                self.mineChanged.emit()
+                self.readMine()
             else:
                 self._trouble(result, "tg_absence_failed")
         self.library._bg(lambda: talk.set_absence(first, last, short.strip(), message.strip(), other), then)
@@ -260,6 +285,8 @@ class Together(QObject):
             if isinstance(result, tuple) and result[0] in (200, 404):
                 self.said.emit(self.app.t["tg_absence_cleared"])
                 self.saved.emit()
+                self._mine = {"loaded": False}
+                self.mineChanged.emit()
             else:
                 self._trouble(result, "tg_absence_failed")
         self.library._bg(talk.clear_absence, then)

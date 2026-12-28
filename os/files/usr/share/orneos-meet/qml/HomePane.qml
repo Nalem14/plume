@@ -151,6 +151,35 @@ Rectangle {
                 }
             }
 
+            // our absence, announced or running: its days, its words, changed or deleted from here
+            Rectangle {
+                id: gone
+                objectName: "homeAbsence"
+                readonly property var mine: meet.together.mine
+                visible: !!mine.line
+                Layout.fillWidth: true
+                implicitHeight: goneRow.implicitHeight + 20
+                radius: 12
+                color: home.c.saffronTint
+                RowLayout {
+                    id: goneRow
+                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 16; rightMargin: 10 }
+                    spacing: 12
+                    Icon { name: "calendar"; size: 20; color: home.c.text }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: gone.mine.line || ""; font.pixelSize: 14; font.weight: Font.DemiBold; color: home.c.text; wrapMode: Text.Wrap }
+                        Text {
+                            textFormat: Text.PlainText; Layout.fillWidth: true
+                            text: [gone.mine.short, gone.mine.message !== gone.mine.short ? gone.mine.message : ""].filter(x => x).join(" · ").replace(/\s+/g, " ")
+                            visible: text !== ""; font.pixelSize: 13; color: home.c.muted; elide: Text.ElideRight
+                        }
+                    }
+                    OButton { objectName: "homeAbsenceEdit"; text: app.t.edit; onClicked: meet.together.want("absence", {}) }
+                }
+            }
+
             GridLayout {
                 Layout.fillWidth: true
                 columns: home.width > 760 ? 3 : 1

@@ -53,6 +53,8 @@ PREFS = {"mail_advance": True, "mail_confirm": True, "ornis_panel": False,
          # Agenda: the last view shown. Its settings are those of the account (calweb.py), which takes over once what
          # was chosen here before 28/12/2026 (_from_plume): length and reminder of a new event, 5-day week, hours, zoom
          "cal_view": "week", "cal_duration": 60, "cal_reminder": "10", "cal_workweek": False, "cal_work_hours": "", "cal_zoom": 56,
+         # the weeks (their Monday) where Ornis was told not to lighten anything
+         "cal_calm": [],
          # Tâches: the list the last task made from Plume went to (the « Nouvelle tâche » dialog starts there)
          "task_list": ""}
 

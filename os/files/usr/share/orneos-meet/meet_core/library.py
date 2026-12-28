@@ -4970,6 +4970,7 @@ class Library(QObject):
         if talk is None:
             return
         self._last_home = time.time()
+        self.together.readMine()
 
         def work():
             out = {"events": [], "reminders": [], "calendars": self._home.get("calendars") or []}
