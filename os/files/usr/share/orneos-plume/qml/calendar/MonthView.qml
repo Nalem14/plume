@@ -127,7 +127,7 @@ Rectangle {
                 }
             }
         }
-        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: month.c.line }
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: month.c.cellLine }
         Flickable {
             id: scroll
             Layout.fillWidth: true
@@ -161,8 +161,8 @@ Rectangle {
                         onClicked: month.weekWanted(week.monday)
                         background: Rectangle {
                             color: wn.hovered ? month.c.hover : "transparent"
-                            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: month.c.hairline }
-                            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: month.c.hairline }
+                            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: month.c.cellLine }
+                            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: month.c.cellLine }
                         }
                         contentItem: Text {
                             id: number_
@@ -189,8 +189,8 @@ Rectangle {
                             width: month.cellW; height: week.height
                             color: target || picked ? Colors.tint(month.c.action, picked && !target ? (theme.dark ? 0.14 : 0.07) : 0.10)
                                    : inMonth ? "transparent" : month.c.bg
-                            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: month.c.hairline }
-                            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: month.c.hairline }
+                            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: month.c.cellLine }
+                            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: month.c.cellLine }
                             Rectangle {
                                 visible: cell.picked
                                 anchors.fill: parent; anchors.margins: 1

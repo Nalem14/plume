@@ -279,7 +279,7 @@ Rectangle {
                         color: head.today && grid.days > 1 ? (head.hovered ? grid.c.saffronTint : Qt.alpha(grid.c.saffronTint, 0.8))
                              : head.hovered ? grid.c.hover : head.day.getDay() % 6 === 0 ? grid.c.bg : "transparent"
                         topLeftRadius: 0
-                        Rectangle { width: 1; height: parent.height; color: grid.c.hairline }
+                        Rectangle { width: 1; height: parent.height; color: grid.c.cellLine }
                         Rectangle { visible: head.today; anchors.bottom: parent.bottom; width: parent.width; height: 3; color: grid.c.saffron }
                     }
                     contentItem: Item {
@@ -316,7 +316,7 @@ Rectangle {
                 }
             }
         }
-        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: grid.c.line }
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: grid.c.cellLine }
 
         // the band: a click on an empty day creates an all-day event there
         Item {
@@ -347,7 +347,7 @@ Rectangle {
                             grid.menuRequested(null, grid.dayStart(index), true, this, mouse.x, mouse.y)
                     }
                     onDoubleClicked: mouse => { if (mouse.button === Qt.LeftButton) grid.activate(grid.dayStart(index), true) }
-                    Rectangle { width: 1; height: parent.height; color: grid.c.hairline }
+                    Rectangle { width: 1; height: parent.height; color: grid.c.cellLine }
                 }
             }
             // the selected day of the band
@@ -488,7 +488,7 @@ Rectangle {
                 }
             }
         }
-        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: grid.c.line }
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: grid.c.cellLine }
 
         FoldLine { above: true }
         // the hours
@@ -513,7 +513,7 @@ Rectangle {
                         required property int index
                         y: index * grid.hourH
                         width: parent.width; height: grid.hourH
-                        Rectangle { x: grid.gutter; width: parent.width - grid.gutter; height: 1; color: grid.c.hairline; visible: index > 0 }
+                        Rectangle { x: grid.gutter; width: parent.width - grid.gutter; height: 1; color: grid.c.hourLine; visible: index > 0 }
                         Text {
                             textFormat: Text.PlainText
                             visible: index > 0
@@ -560,7 +560,7 @@ Rectangle {
                                 color: grid.c.okTint
                             }
                         }
-                        Rectangle { width: 1; height: parent.height; color: grid.c.hairline }
+                        Rectangle { width: 1; height: parent.height; color: grid.c.cellLine }
                         // a click: an event of the default length; a drag: one that long
                         MouseArea {
                             anchors.fill: parent

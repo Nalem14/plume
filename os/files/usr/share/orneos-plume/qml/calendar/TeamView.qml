@@ -248,7 +248,7 @@ Rectangle {
                             readonly property bool me: modelData.email === ""
                             readonly property string name: me ? W.t("you") : team.nameOf(modelData.email)
                             width: rows.width; height: 58
-                            Rectangle { width: parent.width; height: 1; color: team.c.hairline }
+                            Rectangle { width: parent.width; height: 1; color: team.c.hourLine }
                             HoverHandler { id: over }
                             Face { x: 12; anchors.verticalCenter: parent.verticalCenter; size: 32; name: person.me ? plume.profile.name || "" : person.name; email: person.me ? plume.profile.email || "" : person.modelData.email }
                             Column {
@@ -272,8 +272,8 @@ Rectangle {
                                     required property var modelData
                                     required property int index
                                     x: table.first + index * table.cell; width: table.cell; height: 58
-                                    Rectangle { width: 1; height: parent.height; color: team.c.hairline }
-                                    Repeater { model: table.marks; Rectangle { required property int modelData; x: 4 + (cellBox.width - 8) * team.share(modelData); width: 1; height: cellBox.height; color: team.c.hairline } }
+                                    Rectangle { width: 1; height: parent.height; color: team.c.cellLine }
+                                    Repeater { model: table.marks; Rectangle { required property int modelData; x: 4 + (cellBox.width - 8) * team.share(modelData); width: 1; height: cellBox.height; color: team.c.hourLine } }
                                     // not known to the cloud: said, never guessed
                                     Hatch { visible: cellBox.modelData.state === "unknown"; anchors.fill: parent; anchors.margins: 5; radius: 5; ink: team.c.line; ToolTip.visible: unknownOver.hovered && visible; ToolTip.text: W.t("notShared"); HoverHandler { id: unknownOver } }
                                     Rectangle { visible: cellBox.modelData.state === "reading"; anchors.fill: parent; anchors.margins: 8; radius: 5; color: team.c.hover }
@@ -297,7 +297,7 @@ Rectangle {
                     }
                     Item {
                         width: rows.width; height: 58
-                        Rectangle { width: parent.width; height: 1; color: team.c.hairline }
+                        Rectangle { width: parent.width; height: 1; color: team.c.hourLine }
                         Icon { x: 18; anchors.verticalCenter: parent.verticalCenter; name: "check"; size: 18; color: team.c.okInk }
                         Label { textFormat: Text.PlainText; x: 54; width: table.first - 60; anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.WordWrap; maximumLineCount: 2; text: team.board.waiting ? W.t("askingFree") : team.board.unknown ? team.allFree : W.t("allFree2"); font.weight: Font.Bold; color: team.c.okInk }
                         Repeater {
