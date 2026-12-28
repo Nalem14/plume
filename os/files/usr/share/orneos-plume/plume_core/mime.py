@@ -525,6 +525,32 @@ def conversation(items, dark=False, images=False, lang="fr", labels=None):
             f'{_picture_style(pictures, True)}</style>' + "".join(blocks))
 
 
+PRINT_STYLE = """
+.orneos-print{display:none}
+@media print{.orneos-print{display:block!important}
+  .files .all:not(:checked)~.rest{display:contents!important}.files .more-files{display:none!important}}
+"""
+
+
+def print_head(page, info, labels, lang, whole=False):
+    """The page as it is printed: the subject on top, and for a message alone who wrote it, to whom, when and the
+    names of its files (as Orneos Mail in the browser). Nothing of it shows on screen. whole: a conversation,
+    where each message already has its heading."""
+    esc = html.escape
+    ink = "color:#0F2440;background:#fff"
+    lines = []
+    if not whole:
+        people = lambda l: ", ".join(f"{p['name']} <{p['email']}>" if p.get("name") else p.get("email", "") for p in l or [])
+        lines = [(labels.get("from", ""), people([info["from"]] if info.get("from") else [])), (labels.get("to", ""), people(info.get("to"))),
+                 (labels.get("cc", ""), people(info.get("cc"))), (labels.get("date", ""), _when(info.get("date", ""), lang)),
+                 (labels.get("files", ""), ", ".join(a["name"] for a in info.get("attachments") or []))]
+    head = (f'<div class="orneos-print" style="{ink};font:14px/1.5 sans-serif;margin:0 0 16px;padding:0 0 10px;border-bottom:1px solid #C9D3EC">'
+            f'<div style="{ink};font:700 20px/1.3 sans-serif;margin:0 0 6px">{esc(info.get("subject") or labels.get("no_subject", ""))}</div>'
+            + "".join(f'<div style="{ink}"><b>{esc(k)}</b> {esc(v)}</div>' for k, v in lines if v) + "</div>")
+    # the first </style> is the page's own: the message comes after it
+    return page.replace("</style>", PRINT_STYLE + "</style>" + head, 1)
+
+
 def _untemplate(fragment):
     """A message must not close the shadow root it sits in."""
     return re.sub(r"(?i)</?template\b[^>]*>", "", fragment)
@@ -659,11 +685,22 @@ def quote_header(original, lang):
             "de": f"Am {stamp} schrieb {who}:"}.get(lang, f"On {stamp}, {who} wrote:")
 
 
+# « Re » and « Fwd » as other mail programs write them, the lists of the web (inbox-compose.js RE and FWD): not added twice
+RE_MARKS = ("antw", "atb", "aw", "bls", "odp", "r", "re", "ref", "res", "rif", "sv", "vá", "vs", "ynt", "απ", "σχετ", "השב", "رد", "回复", "回覆")
+FWD_MARKS = ("doorst", "enc", "fs", "fw", "fwd", "i", "i̇lt", "pd", "rv", "továbbítás", "tr", "trs", "vb", "vl", "vs", "wg", "yml", "πρθ", "הועבר",
+             "إعادة توجيه", "轉寄", "转发")
+
+
+def marked(subject, marks):
+    """Whether a subject already starts with one of these marks (« AW: », « Re : », « 回复： »)."""
+    return re.match(r"(?i)^\s*(?:" + "|".join(re.escape(m) for m in marks) + r")\s*[:：]", subject or "") is not None
+
+
 def reply_fields(original, me_addresses, mode, lang):
     """To, Cc, subject and quoted body of a reply ("reply", "all") or a forward ("forward")."""
     subject = original.get("subject", "")
     prefix = {"forward": {"fr": "Tr", "en": "Fwd", "de": "WG"}.get(lang, "Fwd")}.get(mode, "Re")
-    if not re.match(rf"(?i)^\s*{prefix}\s*:", subject):
+    if not marked(subject, FWD_MARKS if mode == "forward" else RE_MARKS):
         subject = f"{prefix}: {subject}"
     to, cc = [], []
     mine = (original.get("from") or {}).get("email", "").lower() in set(me_addresses)

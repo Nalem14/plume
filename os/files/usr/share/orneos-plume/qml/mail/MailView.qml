@@ -1419,6 +1419,14 @@ Rectangle {
         onPrepareRequested: (event, people) => prep.show(event, people)
     }
     ToneSheet { id: toneSheet }
+    // a filter begun from a message, and what the cloud refused: back in its editor, as it was typed
+    FilterEditor { id: filterEditor }
+    QuickEditor { id: quickEditor }
+    Connections {
+        target: mailrules
+        function onFilterWanted(draft) { filterEditor.openFor(draft) }
+        function onRefused(kind, box, draft) { kind === "filter" ? filterEditor.openFor(draft, true) : quickEditor.openFor(box, draft, true) }
+    }
     MeetingPrep {
         id: prep
         onMessageRequested: m => view.showMessage(m)

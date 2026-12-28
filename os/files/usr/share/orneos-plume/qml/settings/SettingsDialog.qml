@@ -20,6 +20,7 @@ Popup {
         { key: "boxes", icon: "inbox", text: plume.t.settings_tab_boxes },
         { key: "reading", icon: "mail", text: plume.t.settings_tab_reading },
         { key: "writing", icon: "edit", text: plume.t.settings_tab_writing },
+        { key: "rules", icon: "filter", text: plume.t.settings_tab_rules },
         { key: "ornis", icon: "ornis", text: OrnisMail.t("setOrnisNav") },
         { key: "privacy", icon: "shield", text: plume.t.settings_tab_privacy }
     ] : calendarShown ? [
@@ -41,6 +42,20 @@ Popup {
         if (section === "add_box")
             addBox.openFor()
     }
+    // asked from here, not from a line: a list read again meanwhile makes its lines anew, and the answer of a line that is
+    // gone does nothing
+    function ask(title, text, button, go) {
+        confirm.ask(title, text, [{ id: "cancel", text: plume.t.cancel }, { id: "go", text: button, kind: "danger" }], go)
+    }
+    function dropBox(box) { ask(plume.t.box_remove_title.replace("%1", box.address), plume.t.box_remove_text, plume.t.box_remove, () => mail.removeBox(box.key)) }
+    function dropRule(rule) { ask(plume.t.rule_delete_title.replace("%1", rule.name), plume.t.rule_delete_text, plume.t.delete, () => mailrules.deleteFilter(rule.id)) }
+    function dropQuick(box, action) {
+        ask(plume.t.quick_delete_title.replace("%1", action.name), box === "orneos" ? plume.t.quick_delete_text : plume.t.quick_delete_here,
+            plume.t.delete, () => mailrules.deleteQuick(box, action.id))
+    }
+    // the filters and the quick actions as the web left them
+    onShownChanged: if (opened && shown === "rules") mailrules.refresh(true)
+    onOpened: if (shown === "rules") mailrules.refresh(true)
     function go(index) { tabKey = tabs[(index + tabs.length) % tabs.length].key }
     onTabChanged: Qt.callLater(() => {                // narrow: the chosen tab scrolled into the row
         const b = tabRow.children[tab]
@@ -389,9 +404,7 @@ Popup {
                                 OButton {
                                     kind: "quiet"; height_: 30; implicitWidth: 30; iconName: "trash"; iconSize: 15; danger: true
                                     tip: plume.t.box_remove
-                                    onClicked: confirm.ask(plume.t.box_remove_title.replace("%1", boxRow.modelData.address), plume.t.box_remove_text,
-                                                           [{ id: "cancel", text: plume.t.cancel }, { id: "go", text: plume.t.box_remove, kind: "danger" }],
-                                                           () => mail.removeBox(boxRow.modelData.key))
+                                    onClicked: dialog.dropBox(boxRow.modelData)
                                 }
                             }
                         }
@@ -402,6 +415,102 @@ Popup {
                         onClicked: addBox.openFor()
                     }
                     Lead { text: plume.t.box_add_hint }
+                    Heading { text: plume.t.sent_copy }
+                    Group {
+                        Option {
+                            objectName: "sentCopy"
+                            label: mail.boxes.length ? mail.boxLabel("orneos") : plume.t.sent_copy_on
+                            hint: plume.t.sent_copy_hint
+                            checked: mail.account.saveSent !== false
+                            onToggled: value => mail.setSaveSent("orneos", value)
+                        }
+                        Repeater {
+                            model: mail.boxes
+                            Option {
+                                required property var modelData
+                                label: mail.boxLabel(modelData.key)
+                                hint: modelData.oauth ? plume.t.sent_copy_kept : ""
+                                checked: modelData.saveSent
+                                onToggled: value => mail.setSaveSent(modelData.key, value)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- Courrier: the filters of the server, the quick actions (mailrules.py) ------------------------------
+            Page {
+                key: "rules"
+                ColumnLayout {
+                    spacing: 12
+                    Heading { text: plume.t.rules; Layout.topMargin: 0 }
+                    Lead { text: plume.t.rules_hint + (mail.boxes.length ? " " + plume.t.rules_here : "") }
+                    Group {
+                        Label_ { visible: mailrules.state === "loading" || (mailrules.state === "ready" && !mailrules.filters.length); hint: mailrules.state === "loading" ? plume.t.rules_loading : plume.t.rules_none }
+                        RowLayout {
+                            visible: mailrules.state === "failed"
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Label_ { label: plume.t.rules_unread }
+                            OButton { height_: 30; iconName: "refresh"; text: plume.t.rules_retry; onClicked: mailrules.refresh(true) }
+                        }
+                        Repeater {
+                            model: mailrules.filters
+                            RowLayout {
+                                id: rule
+                                required property var modelData
+                                required property int index
+                                objectName: "ruleRow"
+                                Layout.fillWidth: true
+                                spacing: 10
+                                OSwitch {
+                                    checked: rule.modelData.enable !== false
+                                    Accessible.name: plume.t.rule_active.replace("%1", rule.modelData.name)
+                                    onToggled: mailrules.enableFilter(rule.modelData.id, checked)
+                                }
+                                Label_ { Layout.leftMargin: 4; opacity: rule.modelData.enable !== false ? 1 : 0.6; label: rule.modelData.name || plume.t.rule_new; hint: rule.modelData.summary }
+                                OButton { visible: rule.index > 0; kind: "quiet"; height_: 30; implicitWidth: 30; iconName: "arrowUp"; iconSize: 14; tip: plume.t.rule_up; onClicked: mailrules.raiseFilter(rule.modelData.id) }
+                                OButton { kind: "quiet"; height_: 30; implicitWidth: 30; iconName: "edit"; iconSize: 15; tip: plume.t.rule_edit; onClicked: ruleEditor.openFor(rule.modelData) }
+                                OButton {
+                                    kind: "quiet"; height_: 30; implicitWidth: 30; iconName: "trash"; iconSize: 15; danger: true; tip: plume.t.delete
+                                    onClicked: dialog.dropRule(rule.modelData)
+                                }
+                            }
+                        }
+                    }
+                    OButton { objectName: "ruleAdd"; enabled: mailrules.state === "ready"; iconName: "plus"; text: plume.t.rule_new; onClicked: ruleEditor.openFor(null) }
+
+                    Heading { text: plume.t.quick }
+                    Lead { text: plume.t.quick_intro + (mail.boxes.length ? " " + plume.t.quick_here : "") }
+                    Group {
+                        id: quickGroup
+                        readonly property var entries: {
+                            let out = []
+                            for (const key of ["orneos"].concat(Array.from(mail.boxes).map(b => b.key)))
+                                out = out.concat(Array.from(mailrules.quick[key] || []).map(a => ({ box: key, action: a })))
+                            return out
+                        }
+                        Label_ { visible: !quickGroup.entries.length; hint: plume.t.quick_none }
+                        Repeater {
+                            model: quickGroup.entries
+                            RowLayout {
+                                id: quickRow
+                                required property var modelData
+                                readonly property var action: modelData.action
+                                objectName: "quickRow"
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Icon { name: "bolt"; size: 17; color: dialog.c.accent }
+                                Label_ { label: quickRow.action.name; hint: quickRow.action.summary + (mail.boxes.length ? "  ·  " + mail.boxLabel(quickRow.modelData.box) : "") }
+                                OButton { kind: "quiet"; height_: 30; implicitWidth: 30; iconName: "edit"; iconSize: 15; tip: plume.t.quick_edit; onClicked: quickEditor.openFor(quickRow.modelData.box, quickRow.action) }
+                                OButton {
+                                    kind: "quiet"; height_: 30; implicitWidth: 30; iconName: "trash"; iconSize: 15; danger: true; tip: plume.t.delete
+                                    onClicked: dialog.dropQuick(quickRow.modelData.box, quickRow.action)
+                                }
+                            }
+                        }
+                    }
+                    OButton { objectName: "quickNew"; iconName: "plus"; text: plume.t.quick_new; onClicked: quickEditor.openFor("orneos", null) }
                 }
             }
 
@@ -428,6 +537,14 @@ Popup {
                             onToggled: value => mail.conversations = value
                         }
                         Line_ {}
+                        Option {
+                            visible: mail.conversations
+                            label: plume.t.pref_thread_oldest
+                            hint: plume.t.pref_thread_oldest_hint
+                            checked: !!plume.prefs.mail_thread_oldest
+                            onToggled: value => { plume.setPref("mail_thread_oldest", value); mail.redraw() }
+                        }
+                        Line_ { visible: mail.conversations }
                         Choice {
                             label: plume.t.pref_read_delay
                             hint: plume.t.pref_read_delay_hint
@@ -669,6 +786,12 @@ Popup {
                     // the senders whose pictures load on their own: one can be taken off
                     Heading { text: plume.t.trusted_senders }
                     Group {
+                        Option {
+                            label: plume.t.pref_images_always
+                            hint: plume.t.pref_images_always_hint
+                            checked: !!plume.prefs.mail_images_always
+                            onToggled: value => { plume.setPref("mail_images_always", value); mail.redraw() }
+                        }
                         Label_ { hint: mail.trustedSenders.length ? plume.t.trusted_senders_hint : plume.t.trusted_none }
                         Repeater {
                             model: mail.trustedSenders
@@ -994,4 +1117,6 @@ Popup {
     ChoiceDialog { id: confirm }
     PromptDialog { id: renamePrompt }
     ToneSheet { id: toneSheet }
+    FilterEditor { id: ruleEditor }
+    QuickEditor { id: quickEditor }
 }

@@ -324,10 +324,12 @@ class MessageList(QAbstractListModel):
 
 class Mail(QObject):
     changed = Signal()
+    boxRemoved = Signal(str)
     currentChanged = Signal()
     reveal = Signal(int)                         # a message to show (opened from a task of Tâches)
     busyChanged = Signal()
     boxesChanged = Signal()
+    cloudSynced = Signal()                       # what is shared with the web was read again (mailrules.py follows)
     setupResult = Signal(bool, str)
     boxResult = Signal(bool, str, str)            # ok, reason, address
     oauthChanged = Signal()                       # the providers Plume can sign in with are known
@@ -480,8 +482,13 @@ class Mail(QObject):
             if account != self._plume.account():
                 return
             changed_address = info["address"].lower() != self._account.get("address", "").lower()
+            waiting = self._store.get("mail_save_sent_wait")
+            if waiting is not None:             # changed here, the cloud does not have it yet
+                info["saveSent"] = bool(waiting)
             self._account = info
             self._store.set("mail_account", info)
+            if ORNEOS in self._boxes:
+                self._boxes[ORNEOS].save_sent = info["saveSent"]
             self._emit_changed()
             if changed_address or not known:
                 self._try_saved_password()
@@ -506,7 +513,7 @@ class Mail(QObject):
                 "address": main.get("emailAddress", "") or self._account.get("address", ""),
                 "login": main.get("imapUser") or main.get("emailAddress", ""), "name": main.get("name", ""),
                 "identities": identities, "signature": main.get("signature") or "",
-                "signatureAbove": bool(main.get("signatureAboveQuote"))}
+                "signatureAbove": bool(main.get("signatureAboveQuote")), "saveSent": main.get("saveSentCopy") is not False}
 
     def _login(self):
         return self._account.get("login") or self._account.get("address", "")
@@ -608,7 +615,8 @@ class Mail(QObject):
     def _start(self, password):
         if ORNEOS in self._boxes:
             self._stop_box(ORNEOS)
-        box = Box(ORNEOS, self._account.get("address", ""), self._login(), name=self._account.get("name", ""))
+        box = Box(ORNEOS, self._account.get("address", ""), self._login(), name=self._account.get("name", ""),
+                  save_sent=self._account.get("saveSent", True))
         box.password = password
         box.status = "ready"
         self._boxes[ORNEOS] = box
@@ -752,8 +760,33 @@ class Mail(QObject):
             out.append({"key": config["key"], "address": config["address"], "name": config.get("name", ""),
                         "label": config.get("label", ""),
                         "imapHost": (config.get("imap") or {}).get("host", ""), "oauth": config.get("oauth", ""),
-                        "status": box.status if box else "connecting"})
+                        "saveSent": config.get("saveSent", True), "status": box.status if box else "connecting"})
         return out
+
+    @Slot(str, bool)
+    def setSaveSent(self, key, on):
+        """« Garder une copie des messages envoyés » of a box: at once for what leaves from now on. The Orneos box: the
+        setting of the web too, told to the cloud now or as soon as it answers."""
+        if key != ORNEOS:
+            self._save_configs([dict(c, saveSent=bool(on)) if c["key"] == key else c for c in self._configs()])
+        else:
+            self._account = dict(self._account, saveSent=bool(on))
+            self._store.set("mail_account", self._account)
+            self._store.set("mail_save_sent_wait", bool(on))
+            self._push_save_sent()
+            self._emit_changed()
+        if key in self._boxes:
+            self._boxes[key].save_sent = bool(on)
+
+    def _push_save_sent(self):
+        on, account_id = self._store.get("mail_save_sent_wait"), self._cloud_account_id()
+        if on is None or not account_id:
+            return
+
+        def then(done):
+            if done and self._store.get("mail_save_sent_wait") == on:
+                self._store.set("mail_save_sent_wait", None)
+        self._cloud(lambda account: cloudmail.set_save_sent(account, account_id, on), then)
 
     @Slot(str, result=str)
     def providerNote(self, address):
@@ -1004,6 +1037,7 @@ class Mail(QObject):
         self._stop_box(key)
         secrets.forget(config["address"])
         oauth.forget(config["address"])
+        self.boxRemoved.emit(key)
         if self._box_key(self._folder_id) == key or (self._folder_id == -2 and len(self._configs()) == 1):
             self._folder_id = self._inbox_id(ORNEOS)
             self._current, self._current_raw, self._current_thread = {}, None, None
@@ -1659,6 +1693,8 @@ class Mail(QObject):
             self.notice(fresh, usual) if self.notice else usual()
         self._run.emit(show)
 
+    role_order = ROLE_ORDER
+    custom_labels = None    # mailrules.py: the keywords of the tags made on the web
     notice = None       # mailornis.py: with the aid « notify », Ornis says what each message asks (else the usual one)
 
     def notify_lines(self, lines):
@@ -2430,7 +2466,8 @@ class Mail(QObject):
     def _labels(self):
         t = self._plume.t
         return {"reply": t["reply"], "all": t["reply_all"], "forward": t["forward"], "to": t["to_label"],
-                "cc": t["cc_label"], "bcc": t["bcc_label"], "reply_to": t["reply_to_label"], "quote": t["quote_show"], "more_files": t["files_more"]}
+                "cc": t["cc_label"], "bcc": t["bcc_label"], "reply_to": t["reply_to_label"], "quote": t["quote_show"], "more_files": t["files_more"],
+                "from": t["print_from"], "date": t["print_date"], "files": t["print_files"], "no_subject": t["subject_empty"]}
 
     def _show(self, message_id, raw, images=None, partial=False):
         """partial: only the opened message is here yet; the others are their line of the list, folded."""
@@ -2445,6 +2482,9 @@ class Mail(QObject):
             senders = [m["from_email"] for m in thread[0]] if thread else [sender]
             others = [s for s in senders if s and s.lower() not in self._me()]
             allowed = all(self._trusted(s) for s in others)
+            # « Toujours afficher les images » (as on the web, Mail 6.0): never in the junk folder
+            if self._plume.prefs.get("mail_images_always") and row and row["role"] != "junk":
+                allowed = True
         else:
             allowed = images
         known = {"messageId": message_id, "loading": False, "flagged": bool(row["flagged"]) if row else False,
@@ -2454,6 +2494,7 @@ class Mail(QObject):
                  "count": 1, "tags": self._tags_of(self.threadIds(message_id))}
         unsubscribed = (self._store.get("unsubscribed", {}) or {}).get(sender.lower())
         dark, me, lang, labels, me_label = self._theme.dark, self._me(), self._plume.lang, self._labels(), self._plume.t["me"]
+        oldest = bool(self._plume.prefs.get("mail_thread_oldest"))
         self._shown_seq += 1
         seq = self._shown_seq
         memo = self._read_memo
@@ -2494,7 +2535,8 @@ class Mail(QObject):
                     items.append({"id": m["id"], "info": one, "mine": mine, "unread": m["unread"],
                                   "open": here or (not partial and (index == 0 or m["unread"]))})
                 if len(items) > 1:
-                    info["html"] = mime.conversation(items, dark=dark, images=allowed, lang=lang, labels=labels)
+                    # only the order on the page: everything else here counts on « newest first »
+                    info["html"] = mime.conversation(list(reversed(items)) if oldest else items, dark=dark, images=allowed, lang=lang, labels=labels)
                     info["remote"] = sum(i["info"].get("remote", 0) for i in items)
                     info["count"] = len(items)
                     info["participants"] = self._participants(items, me_label)
@@ -2503,6 +2545,8 @@ class Mail(QObject):
                     else:
                         info["threadText"] = mime.thread_text(list(reversed(items)))
                         info["members"] = [self._member(m, i) for i in reversed(items) for m in members if m["id"] == i["id"]]
+            if info.get("html"):
+                info["html"] = mime.print_head(info["html"], info, labels, lang, whole=info.get("count", 1) > 1)
             info.pop("fragment", None)          # the page has them: QML gets the page only
             info.pop("pictures", None)
             return info
@@ -2547,6 +2591,12 @@ class Mail(QObject):
                 seen.add(label.lower())
                 names.append(label)
         return names
+
+    @Slot()
+    def redraw(self):
+        """A reading preference changed (pictures, order of a conversation): the open message is drawn again."""
+        if self._current_raw:
+            self._show(self._current["messageId"], self._current_raw)
 
     @Slot(bool)
     def showImages(self, always):
@@ -2631,6 +2681,8 @@ class Mail(QObject):
         changed. Only the Orneos box: external boxes keep all this on this computer."""
         if ORNEOS not in self._boxes:
             return
+        self._push_save_sent()
+        self.cloudSynced.emit()
         owner = self._owner()
         pending = [dict(i) for i in self._followups() if i["box"] == ORNEOS and i.get("owner", owner) == owner and not i.get("synced")]
         local_templates = self._local_templates()
@@ -3099,6 +3151,7 @@ class Mail(QObject):
             tags &= set(r["tags"] or [])
         boxes, roles = {r["box"] for r in rows}, {r["where"] for r in rows}
         return {"seen": all(r["seen"] for r in rows), "flagged": all(r["flagged"] for r in rows), "tags": sorted(tags),
+                "tagged": any(r["tags"] for r in rows),
                 "box": boxes.pop() if len(boxes) == 1 else "", "role": roles.pop() if len(roles) == 1 else ""}
 
     @Slot("QVariantList", bool)
@@ -3127,6 +3180,34 @@ class Mail(QObject):
             words = words | {keyword} if on else words - {keyword}
             self._store.execute("UPDATE messages SET tags = ? WHERE id = ?",
                                 (" ".join(t for t in imap.TAGS if t in words), r["id"]))
+        self._tags_shown(rows)
+        self._write_flag(rows, keyword if on or number != 1 else " ".join((keyword,) + imap.IMPORTANT_ALIASES), on)
+        if keyword == imap.TAGS[3]:
+            self._to_do(rows, on)
+
+    @Slot("QVariantList")
+    def clearTags(self, leads):
+        """« Retirer toutes les étiquettes » of these lines: those Plume shows, and those made on the web"""
+        self._clear_tags(self._lines(leads.toVariant() if hasattr(leads, "toVariant") else leads))
+        self._plume.toast.emit(self._plume.t["tags_removed"])
+
+    def _clear_tags(self, ids, important=True):
+        gone = list(imap.TAGS if important else imap.TAGS[1:])
+        rows = self._rows(ids)
+        to_do = [r for r in rows if imap.TAGS[3] in (r["tags"] or "").split()]
+        for r in rows:
+            self._store.execute("UPDATE messages SET tags = ? WHERE id = ?",
+                                (" ".join(t for t in (r["tags"] or "").split() if t not in gone), r["id"]))
+        self._tags_shown(rows)
+        if important:
+            gone += imap.IMPORTANT_ALIASES
+        custom = [w for w in (self.custom_labels() if self.custom_labels else []) if re.fullmatch(r'[^\s(){%*"\\\]]+', w)]
+        for box in {r["box"] for r in rows}:        # those of the web only exist in the Orneos box
+            self._write_flag([r for r in rows if r["box"] == box], " ".join(gone + (custom if box == ORNEOS else [])), False)
+        if to_do:
+            self._to_do(to_do, False)
+
+    def _tags_shown(self, rows):
         if self._folder_id <= TAG_FOLDER:
             self._reload_list()
         else:
@@ -3139,9 +3220,6 @@ class Mail(QObject):
             self._current = dict(self._current, tags=self._tags_of(self.threadIds(opened)))
             self.currentChanged.emit()
         self._emit_changed()
-        self._write_flag(rows, keyword if on or number != 1 else " ".join((keyword,) + imap.IMPORTANT_ALIASES), on)
-        if keyword == imap.TAGS[3]:
-            self._to_do(rows, on)
 
     def _to_do(self, rows, on):
         """« À faire » on a conversation: a task in Tâches at once (the cloud makes it, linked to the latest
@@ -3426,7 +3504,7 @@ class Mail(QObject):
             cloud_list = [e for e in self._store.get("mail_always_archive_cloud", []) or [] if e != email] + ([email] if on else [])
             self._store.set("mail_always_archive_cloud", cloud_list)
             label = self._plume.t["clean_always"]
-            self._cloud(lambda account: cloudmail.set_always(account, account_id, email, on, archive["path"], label))
+            self._cloud(lambda account: cloudmail.set_always(account, account_id, email, on, imap.imap_utf7_decode(archive["path"]), label))
         if on:
             ids = [r["id"] for r in self._inbox_of(email)]
             if ids:
@@ -4125,6 +4203,9 @@ class Mail(QObject):
             return True
         timer = QTimer(self)
         timer.setSingleShot(True)
+        # Qt's usual timers fire up to 5 % early (0.3 s): _flush then found nothing due, and the message stayed in the
+        # outbox until something else happened in the mailbox (28/12: one in five)
+        timer.setTimerType(Qt.PreciseTimer)
         timer.timeout.connect(lambda: (self._send_timers.pop(op["id"], None), self._flush(key)))
         self._send_timers[op["id"]] = timer
         timer.start(UNDO_MS)

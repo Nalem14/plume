@@ -110,6 +110,6 @@ function alarmText(a, allDay) {
     return s + (e.action === "EMAIL" ? ", " + t("byEmailLow") : e.action === "AUDIO" ? ", " + t("bySoundLow") : "")
 }
 var PALETTE = ["#4F72E8", "#2F9D86", "#B0559D", "#3A93B5", "#F0A202", "#D9512F", "#7A5CC7", "#5B8C2A", "#C2477F", "#8A6B52", "#5E7187", "#1F5FD0"]
-var KIND_ICON = { note: "note", mail: "mail", task: "done", card: "kanban", file: "document", meet: "video", event: "calendar", contact: "user" }
+var KIND_ICON = { note: "note", mail: "mail", task: "done", card: "kanban", file: "document", meet: "meet", event: "calendar", contact: "user" }
 function mailto(to, subject, body) { return "mailto:" + to.map(encodeURIComponent).join(",") + "?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(body) }
 function route(place) { return /^https?:\/\//.test(place) ? place : "https://www.openstreetmap.org/search?query=" + encodeURIComponent(place) }

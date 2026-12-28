@@ -182,7 +182,7 @@ Rectangle {
                 visible: offer.way === "vote"
                 Layout.fillWidth: true
                 spacing: 4
-                Label { text: W.t("pollWord"); font.pixelSize: 13; font.weight: Font.DemiBold; color: offer.c.muted }
+                Label { textFormat: Text.PlainText; text: W.t("pollWord"); font.pixelSize: 13; font.weight: Font.DemiBold; color: offer.c.muted }
                 OTextArea { id: note; Layout.fillWidth: true; Layout.preferredHeight: 62; placeholderText: W.t("pollWordPh"); Accessible.name: W.t("pollWord") }
             }
             ColumnLayout {
@@ -200,8 +200,8 @@ Rectangle {
                         Face { size: 28; name: asked.modelData.name || asked.modelData.email; email: asked.modelData.email }
                         Column {
                             Layout.fillWidth: true
-                            Label { width: parent.width; text: asked.modelData.name || asked.modelData.email; wrapMode: Text.NoWrap; elide: Text.ElideRight }
-                            Label { width: parent.width; visible: text !== ""; font.pixelSize: 12; wrapMode: Text.NoWrap; elide: Text.ElideRight; color: asked.free.bad ? offer.c.danger : offer.c.muted; text: asked.free.text || (asked.modelData.name ? asked.modelData.email : "") }
+                            Label { textFormat: Text.PlainText; width: parent.width; text: asked.modelData.name || asked.modelData.email; wrapMode: Text.NoWrap; elide: Text.ElideRight }
+                            Label { textFormat: Text.PlainText; width: parent.width; visible: text !== ""; font.pixelSize: 12; wrapMode: Text.NoWrap; elide: Text.ElideRight; color: asked.free.bad ? offer.c.danger : offer.c.muted; text: asked.free.text || (asked.modelData.name ? asked.modelData.email : "") }
                         }
                         OButton {
                             readonly property bool on: !!asked.modelData.optional
@@ -221,7 +221,7 @@ Rectangle {
             RowLayout {
                 visible: offer.way === "vote"
                 Layout.fillWidth: true
-                Label { Layout.fillWidth: true; text: W.t("pollTell") }
+                Label { textFormat: Text.PlainText; Layout.fillWidth: true; text: W.t("pollTell") }
                 OSwitch { id: tell; checked: true; Accessible.name: W.t("pollTell") }
             }
             OButton {

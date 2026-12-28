@@ -12,6 +12,7 @@ OMenu {
     property bool seen
     property bool flagged
     property var tags: []
+    property bool tagged                      // a tag on one of the lines at least
     property string box: "orneos"
     property string role
     property var sender: ({})                 // {name, email}, when it is one message
@@ -28,12 +29,15 @@ OMenu {
     heading: many ? plume.t.selected_many.replace("%1", ids.length) : ""
     signal actionRequested(string role)       // archive, trash, junk, inbox, or a folder id
     signal seenToggled(bool seen)
+    readonly property var quick: Array.from(mailrules.quick[box] || []).filter(a => a.steps.length > 0)
+    readonly property string senderEmail: String(sender.email || "").toLowerCase()
     readonly property var c: theme.c
 
     function openFor(info, anchor, px, py) {
         messageId = info.messageId; seen = !!info.seen; flagged = !!info.flagged
         tags = Array.from(info.tags || []); box = info.box === undefined ? "orneos" : info.box; role = info.role || ""
         ids = Array.from(info.ids || [])
+        tagged = info.tagged === undefined ? tags.length > 0 : info.tagged
         sender = info.sender || ({})
         parent = anchor
         x = px; y = py
@@ -89,8 +93,38 @@ OMenu {
                 else
                     mail.setTag(root.messageId, number, add)
                 root.tags = add ? root.tags.concat([number]) : root.tags.filter(n => n !== number)
+                root.tagged = root.tags.length > 0
             }
         }
+    }
+    OMenuItem {
+        visible: root.tagged
+        text: plume.t.tags_clear; iconName: "tagOff"
+        onTriggered: mail.clearTags(root.many ? root.ids : [root.messageId])
+    }
+    Line_ {}
+    // several gestures in one, made here or on the web (mailrules.py)
+    Heading { visible: root.box !== "" && root.quick.length > 0; text: plume.t.quick }
+    Repeater {
+        model: root.role === "drafts" || root.role === "outbox" ? [] : root.quick
+        OMenuItem {
+            required property var modelData
+            objectName: "quickAction"
+            text: modelData.name; iconName: "bolt"
+            onTriggered: {
+                const done = mailrules.run(root.many ? root.ids : [root.messageId], root.box, modelData.id)
+                if (done.unread && !done.role && !root.many)
+                    root.seenToggled(false)
+                if (done.role)
+                    root.actionRequested(done.role)
+            }
+        }
+    }
+    OMenuItem { text: plume.t.quick_manage; iconName: "bolt"; onTriggered: plume.openSettings("rules") }
+    OMenuItem {
+        visible: !root.many && root.box === "orneos" && root.senderEmail !== "" && !OrnisMail.mine(root.senderEmail)
+        text: plume.t.rule_create; iconName: "filter"
+        onTriggered: mailrules.filterFor(root.senderEmail, root.sender.name || "")
     }
     Line_ {}
     OMenuItem { visible: root.full && root.role !== "archive"; text: plume.t.archive; iconName: "archive"; onTriggered: root.actionRequested("archive") }

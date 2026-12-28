@@ -154,10 +154,11 @@ class Days:
         return sorted(out, key=lambda o: o["a"])
 
     # ---- the planning: a day at a time, with what is free between -----------------------------------------
-    def rows(self, day, start, length):
-        """[{kind: all | task | now | event | gap, …}] of a day; [] when nothing stands on it (today always has its line)"""
+    def rows(self, day, start, length, tasks=()):
+        """[{kind: all | task | now | event | gap, …}] of a day; [] when nothing stands on it (today always has its line).
+        tasks: [(minute, or -1 without an hour, task)], in the same order of the day as the events: the line of now goes between both"""
         items = self.day(day)
-        if not items and day != self.today:
+        if not items and not tasks and day != self.today:
             return []
         out, told = [], day != self.today
         at = self.now_min if day == self.today else start
@@ -165,12 +166,15 @@ class Days:
             k = gap(self.first(item), day) + 1
             n = gap(self.first(item), self.last(item)) + 1
             out.append({"kind": "all", "item": item, "n": k if n > 1 else 0, "of": n})
-        timed = sorted((i for i in items if not band(i)), key=lambda i: self.within(i, day))
-        for item in timed:
-            a, z = self.within(item, day)
+        out += [{"kind": "task", "item": task, "from": -1} for m, task in tasks if m < 0]
+        timed = [(*self.within(i, day), i, False) for i in items if not band(i)] + [(m, m, task, True) for m, task in tasks if m >= 0]
+        for a, z, item, task in sorted(timed, key=lambda t: (t[0], t[3], t[1])):   # at the same minute, the event first
             if not told and a > self.now_min:
                 out.append({"kind": "now"})
                 told = True
+            if task:
+                out.append({"kind": "task", "item": item, "from": a})
+                continue
             room = a - item.get("travel", 0) - at
             if takes(item):
                 if room >= 45 and day >= self.today:

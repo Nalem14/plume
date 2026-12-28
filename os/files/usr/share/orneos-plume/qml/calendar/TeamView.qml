@@ -220,6 +220,7 @@ Rectangle {
                                     onClicked: { team.wantedDay = dayHead.modelData; if (team.pick && team.pick.day !== dayHead.modelData) team.pick = null }
                                     background: Rectangle { radius: 6; color: dayHead.on ? team.c.tint : dayName.hovered ? team.c.hover : "transparent"; border.width: dayName.visualFocus ? 2 : 0; border.color: team.c.saffron }
                                     contentItem: Label {
+                                        textFormat: Text.PlainText
                                         leftPadding: 6; verticalAlignment: Text.AlignVCenter
                                         text: D.capitalize(W.fmt(dayHead.modelData, table.cell < 100 ? "ddd d" : "dddd d"))
                                         font.pixelSize: 13; font.weight: Font.DemiBold
@@ -229,6 +230,7 @@ Rectangle {
                                 Repeater {
                                     model: table.marks
                                     Label {
+                                        textFormat: Text.PlainText
                                         required property int modelData
                                         x: 4 + (dayHead.width - 8) * team.share(modelData) - width / 2; y: 40
                                         text: modelData / 60
@@ -375,8 +377,8 @@ Rectangle {
                     RowLayout {
                         width: parent.width
                         spacing: 10
-                        Label { Layout.fillWidth: true; text: team.hoursDay ? D.capitalize(W.dl(team.hoursDay)) : ""; font.pixelSize: 16; font.weight: Font.Bold }
-                        Label { text: W.t("startsAt"); color: team.c.muted }
+                        Label { textFormat: Text.PlainText; Layout.fillWidth: true; text: team.hoursDay ? D.capitalize(W.dl(team.hoursDay)) : ""; font.pixelSize: 16; font.weight: Font.Bold }
+                        Label { textFormat: Text.PlainText; text: W.t("startsAt"); color: team.c.muted }
                         TimeField {
                             id: startField
                             readonly property string told: team.chosen ? String(Math.floor(team.chosen.min / 60)).padStart(2, "0") + ":" + String(team.chosen.min % 60).padStart(2, "0") : ""
@@ -411,8 +413,8 @@ Rectangle {
                             }
                         }
                     }
-                    Label { visible: hours.starts.length === 0; width: parent.width; wrapMode: Text.WordWrap; color: team.c.muted; text: W.t(team.board.waiting ? "askingFree" : "noStart") }
-                    Label { visible: team.notFree.length > 0; width: parent.width; wrapMode: Text.WordWrap; font.weight: Font.DemiBold; color: team.c.danger; text: W.t("notFreeThen", { n: W.list(team.notFree) }) }
+                    Label { textFormat: Text.PlainText; visible: hours.starts.length === 0; width: parent.width; wrapMode: Text.WordWrap; color: team.c.muted; text: W.t(team.board.waiting ? "askingFree" : "noStart") }
+                    Label { textFormat: Text.PlainText; visible: team.notFree.length > 0; width: parent.width; wrapMode: Text.WordWrap; font.weight: Font.DemiBold; color: team.c.danger; text: W.t("notFreeThen", { n: W.list(team.notFree) }) }
                 }
             }
             Flow {

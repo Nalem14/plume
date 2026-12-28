@@ -138,15 +138,15 @@ Rectangle {
             Icon { anchors.centerIn: parent; name: "plume"; size: 22; color: "#FFFFFF" }
         }
         Item { width: 1; height: rail.gap === 6 ? 12 : 4 }
-        RailButton { module: "mail"; iconName: "mail"; text: plume.t.mail; badge: mail.state === "ready" ? mail.inboxUnseen : plume.unread }
+        RailButton { module: "mail"; iconName: "mail-app"; text: plume.t.mail; badge: mail.state === "ready" ? mail.inboxUnseen : plume.unread }
         RailButton { module: "calendar"; iconName: "agenda"; text: plume.t.calendar; badge: agenda.pending }
         RailButton { module: "contacts"; iconName: "contacts"; text: plume.t.contacts }
-        RailButton { visible: plume.modules.indexOf(module) >= 0; module: "meet"; iconName: "video"; text: plume.t.meet; badge: suite.badges.meet || 0
+        RailButton { visible: plume.modules.indexOf(module) >= 0; module: "meet"; iconName: "meet"; text: plume.t.meet; badge: suite.badges.meet || 0
                      live: !!suite.call.active
                      ToolTip.visible: live && hovered; ToolTip.delay: 300
                      ToolTip.text: (suite.call.label + " · " + suite.call.name).replace(/&/g, "&amp;").replace(/</g, "&lt;")
                      Accessible.description: live ? suite.call.label + " · " + suite.call.name : "" }
-        RailButton { visible: plume.modules.indexOf(module) >= 0; module: "notes"; iconName: "note"; text: plume.t.notes }
+        RailButton { visible: plume.modules.indexOf(module) >= 0; module: "notes"; iconName: "notes-app"; text: plume.t.notes }
         RailButton { visible: plume.modules.indexOf(module) >= 0; module: "tasks"; iconName: "checklist"; text: plume.t.tasks; badge: suite.badges.tasks || 0 }
         RailButton { visible: plume.modules.indexOf(module) >= 0; module: "passwords"; iconName: "key"; text: plume.t.passwords_rail; Accessible.name: plume.t.passwords }
         RailButton { visible: plume.modules.indexOf(module) >= 0; module: "ornis"; iconName: "ornis"; text: plume.t.ornis; badge: suite.badges.ornis || 0 }

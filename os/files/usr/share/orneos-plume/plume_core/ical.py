@@ -1344,6 +1344,23 @@ def invitation_text(info):
     return "\n".join(lines)
 
 
+def join(ics, address, name=""):
+    """An invitation passed on to me: I join its guests, to be able to answer (as on the web, Mail 6.0)."""
+    cal = parse(ics)
+    for event in _events(cal):
+        if any(_address(a) == address.lower() for a in _attendees(event)):
+            continue
+        guest = vCalAddress(f"mailto:{address}")
+        guest.params.update({"CN": name or address, "ROLE": "REQ-PARTICIPANT", "PARTSTAT": "NEEDS-ACTION", "RSVP": "TRUE"})
+        event.add("ATTENDEE", guest, encode=0)
+    return cal.to_ical().decode()
+
+
+def forwardable(ics):
+    """False when who organises it refuses that the invitation is passed on."""
+    return not any(str(e.get("X-NC-INVITATION-FORWARDING", "")).upper() == "FALSE" for e in _events(parse(ics)))
+
+
 def stored_copy(ics, client_scheduled=False):
     """The calendar object kept from an invitation: no METHOD (a stored object has none). client_scheduled:
     Plume answers the organizer by mail itself (an address the cloud does not know as mine), so the cloud

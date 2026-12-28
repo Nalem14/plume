@@ -1067,11 +1067,18 @@ class Agenda(QObject):
             "eventId": row["id"] if row is not None else 0,
             "status": stored.get("myStatus", "") if row is not None else info.get("myStatus", ""),
             "outdated": row is not None and info["method"] == "REQUEST" and info["sequence"] < ical.sequence(row["ics"]),
-            "canRespond": info["method"] in ("REQUEST", "ADD") and bool(info.get("myStatus"))
+            "canRespond": info["method"] in ("REQUEST", "ADD") and bool(info.get("myStatus") or stored.get("myStatus"))
                           and info.get("organizer", "") not in self._sync.addresses,
+            # passed on by someone else: I am not on the list, I may join it unless who organises it refuses
+            "joining": self._may_join(ics, info) and not stored.get("myStatus"),
+            "closed": info["method"] == "REQUEST" and not info.get("myStatus") and not ical.forwardable(ics),
             "mine": info.get("organizer", "") in self._sync.addresses,
         })
         return info
+
+    def _may_join(self, ics, info):
+        return (info["method"] == "REQUEST" and not info.get("myStatus") and bool(info.get("organizer"))
+                and info["organizer"] not in self._sync.addresses and bool(self._sync.server_addresses()) and ical.forwardable(ics))
 
     @Slot(str, str)
     def answerInvitation(self, ics, status):
@@ -1080,7 +1087,12 @@ class Agenda(QObject):
         if not info or status not in ("ACCEPTED", "TENTATIVE", "DECLINED"):
             return
         row = self._by_uid(info["uid"])
-        if row is None:
+        if self._may_join(ics, info) and not (row is not None and ical.details(row["ics"], "", self._sync.addresses).get("myStatus")):
+            # from my Orneos address: the cloud tells who organises it. The copy already there keeps what it has.
+            me = sorted(self._sync.server_addresses(), key=lambda a: (not a.endswith("@orneos.eu"), a))[0]
+            joined = ical.join(row["ics"] if row is not None else ics, me)
+            self._keep(joined, ical.invitation(ics, self._sync.addresses) | {"attendees": [{"email": me}]}, status)
+        elif row is None:
             self._keep(ics, info, status)
         else:
             self.respond(row["id"], status)

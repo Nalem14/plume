@@ -488,14 +488,11 @@ class CalWeb(QObject):
         def make():
             days, out, due = self._days(start, n), [], {}
             for task in self._agenda.tasks(start, n) if self._settings["showTasks"] else []:
-                due.setdefault(task["start"][:10], []).append(task)
+                at = -1 if task["allDay"] else int(task["start"][11:13]) * 60 + int(task["start"][14:16])
+                due.setdefault(task["start"][:10], []).append((at, task))
             for i in range(n):
                 d = calplan.plus(start, i)
-                rows = days.rows(d, self._prefs["from"] * 60, self._prefs["minutes"])
-                for task in due.get(d, []):
-                    at = -1 if task["allDay"] else int(task["start"][11:13]) * 60 + int(task["start"][14:16])
-                    where = next((k for k, r in enumerate(rows) if r["kind"] == "event" and r["from"] > at), len(rows)) if at >= 0 else sum(r["kind"] == "all" for r in rows)
-                    rows.insert(where, {"kind": "task", "item": task, "from": at})
+                rows = days.rows(d, self._prefs["from"] * 60, self._prefs["minutes"], due.get(d, []))
                 if rows:
                     out.append({"day": d, "load": days.load(d), "rows": rows})
             return out

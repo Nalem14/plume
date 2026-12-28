@@ -15,7 +15,7 @@ Rectangle {
     readonly property var info: { agenda.revision; return ics ? agenda.invitation(ics) : ({}) }
     readonly property bool shown: !!info.uid
     readonly property string kind: info.method === "CANCEL" ? "cancel" : info.method === "REPLY" ? "reply"
-                                   : info.sequence > 0 && info.method === "REQUEST" ? "update" : info.canRespond ? "invite" : "info"
+                                   : info.sequence > 0 && info.method === "REQUEST" ? "update" : info.canRespond || info.joining ? "invite" : "info"
     readonly property date start: new Date(info.start || 0)
 
     visible: shown
@@ -125,6 +125,8 @@ Rectangle {
                 : card.kind === "reply" && card.info.replier ? plume.t["invite_replied_" + (card.info.replier.status || "ACCEPTED")]
                       .replace("%1", card.info.replier.name || card.info.replier.email || "")
                 : card.info.mine ? plume.t.invite_mine
+                : card.info.joining ? plume.t.invite_join_in
+                : card.info.closed && !card.info.eventId ? plume.t.invite_closed
                 : card.kind === "info" && card.info.eventId ? plume.t.invite_in_calendar : ""
             wrapMode: Text.Wrap
             font.family: "Schibsted Grotesk"; font.pixelSize: 13
@@ -137,7 +139,7 @@ Rectangle {
             // the answer (current one stands out), as in Invitations
             Repeater {
                 model: card.kind === "invite" || card.kind === "update"
-                       ? (card.info.canRespond && !card.info.outdated ? [["ACCEPTED", plume.t.accept], ["TENTATIVE", plume.t.maybe], ["DECLINED", plume.t.decline]] : []) : []
+                       ? ((card.info.canRespond || card.info.joining) && !card.info.outdated ? [["ACCEPTED", plume.t.accept], ["TENTATIVE", plume.t.maybe], ["DECLINED", plume.t.decline]] : []) : []
                 AbstractButton {
                     id: answer
                     required property var modelData

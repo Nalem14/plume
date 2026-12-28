@@ -130,7 +130,7 @@ Item {
     EmptyState {
         anchors.centerIn: parent
         visible: !app.connected
-        iconName: "video"
+        iconName: "meet"
         title: app.t.signed_out_title
         lead: app.t.signed_out_lead
         actionText: app.t.connect

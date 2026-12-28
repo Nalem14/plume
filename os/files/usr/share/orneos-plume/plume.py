@@ -50,6 +50,7 @@ from plume_core.news import News  # noqa: E402
 from plume_core.promo import Promo  # noqa: E402
 from plume_core.ornis import Ornis  # noqa: E402
 from plume_core.mailornis import MailOrnis  # noqa: E402
+from plume_core.mailrules import MailRules  # noqa: E402
 from plume_core.people import People  # noqa: E402
 from plume_core.richtext import RichText  # noqa: E402
 from spell import Spell, Speller  # noqa: E402
@@ -314,6 +315,7 @@ def main():
     sync.contactsChanged.connect(spell_names)
     ornis = Ornis(plume, store)
     mailornis = MailOrnis(plume, store, mail, agenda, ornis)
+    mailrules = MailRules(plume, store, mail)
     suite = Suite(app, plume, [] if edition else None)
     news = News(plume, edition)
     promo = Promo(plume, edition)
@@ -424,7 +426,7 @@ def main():
     qmlvalue.use(engine)
     # `app` too: the shared components (design/qml-kit) read their texts from it, as in the other apps
     for name, obj in (("plume", plume), ("app", plume), ("theme", theme), ("agenda", agenda), ("people", people), ("mail", mail),
-                      ("rich", rich), ("spell", spell), ("ornis", ornis), ("mailornis", mailornis), ("suite", suite), ("signin", signin), ("updater", updater),
+                      ("rich", rich), ("spell", spell), ("ornis", ornis), ("mailornis", mailornis), ("mailrules", mailrules), ("suite", suite), ("signin", signin), ("updater", updater),
                       ("news", news), ("promo", promo), ("apps", apps)):
         engine.rootContext().setContextProperty(name, obj)
     suite.set_engine(engine)

@@ -1,7 +1,7 @@
 """What the Orneos box shares with Orneos Mail in the browser (the cloud's app inbox), so both show the same:
 the reminders « Me rappeler sans réponse » (and those Ornis sets on its own), the templates (the text blocks of the
-cloud's Mail), the senders whose pictures load on their own, and « Toujours archiver » (a filter of the server: it
-works with Plume closed, on the phone too).
+cloud's Mail), the senders whose pictures load on their own, « Toujours archiver » and every other filter (kept by the
+server: they work with Plume closed, on the phone too), the quick actions, and the copy of what is sent.
 
 Through the cloud with this computer's app password (cloud.rest sends OCS-APIRequest: no CSRF token needed): the
 routes of the cloud's Mail the web page uses too (nextcloud/apps/inbox/js/inbox-api.js; their contract is checked
@@ -153,9 +153,11 @@ def _always_of(filters, email):
 
 def always_archived(account, account_id):
     """The senders the server archives as they come (« Toujours archiver », from here or the web), or None"""
-    filters = _filters(account, account_id)
-    if filters is None:
-        return None
+    found = _filters(account, account_id)
+    return None if found is None else always_of(found)
+
+
+def always_of(filters):
     out = set()
     for f in filters:
         tests = f.get("tests") or []
@@ -187,6 +189,133 @@ def set_always(account, account_id, email, on, archive_name, label="Toujours arc
     else:
         return True
     status, _ = cloud.rest(*account, f"{MAIL}/filter/{int(account_id)}", method="PUT", body={"filters": filters})
+    return _ok(status)
+
+
+# ---- filters: the whole list, as the settings of Orneos Mail (inbox-settings.js › filters) --------------------
+def filters(account, account_id):
+    """The filters of the box, in their order; [] when its filter server was never turned on; None when not read."""
+    status, body = cloud.rest(*account, f"{MAIL}/accounts/{int(account_id)}")
+    acc = _data(body) if _ok(status) else None
+    if not isinstance(acc, dict):
+        return None
+    if not acc.get("sieveEnabled"):
+        return []
+    found = _filters(account, account_id)
+    return None if found is None else in_order(found)
+
+
+def in_order(found):
+    return sorted((f for f in found if isinstance(f, dict)), key=lambda f: int(f.get("priority") or 0))
+
+
+def change_filters(account, account_id, change):
+    """change(filters) → filters, on the list the server has now: what the web added meanwhile is kept, never the
+    list Plume showed. The new list, or None when it could not be read or written."""
+    if not _sieve_ready(account, account_id):
+        return None
+    found = _filters(account, account_id)
+    if found is None:
+        return None
+    wanted = change(in_order(found))
+    status, _ = cloud.rest(*account, f"{MAIL}/filter/{int(account_id)}", method="PUT", body={"filters": wanted})
+    return in_order(wanted) if _ok(status) else None
+
+
+# ---- quick actions (Mail's quick-actions and action-step; inbox-organize.js) ----------------------------------
+# keywords a server puts on messages (forwarded, junk recorded…): the cloud's Mail lists them as tags (inbox.js)
+SYSTEM_KEYWORDS = re.compile(r"^\$?(forwarded|junk|notjunk|nonjunk|junkrecorded|mdnsent|phishing|submitpending|submitted|answered|seen"
+                             r"|flagged|deleted|draft|recent|important|labelimportant)$", re.I)
+
+
+def tags(account):
+    """The tags of the account: [{id, label (the IMAP keyword), name, color}], or None"""
+    status, body = cloud.rest(*account, INBOX + "/state")
+    found = body.get("tags") if _ok(status) and isinstance(body, dict) else None
+    if not isinstance(found, list):
+        return None
+    found = [t for t in found if isinstance(t, dict) and not SYSTEM_KEYWORDS.match(str(t.get("imapLabel") or ""))]
+    return [{"id": int(t["id"]), "label": str(t.get("imapLabel") or ""), "name": str(t.get("displayName") or ""),
+             "color": str(t.get("color") or "")} for t in found if t.get("id") and t.get("imapLabel")]
+
+
+def mailboxes(account, account_id, fresh=False):
+    """The folders as the cloud numbers them: {name (its path, in clear): id}, or None. fresh: read again on the
+    mail server (a folder just made)."""
+    status, body = cloud.rest(*account, f"{MAIL}/mailboxes?accountId={int(account_id)}" + ("&forceSync=true" if fresh else ""))
+    found = _data(body) if _ok(status) else None
+    found = found.get("mailboxes") if isinstance(found, dict) else None
+    if not isinstance(found, list):
+        return None
+    return {str(m["name"]): int(m["databaseId"]) for m in found if isinstance(m, dict) and m.get("databaseId") and m.get("name")}
+
+
+def quick_actions(account, account_id):
+    """[{id, name, steps: [{id, name, tagId, mailboxId}] in their order}] of this box, or None"""
+    status, body = cloud.rest(*account, MAIL + "/quick-actions")
+    found = _data(body) if _ok(status) else None
+    if not isinstance(found, list):
+        return None
+    out = []
+    for a in found:
+        if isinstance(a, dict) and a.get("id") and a.get("accountId") == account_id:
+            steps = sorted((s for s in a.get("actionSteps") or [] if isinstance(s, dict)), key=lambda s: int(s.get("order") or 0))
+            out.append({"id": int(a["id"]), "name": str(a.get("name") or ""),
+                        "steps": [{"id": s.get("id"), "name": str(s.get("name") or ""), "tagId": s.get("tagId"),
+                                   "mailboxId": s.get("mailboxId")} for s in steps]})
+    return out
+
+
+def save_quick_action(account, account_id, action_id, name, steps):
+    """Made (action_id None) or changed; its steps one after the other, their order is the one given: the cloud
+    refuses a step out of order. The id, or None when something was refused."""
+    if action_id is None:
+        status, body = cloud.rest(*account, MAIL + "/quick-actions", method="POST", body={"name": name, "accountId": int(account_id)})
+        made = _data(body) if _ok(status) else None
+        if not isinstance(made, dict) or not made.get("id"):
+            return None
+        action_id = int(made["id"])
+        if _save_steps(account, action_id, [], steps):
+            return action_id
+        delete_quick_action(account, action_id)         # not half of it left in the list
+        return None
+    old = next((a for a in quick_actions(account, account_id) or [] if a["id"] == action_id), None)
+    if old is None:
+        return None
+    if old["name"] != name and not _ok(cloud.rest(*account, f"{MAIL}/quick-actions/{int(action_id)}", method="PUT", body={"name": name})[0]):
+        return None
+    return action_id if _save_steps(account, action_id, old["steps"], steps) else None
+
+
+def _save_steps(account, action_id, before, steps):
+    """A step is only added after all the others: from the first new one on, those that follow are made again."""
+    known, kept = {s["id"] for s in before}, set()
+    for s in steps:
+        if s.get("id") not in known:
+            break
+        kept.add(s["id"])
+    for s in before:
+        if s["id"] not in kept and not _ok(cloud.rest(*account, f"{MAIL}/action-step/{int(s['id'])}", method="DELETE")[0]):
+            return False
+    for order, s in enumerate(steps, start=1):
+        body = {"name": s["name"], "order": order, "tagId": s.get("tagId"), "mailboxId": s.get("mailboxId")}
+        if s.get("id") in kept:
+            status, _ = cloud.rest(*account, f"{MAIL}/action-step/{int(s['id'])}", method="PUT", body=body)
+        else:
+            status, _ = cloud.rest(*account, MAIL + "/action-step", method="POST", body=dict(body, actionId=action_id))
+        if not _ok(status):
+            return False
+    return True
+
+
+def delete_quick_action(account, action_id):
+    status, _ = cloud.rest(*account, f"{MAIL}/quick-actions/{int(action_id)}", method="DELETE")
+    return _ok(status) or status == 404
+
+
+def set_save_sent(account, account_id, on):
+    """« Garder une copie des messages envoyés », the same setting as on the web"""
+    status, _ = cloud.rest(*account, f"{MAIL}/accounts/{int(account_id)}", method="PATCH", body={"saveSentCopy": bool(on)})
     return _ok(status)
 
 

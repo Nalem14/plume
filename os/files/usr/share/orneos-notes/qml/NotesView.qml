@@ -319,7 +319,7 @@ Item {
     EmptyState {
         anchors.fill: parent
         visible: !app.connected
-        iconName: "note"
+        iconName: "notes-app"
         title: app.t.welcome_title
         lead: app.t.welcome_lead
         actionText: app.t.welcome_action

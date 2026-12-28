@@ -23,7 +23,7 @@ import system
 
 MIME = "application/x-orneos-link"
 KINDS = ("mail", "note", "task", "photo", "meet")
-ICONS = {"mail": "mail", "note": "note", "task": "done", "photo": "image", "meet": "video", "card": "kanban"}
+ICONS = {"mail": "mail", "note": "note", "task": "done", "photo": "image", "meet": "meet", "card": "kanban"}
 # a note by its address, the one of the Notes app or ours; « ?at=… »: the line it leads to (« Copier le lien de la ligne »)
 NOTE_PATH = re.compile(r"^https?://[^/]+(?:/index\.php)?/apps/(?:notes/(?:#/)?note|orneos_notes/n)/(\d+)"
                        r"|^https://notes\.orneos\.eu(?:/index\.php)?/n/(\d+)")

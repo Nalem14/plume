@@ -36,7 +36,7 @@ Item {
     EmptyState {
         anchors.fill: parent
         visible: host.elsewhere
-        iconName: ({ notes: "note", tasks: "checklist", passwords: "key", meet: "video", photos: "image" })[host.kind] || "ornis"
+        iconName: ({ notes: "notes-app", tasks: "checklist", passwords: "key", meet: "meet", photos: "image" })[host.kind] || "ornis"
         title: plume.t.elsewhere_title.replace("%1", plume.t[host.kind])
         lead: plume.t.elsewhere_lead.replace("%1", plume.t[host.kind])
         actionText: plume.t.elsewhere_action

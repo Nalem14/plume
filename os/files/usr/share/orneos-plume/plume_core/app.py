@@ -49,7 +49,7 @@ MODULES = ("mail", "calendar", "contacts")
 PREFS = {"mail_advance": True, "mail_confirm": True, "ornis_panel": False,
          # Courrier: seconds before an opened message counts as read (0: at once), a warning when the text speaks
          # of an attachment and there is none
-         "mail_read_delay": 0, "mail_attach_check": True, "mail_smart_from": True, "mail_spell": True, "mail_zoom": 100, "mail_board_folded": False, "mail_letters_open": False, "composer_size": [860, 720],
+         "mail_read_delay": 0, "mail_attach_check": True, "mail_smart_from": True, "mail_images_always": False, "mail_thread_oldest": False, "mail_spell": True, "mail_zoom": 100, "mail_board_folded": False, "mail_letters_open": False, "composer_size": [860, 720],
          # Agenda: the last view shown. Its settings are those of the account (calweb.py), which takes over once what
          # was chosen here before 28/12/2026 (_from_plume): length and reminder of a new event, 5-day week, hours, zoom
          "cal_view": "week", "cal_duration": 60, "cal_reminder": "10", "cal_workweek": False, "cal_work_hours": "", "cal_zoom": 56,
@@ -487,7 +487,7 @@ class Plume(QObject):
         """An event's notes: {text without its orneos:// addresses, links: [{url, title, kind, icon}]}, the links
         shown as such (with the mail's subject) rather than as unreadable addresses."""
         clean, found = links.split_text(text)
-        icons = {"mail": "mail", "note": "note", "task": "checklist", "photo": "image", "meet": "video"}
+        icons = {"mail": "mail", "note": "note", "task": "checklist", "photo": "image", "meet": "meet"}
         out = []
         for url in found:
             d = links.describe(url)
@@ -567,7 +567,7 @@ class Plume(QObject):
         server = self._account[0] if self._account else ""
         items = links.search_all(query, server, limit=4, nearest=self._nearest)
         icons = {"mail": "mail", "event": "calendar", "contact": "contacts", "note": "note",
-                 "task": "checklist", "meet": "video", "password": "key"}
+                 "task": "checklist", "meet": "meet", "password": "key"}
         labels = {k: self._t.get(f"palette_kind_{k}", k) for k in icons}
         for it in items:
             it["icon"] = icons.get(it["kind"], "search")
