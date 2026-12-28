@@ -92,6 +92,12 @@ def _photo_name(contact_id, card_text):
     return f"{contact_id}-{zlib.crc32(card_text.encode()) & 0xffffffff:08x}.jpg"
 
 
+def real_name(name, email):
+    """The name written with an address; "" when it is only the address again (« <ines@x.fr> »)"""
+    name = (name or "").strip()
+    return "" if name.strip("<>\"' ").lower() == (email or "").strip().lower() else name
+
+
 def primary(emails):
     """The address to write to: the one marked preferred, else the first."""
     return next((e["value"] for e in emails if e.get("pref")), emails[0]["value"] if emails else "")
@@ -581,15 +587,13 @@ class People(QObject):
                     if isinstance(person, dict) and person.get("email"):
                         entry = use.setdefault(person["email"].strip().lower(), [0.0, ""])
                         entry[0] += weight
-                        if person.get("name") and not entry[1]:
-                            entry[1] = person["name"]
+                        entry[1] = entry[1] or real_name(person.get("name"), person["email"])
             for r in self._store.query("SELECT m.from_name, m.from_email, m.date_ts FROM messages m JOIN mail_folders f ON f.id = m.folder_id "
                                        "WHERE f.role NOT IN ('sent', 'drafts', 'spam', 'trash') ORDER BY m.date_ts DESC"):
                 if r["from_email"]:
                     entry = use.setdefault(r["from_email"].strip().lower(), [0.0, ""])
                     entry[0] += recent(r["date_ts"])
-                    if r["from_name"] and not entry[1]:
-                        entry[1] = r["from_name"]
+                    entry[1] = entry[1] or real_name(r["from_name"], r["from_email"])
         except Exception:
             pass
         self._usage_at, self._usage_map = now, use

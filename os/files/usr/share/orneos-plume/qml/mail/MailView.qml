@@ -671,9 +671,12 @@ Rectangle {
                         Text {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
-                            text: (parent.shownFolder.unseen === 1 ? plume.t.unread_one + " · "
+                            readonly property int all: parent.shownFolder.total || mail.count
+                            // « En attente de réponse » counts the reminders whose day came, not unread messages
+                            text: (parent.shownFolder.role === "awaiting" ? (parent.shownFolder.unseen > 0 ? plume.t.awaiting_late.replace("%1", parent.shownFolder.unseen) + " · " : "")
+                                   : parent.shownFolder.unseen === 1 ? plume.t.unread_one + " · "
                                    : parent.shownFolder.unseen > 1 ? plume.t.unread.replace("%1", parent.shownFolder.unseen) + " · " : "")
-                                  + plume.t.messages_count.replace("%1", parent.shownFolder.total || mail.count)
+                                  + (all === 1 ? plume.t.messages_one : plume.t.messages_count.replace("%1", all))
                             // nothing counted yet while the first lines arrive (never « 0 messages » over the skeleton)
                             opacity: mail.busy && mail.count === 0 && !parent.shownFolder.total ? 0 : 1
                             Behavior on opacity { NumberAnimation { duration: 160 } }

@@ -15,10 +15,11 @@ ODialog {
     property int request: 0
     readonly property var card: key === "" ? null : OrnisMail.cards(box)[key] || null
     readonly property var names: key === "" ? [] : OrnisMail.toneNames(key, who, card)
-    title: key === "*" ? OrnisMail.t("toneYours") : OrnisMail.t("toneTitle", { n: who || key })
+    title: key === "*" ? OrnisMail.t("toneYours") : OrnisMail.t("toneTitle", { n: OrnisMail.rules.labelOf(who, key) || key })
     tint: theme.c.famCommunicate
     width: Math.min(600, parent ? parent.width - 48 : 600)
     function show_(box_, key_, label) { box = box_; key = key_; who = label === key_ ? "" : label; reading = false; problem = null; wish.text = ""; open(); fill() }
+    onVisibleChanged: OrnisMail.correcting = visible
     onCardChanged: fill()
     onClosed: { voice.stop(); key = "" }
 
@@ -113,6 +114,17 @@ ODialog {
                     Layout.preferredHeight: Math.max(62, Math.min(110, textArea.implicitHeight))
                     Accessible.name: OrnisMail.t("tone_closing")
                     onEditingFinished: if (sheet.card && !sheet.reading && text.trim() !== closing.now) sheet.correct("closing", OrnisMail.toneStored(text.trim().slice(0, 160), sheet.names))
+                }
+                // « Bonne fin de journée » is not written at noon: what will be, now
+                Text {
+                    readonly property string at: { sheet.visible; return sheet.card ? OrnisMail.toneShown(OrnisMail.rules.closingNow(sheet.card, null), sheet.names) : "" }
+                    objectName: "toneHour"
+                    visible: at !== "" && at !== OrnisMail.toneShown(OrnisMail.rules.parted(sheet.card.closing, null)[0], sheet.names)
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: OrnisMail.t("toneHour", { c: OrnisMail.quoted(at.replace(/\n/g, " ").replace(/,$/, "")) })
+                    font.family: "Schibsted Grotesk"; font.pixelSize: 13; color: theme.c.muted
                 }
             }
         }

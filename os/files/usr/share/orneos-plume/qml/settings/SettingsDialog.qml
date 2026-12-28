@@ -621,7 +621,7 @@ Popup {
                                 id: tone
                                 objectName: "toneRow"
                                 required property var modelData
-                                readonly property string who: modelData.key === "*" ? OrnisMail.t("toneYours") : modelData.card.label || modelData.key.split(",").join(", ")
+                                readonly property string who: modelData.key === "*" ? OrnisMail.t("toneYours") : OrnisMail.rules.labelOf(modelData.card.label, modelData.key) || modelData.key.split(",").join(", ")
                                 readonly property var names: OrnisMail.toneNames(modelData.key, modelData.card.label || "", modelData.card)
                                 Layout.fillWidth: true
                                 Layout.margins: -6

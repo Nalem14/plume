@@ -13,6 +13,10 @@ Item {
     property var limit: null             // met by the aid itself, once
     property string shown                // what `got` is about
     property int request: 0
+    property int turn: 0                 // what is learnt first is waited for: the message may have changed meanwhile
+    property bool learning               // how I write to them, first: the answers proposed are already in that tone
+    property bool again                  // the answers asked again, the tone having moved since (OrnisPrefill shows it)
+    property string tried: "-"           // …once by tone; what fails leaves the ones there
     readonly property var r: got ? got.reading : null
     readonly property var facts: r ? r.facts : []
     readonly property bool answers: !!r && r.expects && r.points.length > 0 && (got.asked || OrnisMail.aid("reply"))
@@ -44,7 +48,7 @@ Item {
                                      && ["drafts", "sent", "junk", "trash"].indexOf(message.role) < 0 && !!from.email && !OrnisMail.mine(from.email)
                                      && !/-----BEGIN PGP MESSAGE-----/.test(message.text || "")
 
-    function person(a) { return { label: a.name || a.email || "", email: a.email || "" } }
+    function person(a) { return { label: OrnisMail.rules.labelOf(a.name, a.email) || a.email || "", email: a.email || "" } }
     // written by someone, to me, not long ago
     function personal() {
         const u = message.unsubscribe || {}
@@ -62,7 +66,8 @@ Item {
 
     function reset() {
         OrnisMail.cancel(request)
-        later.stop()
+        later.stop(); follow.stop()
+        turn++; learning = false; again = false; tried = "-"
         request = 0; got = null; working = false; problem = null; limit = null; shown = ""
     }
     // the message changed: what is known of it, or the aid in a moment
@@ -77,7 +82,7 @@ Item {
         if (OrnisMail.aid("read") && mailornis.ready && personal()) later.restart()
     }
     // one stays on it: going through the list asks nothing
-    Timer { id: later; interval: 700; onTriggered: if (!read.request && !read.got) read.start(false) }
+    Timer { id: later; interval: 700; onTriggered: if (!read.request && !read.learning && !read.got) read.start(false) }
 
     // « Lire avec Ornis »
     function run() {
@@ -87,6 +92,7 @@ Item {
         const known = OrnisMail.readings[shown]
         if (known) { got = Object.assign({}, known, { asked: true }); return }
         OrnisMail.cancel(request)
+        request = 0
         start(true)
     }
     function start(asked) {
@@ -94,6 +100,13 @@ Item {
         problem = null
         if (text.trim().length < (asked ? 2 : 30)) { if (asked) problem = { kind: "empty", when: "" }; return }
         working = asked
+        const mine = ++turn
+        if (!asked && !OrnisMail.aid("reply")) { ask(false, text, null); return }
+        learning = true
+        OrnisMail.before(message.box || "orneos", from, () => { if (mine !== turn) return; learning = false; ask(asked, text, null) })
+    }
+    // over: the reading whose answers are asked again
+    function ask(asked, text, over) {
         const thread = (message.count || 1) > 1 && !!message.threadText, about = shown
         const wants = OrnisMail.rules.wantsTime(text)
         const slots = wants ? Array.from(agenda.freeSlots(30, 3)).map(x => x.label) : []
@@ -103,19 +116,36 @@ Item {
         const prompt = OrnisMail.rules.readPrompt({
             from: OrnisMail.who(from), date: Qt.locale(plume.locale).toString(new Date(message.date || Date.now()), Locale.LongFormat), subject: message.subject || "",
             text: thread ? threadPart() : text, thread: thread, uiLang: plume.lang, me: me.email ? OrnisMail.who({ label: me.name, email: me.email }) : "",
-            now: new Date(), tone: tone ? OrnisMail.toneLines(tone) : "", slots: slots })
+            now: new Date(), tone: tone ? OrnisMail.rules.readLines(tone, text) : "", slots: slots })
         request = OrnisMail.ask(prompt, asked ? 90 : 45, answer => {
-            const reading = OrnisMail.rules.parseReading(OrnisMail.rules.clean(answer), text)
+            const reading = OrnisMail.rules.parseReading(OrnisMail.rules.clean(answer), text, new Date(), [message.subject || "", thread ? threadPart() : ""].concat(slots).join("\n"))
             if (!reading) throw { kind: "unclear" }
-            request = 0; working = false
-            const out = { reading: reading, tone: OrnisMail.toneMark(tone) }
+            const was = got && got.asked
+            request = 0; working = false; again = false
+            const out = { reading: over ? OrnisMail.rules.reanswered(over, reading) : reading, tone: OrnisMail.toneMark(tone), how: OrnisMail.readMark(tone) }
             OrnisMail.keepReading(about, out, message.mid)
-            got = asked ? Object.assign({ asked: true }, out) : out
+            got = asked || was ? Object.assign({ asked: true }, out) : out
         }, e => {
-            request = 0; working = false
+            request = 0; working = false; again = false
+            if (over) return
             if (asked) problem = e
             else if (e.kind === "quota" && !OrnisMail.limitTold) { OrnisMail.limitTold = true; limit = e }
         })
+    }
+    // the tone moved since these answers were written: learnt while I was answering, corrected, forgotten
+    readonly property string how: { OrnisMail.toneRevision; OrnisMail.aids; return from.email && OrnisMail.aid("tone") ? OrnisMail.readMark(OrnisMail.pick(message.box || "orneos", [from], [], "auto")) : "" }
+    readonly property bool behind: answers && OrnisMail.aid("tone") && got.how !== how && how !== tried
+    onBehindChanged: if (behind) follow.restart()
+    onHowChanged: if (behind) follow.restart()
+    Timer {
+        id: follow
+        interval: 900
+        onTriggered: {
+            if (!read.behind || read.request || read.learning || !mailornis.ready) return
+            if (OrnisMail.correcting) { restart(); return }         // its card is open: one correction, then another
+            read.tried = read.how; read.again = true
+            read.ask(false, String(read.message.text || "") + (read.message.inviteText ? "\n\n" + read.message.inviteText : ""), read.r)
+        }
     }
     Connections {
         target: OrnisMail

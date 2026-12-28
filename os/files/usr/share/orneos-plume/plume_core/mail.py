@@ -1614,8 +1614,11 @@ class Mail(QObject):
     def _sync_sent(self, conn, key):
         """Sent stays in the cache like the inbox: my replies belong to the conversations they answer."""
         sent = self._role_folder("sent", key)
-        if sent is not None and sent["id"] != self._folder_id:
+        if sent is None:
+            return
+        if sent["id"] != self._folder_id:
             self._sync_folder(conn, sent["id"])
+        self._find_followups(conn, sent)
 
     def _insert_headers(self, folder_id, headers):
         self._store.many(
@@ -1740,7 +1743,7 @@ class Mail(QObject):
             out.insert(at, entry(id=OUTBOX, role="outbox", total=waiting, unseen=waiting, box="" if several else ORNEOS))
         # « En attente de réponse »: the messages sent with a reminder, its count those whose day came
         # (with several mailboxes, at the top with the other views: between two folders it cut the mailbox in two)
-        follows = self._mine_followups()
+        follows = self._here_followups()
         if follows or self._folder_id == AWAITING:
             now = time.time()
             due = sum(1 for i in follows if i["due"] <= now)
@@ -2135,7 +2138,7 @@ class Mail(QObject):
             sql, args = base + " WHERE f.role = 'inbox'", []
         elif self._folder_id == PRIORITY:
             # the inboxes, and the messages sent whose reminder came without an answer
-            due = [i["mid"] for i in self._mine_followups() if i["due"] <= time.time()]
+            due = [i["mid"] for i in self._here_followups() if i["due"] <= time.time()]
             marks = ",".join("?" * len(due)) or "''"
             sql, args = base + f" WHERE (f.role = 'inbox' OR (f.role = 'sent' AND lower(m.message_id) IN ({marks})))", due
         elif self._folder_id == AWAITING:
@@ -2757,13 +2760,48 @@ class Mail(QObject):
         owner = self._owner()
         return [i for i in self._followups() if i.get("owner", owner) == owner]
 
+    def _here_followups(self):
+        """Those whose message is in a Sent folder of this computer: what is counted, listed and notified. The cloud
+        also gives the reminders of mailboxes added in the browser only, and a message planned has not left yet:
+        counted, they said « 1 » over an empty list (28/12)."""
+        items = self._mine_followups()
+        if not items:
+            return []
+        here = {(r["message_id"] or "").strip().lower() for r in self._store.query(
+            "SELECT m.id, m.message_id FROM messages m JOIN mail_folders f ON f.id = m.folder_id WHERE f.role = 'sent' "
+            f"AND lower(m.message_id) IN ({','.join('?' * len(items))})", [i["mid"] for i in items]) if r["id"] not in self._hidden}
+        return [i for i in items if i["mid"] in here]
+
+    def _find_followups(self, conn, folder):
+        """The messages of the reminders older than what the cache keeps of Sent: asked to the server, once each"""
+        tried = self.__dict__.setdefault("_follow_tried", set())
+        here = {i["mid"] for i in self._here_followups()}
+        away = [i["mid"] for i in self._mine_followups() if i["mid"] not in here and (folder["id"], i["mid"]) not in tried and not i.get("op")][:20]
+        if not away:
+            return
+        conn.select(folder["path"])
+        uids = []
+        for mid in away:
+            uids += conn.search_criteria([("HEADER Message-ID", mid)])[-1:]
+            tried.add((folder["id"], mid))
+        if uids:
+            self._insert_headers(folder["id"], conn.headers(sorted(set(uids))))
+
+            def shown():
+                self._emit_changed()
+                if self._folder_id in (AWAITING, PRIORITY):
+                    self._reload_list()
+            self._run.emit(shown)
+
     def _answered(self, item):
-        """A message of the cache answers it: it refers to its Message-ID and is not one of ours (Sent, Drafts)."""
-        rows = self._store.query("SELECT 1 FROM messages m JOIN mail_folders f ON f.id = m.folder_id "
-                                 "WHERE f.box = ? AND f.role NOT IN ('sent', 'drafts') AND m.date_ts >= ? "
-                                 "AND (lower(m.in_reply_to) LIKE ? OR lower(m.refs) LIKE ?) LIMIT 1",
-                                 (item["box"], int(item.get("sent", 0)) - 60, "%" + item["mid"] + "%", "%" + item["mid"] + "%"))
-        return bool(rows)
+        """A message of the cache answers it: it refers to its Message-ID and is not one of ours (Sent, Drafts).
+        In any mailbox (the cloud does not say which one a reminder is for), and not from one of my addresses."""
+        mine = self.addresses()
+        rows = self._store.query("SELECT m.from_email FROM messages m JOIN mail_folders f ON f.id = m.folder_id "
+                                 "WHERE f.role NOT IN ('sent', 'drafts') AND m.date_ts >= ? "
+                                 "AND (lower(m.in_reply_to) LIKE ? OR lower(m.refs) LIKE ?)",
+                                 (int(item.get("sent", 0)) - 60, "%" + item["mid"] + "%", "%" + item["mid"] + "%"))
+        return any((r["from_email"] or "").lower() not in mine for r in rows)
 
     def _check_followups(self):
         """Answered: forgotten. Its day came without an answer: a notification (once), and it shows in « En
@@ -2771,7 +2809,7 @@ class Mail(QObject):
         items = self._followups()
         if not items:
             return
-        owner, now = self._owner(), time.time()
+        owner, now, here = self._owner(), time.time(), {i["mid"] for i in self._here_followups()}
         kept, told, changed = [], [], False
         for i in items:
             if i.get("owner", owner) == owner and i["box"] in self._boxes and self._answered(i):
@@ -2779,7 +2817,7 @@ class Mail(QObject):
                 if i["box"] == ORNEOS and i.get("synced"):
                     self._push_followup(i["mid"], 0)
                 continue
-            if i.get("owner", owner) == owner and i["due"] <= now and not i.get("told"):
+            if i.get("owner", owner) == owner and i["due"] <= now and not i.get("told") and i["mid"] in here:
                 i["told"] = True
                 told.append(i)
                 changed = True

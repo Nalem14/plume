@@ -13,6 +13,8 @@ Rectangle {
     property bool toAll
     property bool low                    // little height: the names of the answers only
     readonly property var presets: read ? read.presets : []
+    readonly property bool wait: !!read && read.again            // asked again, in the tone just learnt or corrected
+    readonly property string said: OrnisMail.t(wait ? "prefillTone" : "prefillHint")
     readonly property bool brief: low || width < 190 * Math.max(2, presets.length) + 40
     signal picked(var picks)
     signal told()
@@ -34,6 +36,7 @@ Rectangle {
             spacing: 10
             Icon { name: "ornis"; size: 18; color: box.c.accent }
             Text {
+                id: title
                 textFormat: Text.PlainText
                 text: OrnisMail.t("prefillTitle")
                 Layout.fillWidth: !hint.visible
@@ -43,10 +46,11 @@ Rectangle {
             }
             Text {
                 id: hint
-                visible: box.width > (to.visible ? 900 : 620)
+                // whole, or under the answers
+                visible: box.width - 28 - 18 - title.implicitWidth - (to.visible ? to.implicitWidth + 10 : 0) - (tell.visible ? tell.implicitWidth + 10 : 0) - 20 >= Math.ceil(implicitWidth)
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
-                text: OrnisMail.t("prefillHint")
+                text: box.said
                 elide: Text.ElideRight
                 font.family: "Schibsted Grotesk"; font.pixelSize: 13
                 color: box.c.muted
@@ -85,6 +89,7 @@ Rectangle {
                     ToolTip.text: OrnisMail.rules.plain(box.read ? box.read.words(modelData.picks) : "")
                     ToolTip.visible: hovered; ToolTip.delay: 600
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    enabled: !box.wait
                     onClicked: box.picked(modelData.picks)
                     Keys.onReturnPressed: clicked()
                     Keys.onEnterPressed: clicked()
@@ -97,6 +102,8 @@ Rectangle {
                     }
                     contentItem: ColumnLayout {
                         spacing: 3
+                        opacity: box.wait ? 0.35 : 1
+                        Behavior on opacity { NumberAnimation { duration: 180 } }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 7
@@ -129,6 +136,7 @@ Rectangle {
                     required property var modelData
                     objectName: "prefillCard"
                     iconName: "edit"; iconSize: 15; height_: 32
+                    enabled: !box.wait
                     text: modelData.label
                     tip: OrnisMail.rules.plain(box.read ? box.read.words(modelData.picks) : "")
                     onClicked: box.picked(modelData.picks)
@@ -140,7 +148,7 @@ Rectangle {
             visible: !hint.visible && !box.low
             textFormat: Text.PlainText
             Layout.fillWidth: true
-            text: OrnisMail.t("prefillHint")
+            text: box.said
             wrapMode: Text.Wrap
             font.family: "Schibsted Grotesk"; font.pixelSize: 13
             color: box.c.muted

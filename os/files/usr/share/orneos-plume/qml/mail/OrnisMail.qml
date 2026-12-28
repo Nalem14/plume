@@ -103,7 +103,7 @@ QtObject {
     function person(text) {
         const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(String(text || ""))
         const email = m ? m[2].trim() : String(text || "").trim()
-        return { label: m && m[1] ? m[1] : knownName(email) || email, email: email }
+        return { label: rules.labelOf(m && m[1] ? m[1] : knownName(email), email) || email, email: email }
     }
     function knownName(email) {
         const m = mail.current, at = String(email).toLowerCase()
@@ -121,6 +121,7 @@ QtObject {
 
     // ---- how the person writes to them ----
     property int toneRevision: 0
+    property bool correcting: false      // a card is open (ToneSheet)
     property var few: ({})               // box|key: how many messages there were, not enough (-1: no answer from Ornis)
     property var learning: ({})
     // the person's names, whatever the mailbox; who a card is about (none for the general tone or a group)
@@ -168,6 +169,20 @@ QtObject {
         }
         next()
     }
+    // before answers are proposed to someone: how I write to them, learnt now when it never was (else my general tone); an
+    // old card serves as it is. Never fails; done() once, after 20 s at most: the learning goes on behind.
+    function before(box, who, done) {
+        if (!aid("tone")) { done(); return }
+        const key = rules.toneKey([who.email])
+        const missing = k => !cards(box)[k] && few[box + "|" + k] === undefined && mailornis.ready && (k === "*" || !neverRead([k]))
+        const one = (k, label, next) => { if (missing(k)) learn(box, k, { label: label }, next, e => { if (!/^(quota|busy|offline|slow)$/.test(e ? e.kind : "")) few[box + "|" + k] = -1; next() }); else next() }
+        let told = false
+        const end = () => { if (!told) { told = true; late.destroy(); done() } }
+        const late = patience.createObject(o)
+        late.triggered.connect(end)
+        one(key, rules.labelOf(who.label, who.email), () => { if (cards(box)[key]) end(); else one("*", "", end) })
+    }
+    property Component patience: Component { Timer { interval: 20000; running: true } }
     // the tone for these recipients; choice: "auto", a key, "*", "neutral"
     function pick(box, to, cc, choice) {
         const all = aid("tone") ? cards(box) : {}
@@ -175,6 +190,7 @@ QtObject {
     }
     function toneLines(p) { return rules.toneLines(p) }
     function toneMark(p) { return rules.toneMark(p) }
+    function readMark(p) { return p ? rules.readMark(p) : "" }
     function quoted(s) { return rules.quoted(s, plume.lang) }
     function short_(card) { return rules.toneShort(card, plume.lang) }
     // « Votre ton avec Inès : « tu », court. »

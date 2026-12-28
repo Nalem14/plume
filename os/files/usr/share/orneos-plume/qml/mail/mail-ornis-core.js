@@ -232,16 +232,27 @@ var OrneosMailCore = (function () {
 		var d = new Date(+v.slice(0, 4), +v.slice(5, 7) - 1, +v.slice(8, 10), 12), r = toDay(d, inWords(DAYS, m[2]));
 		return r.getFullYear() + '-' + two(r.getMonth() + 1) + '-' + two(r.getDate()) + v.slice(10);
 	};
+	/** Does a text name an hour: « 14 h », « 2:30 pm », « à midi », « on Thursday at 2 »? */
+	function namesHour(source) {
+		return /\d[ \t\u00a0\u202f]?h(?:eures?)?(?![a-zà-ÿ])|\d[ \t\u00a0\u202f]?h\d{2}|\d{1,2}:\d{2}|\d[ \t\u00a0\u202f]?(?:uhr|[ap]\.?m\b|o.clock)|\bmidi\b|minuit|\bnoon\b|midnight|\bmittags?\b|mitternacht|\b(?:at|around|um|gegen|vers) \d{1,2}(?![\d/.]|[ \t\u00a0\u202f]?[€$£%a-zà-ÿ])/i.test(String(source || ''));
+	}
+	var HOUR = /[ \t\u00a0\u202f]+(?:à|vers|dès|at|around|um|gegen|ab)[ \t\u00a0\u202f]+(\*\*)?\d{1,2}(?:[ \u00a0\u202f]?h(?:eures?)?(?:[ \u00a0\u202f]?\d{2})?|[:.]\d{2}[ \u00a0\u202f]?(?:uhr|[ap]\.?m\b\.?)?|[ \u00a0\u202f]?uhr(?:[ \u00a0\u202f]?\d{2})?|[ \u00a0\u202f]?[ap]\.?m\b\.?)(\*\*)?(?![a-zà-ÿ\d]| de (?!l)| d[’'])/gi;   // « à 2 heures de route » is no hour
+	/** « Je viens jeudi à 14 h » when nobody said an hour: « Je viens jeudi » (once one is named, another may be proposed) */
+	function noHour(s) {
+		return String(s || '').replace(HOUR, function (all, open, close) { return open ? close ? '' : all : close || ''; });
+	}
 	/** The coming days, written out: the model does not count them well */
 	C.calendar = function (now) {
 		var out = [], names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 		for (var i = 0; i < 15; i++) { var d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, 12); out.push(names[d.getDay()] + ' ' + d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2)); }
 		return out.join(', ');
 	};
+	/** Never the exact hour: the model gave it to a meeting the message had no hour for (« jeudi à 12 h 44 ») */
+	function partOfDay(now) { var h = now.getHours(); return h < 5 || h >= 22 ? 'night' : h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening'; }
 	/** d: { from, date, subject, text, thread, now: Date, uiLang, tone, slots: [labels], me } */
 	C.readPrompt = function (d) {
 		var now = d.now || new Date();
-		var parts = [READ, 'Interface language: ' + (C.LANGS[d.uiLang] || 'French') + '\nToday and the next days: ' + C.calendar(now) + '\nIt is ' + ('0' + now.getHours()).slice(-2) + ':' + ('0' + now.getMinutes()).slice(-2) + (d.me ? '\nThe person: ' + line(d.me, 200) : '')];
+		var parts = [READ, 'Interface language: ' + (C.LANGS[d.uiLang] || 'French') + '\nToday and the next days: ' + C.calendar(now) + '\nIt is the ' + partOfDay(now) + ' now.' + (d.me ? '\nThe person: ' + line(d.me, 200) : '')];
 		var lang = C.langOf(d.text);
 		if (lang) { parts[1] += '\nMAIL language: ' + lang; }
 		if (!d.thread && C.automatic(d.text)) { parts[1] += '\nThis email was sent by a program: ANSWER is no. SUMMARY tells what happened, without any deadline nor request the email does not write.'; }
@@ -271,8 +282,11 @@ var OrneosMailCore = (function () {
 		if (d.getMonth() !== m[2] - 1 || d.getDate() !== +m[3] || +(m[4] || 0) > 23 || +(m[5] || 0) > 59) { return ''; }
 		return m[1] + '-' + m[2] + '-' + m[3] + (m[4] ? 'T' + m[4] + ':' + m[5] : '');
 	};
-	/** The answer checked against the message: what is not in it is left out. null when it cannot be read. */
-	C.parseReading = function (answer, text, now) {
+	/**
+	 * The answer checked against the message: what is not in it is left out. null when it cannot be read.
+	 * more: what the model also read (the conversation, the subject, the free moments), for the hours it may write.
+	 */
+	C.parseReading = function (answer, text, now, more) {
 		now = now || new Date();
 		var summary = '', waits = false, greeting = '', closing = '', facts = [], points = [], ready = [], cur = null;
 		str(answer, 20000).replace(/^```[a-z]*\n?|\n?```\s*$/g, '').split('\n').forEach(function (raw) {
@@ -332,7 +346,7 @@ var OrneosMailCore = (function () {
 			});
 			if (!seen[picks.join()]) { seen[picks.join()] = 1; presets.push({ label: r.label, picks: picks }); }
 		});
-		var day = function (x) { return C.rightDays(x, text, now); }, odd = C.tampered(text), ask;
+		var timed = namesHour(text + '\n' + (more || '')), day = function (x) { return C.rightDays(timed ? x : noHour(x), text, now); }, odd = C.tampered(text), ask;
 		waits = waits && !C.automatic(text); ask = waits && !odd;
 		points = points.map(function (p) { return { label: p.label, options: p.options.map(function (x) { return { label: day(x.label), text: day(x.text) }; }) }; });
 		return { summary: day(summary), expects: waits, odd: odd, points: ask ? points : [], facts: facts, presets: ask ? presets : [], greeting: C.unplaced(greeting), closing: C.unplaced(closing) };
@@ -574,6 +588,18 @@ var OrneosMailCore = (function () {
 		var lang = C.langOf(s), x = lang === 'French' ? fr : lang === 'German' ? de : [0, 0];
 		return x[0] + x[1] < 2 ? '' : x[0] > x[1] * 2 ? (lang === 'French' ? 'tu' : 'du') : x[1] > x[0] * 2 ? (lang === 'French' ? 'vous' : 'Sie') : '';
 	};
+	/** The form the sender of one message uses, « pouvez-vous » counted (not « rendez-vous »): once is enough when the other is not there */
+	C.addressedBy = function (text) {
+		var s = ' ' + String(text || '').replace(/[’']/g, "' ").replace(/rendez-vous/gi, ' ').replace(/-(?=(?:tu|vous|toi|du|Sie)(?![a-zà-ÿ]))/g, ' ') + ' ', n = function (re) { return (s.match(re) || []).length; };
+		var lang = C.langOf(s) || (/(^|[^a-zà-ÿ])(vous|votre|vos|bonjour|salut|coucou|merci)(?![a-zà-ÿ])/i.test(s) ? 'French' : '');
+		var x = lang === 'French' ? [n(/[^a-zà-ÿ](tu|te|t'|toi|ton|ta|tes)(?=[^a-zà-ÿ])/gi), n(/[^a-zà-ÿ](vous|votre|vos)(?=[^a-zà-ÿ])/gi)] : lang === 'German' ? [n(/[^a-zäöüß](du|dich|dir|dein|deine|deinen|deiner)(?=[^a-zäöüß])/gi), n(/[^a-zäöüß.!?:] ?(Sie|Ihnen|Ihr|Ihre|Ihren|Ihrer)(?=[^a-zäöüß])/g)] : [0, 0];
+		return x[0] > x[1] * 2 ? (lang === 'French' ? 'tu' : 'du') : x[1] > x[0] * 2 ? (lang === 'French' ? 'vous' : 'Sie') : '';
+	};
+	/** The instructions without the sentences on the other form of address (« Tutoie » on a card corrected to « vous »); without any when it is not known */
+	C.guideFor = function (guide, address) {
+		var no = address === 'tu' || address === 'du' ? /vouvoi|vouvoy|vousvoi|\bsiez/i : address ? /tutoi|tutoy|\bduz/i : /tutoi|tutoy|vouvoi|vouvoy|vousvoi|\bduz|\bsiez/i;
+		return String(guide || '').replace(/\n+/g, ' ').split(/(?:\s*[;.!]\s+)/).map(function (p) { return p.split(/,\s+/).filter(function (x) { return !no.test(x); }).join(', '); }).filter(Boolean).map(function (x) { return x.charAt(0).toUpperCase() + x.slice(1).replace(/[.\s]+$/, ''); }).join('. ');
+	};
 	/* « à tous », « Madame »…: not what someone is called */
 	var NOBODY = /^(?:[àa]|et|tout|tous|toutes|toute|le|la|les|l['’].*|chers?|ch[èe]res?|madame|mesdames|monsieur|messieurs|m|mr|mrs|ms|mme|mlle|dr|me|herr|frau|damen|herren|zusammen|alle|an|all|everyone|everybody|team|there|again|to|and|und|sir|madam|docteur|ma[iî]tre|encore|re|[ée]quipe)\.?$/i;
 	var OPENING = /^(?:re-?)?(?:bonjour|bonsoir|salut|coucou|hello|hi|hey|dear|cher|ch[èe]re|hallo|liebe[rs]?|guten (?:tag|morgen|abend)|moin)(?![a-zà-ÿ])\s*([^\n,!.?:;(]{0,40}?)\s*(?:[,!.:]|$)/i;
@@ -589,6 +615,13 @@ var OrneosMailCore = (function () {
 		(messages || []).forEach(function (x) { var c = C.called(x), k = flat(c); if (c) { all++; n[k] = (n[k] || 0) + 1; if (!best || n[k] > n[flat(best)]) { best = c; } } });
 		return best && n[flat(best)] > 1 && n[flat(best)] * 2 > all ? best : '';
 	};
+	/** A name these messages open with, even once, that the address itself carries: « Aurélie » for aurelie@… */
+	C.calledAt = function (messages, email) {
+		var parts = plain_(String(email || '').split('@')[0]).split(/[^a-z]+/), best = '';
+		(messages || []).some(function (x) { var c = C.called(x), k = plain_(c).split(/[^a-z]+/)[0]; if (k.length > 2 && parts.indexOf(k) >= 0) { best = c; return true; } return false; });
+		return best;
+	};
+	function plain_(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
 	/* me: { label, email } or several (one's name is not the same in every mailbox) */
 	/** « Bonne journée Thomas » → ['Bonne journée', 'Thomas']: the closing without the name of who writes, then that name */
 	function parted(closing, me) {
@@ -621,11 +654,12 @@ var OrneosMailCore = (function () {
 		if (!o || typeof o !== 'object' || Array.isArray(o)) { return null; }
 		var guide = str(o.guide, 900);
 		if (!guide) { return null; }
-		var f = Math.round(Number(o.formality)), end = parted(o.closing, me), greeting = line(o.greeting, 80), name = '';
+		// a line with « {name} » alone is the one of who writes: it is kept apart (sign)
+		var f = Math.round(Number(o.formality)), end = parted(String(o.closing || '').replace(/\n\s*\{(?:name|lastname)\}(?:\s*\{lastname\})?\s*$/, ''), me), greeting = line(o.greeting, 80), name = '';
 		if (who) {
 			// what they are called in the messages; someone in copy is not the one greeted
 			var label = C.names(who.label, who.email).name || '';
-			name = C.calledIn(messages);
+			name = C.calledAt(messages, who.email) || C.calledIn(messages);
 			if (label && name && flat(label).slice(0, 3) !== flat(name).slice(0, 3)) { name = ''; }
 			if (C.called(greeting)) { greeting = greeting.split(C.called(greeting)).join('{name}'); }
 		}
@@ -704,35 +738,99 @@ var OrneosMailCore = (function () {
 	/** What moves the tone of a text already written: who decides, and what the person corrected in the card since */
 	C.toneMark = function (p) {
 		function own(c) { return c && (c.edited || []).length ? c.edited.slice().sort().map(function (f) { return f + '=' + c[f]; }).join(';') : ''; }
-		return p ? [p.mode, p.mode === 'general' ? '' : p.key || '', p.careful ? String(p.careful.email).toLowerCase() : '', p.plural ? 1 : 0, own(p.card), p.known && p.known !== p.card ? own({ edited: (p.known.edited || []).filter(function (f) { return f === 'name'; }), name: p.known.name }) : ''].join('|') : '';
+		return p ? [p.mode, p.mode === 'general' ? '' : [p.key || '', p.card && p.card.address || '', p.card && p.card.wish || ''].join('/'), p.careful ? String(p.careful.email).toLowerCase() : '', p.plural ? 1 : 0, own(p.card), p.known && p.known !== p.card ? own({ edited: (p.known.edited || []).filter(function (f) { return f === 'name'; }), name: p.known.name }) : ''].join('|') : '';
+	};
+	/** What a reading made of the tone: the answers are asked again when it moves (the greeting, the name and the closing are put on without asking) */
+	C.readMark = function (p) {
+		var c = p && p.mode === 'person' ? p.card : null;
+		return c ? [p.key, c.address || '', c.wish || '', (c.edited || []).indexOf('guide') >= 0 ? c.guide : ''].join('|') : '';
 	};
 	/** « « tu », court » */
 	C.toneShort = function (card, lang) {
 		var l = line(card.length, 60).replace(/[\s.]+$/, '');
 		return [card.address ? C.quoted(card.address, lang) : '', /^[A-ZÀ-Þ][a-zà-ÿ]/.test(l) && lang !== 'de' ? l.charAt(0).toLowerCase() + l.slice(1) : l].filter(Boolean).join(', ');
 	};
+	/* ── The time of day in a formula: « Bonne fin de journée » is not written at noon ── */
+
+	var WISH_FR = /(\bune? )?((?:tr[èe]s )?)(bonne|bon|belle|beau|bel|excellente|excellent|agr[ée]able|douce|doux) (fin de |fin d['’])?(journ[ée]e|matin[ée]e|soir[ée]e|apr[èe]s-midi|week-?end)(?![a-zà-ÿ])/gi;
+	var WISH_EN = /\b(good|great|nice|lovely|wonderful|pleasant|rest of (?:your|the)) (morning|afternoon|day|evening|weekend)\b/gi;
+	var WISH_DE = /(\beinen? |\bein )?(sch[öo]ne[ns]|gute[ns]|angenehme[ns]|erholsame[ns]) (Vormittag|Nachmittag|Tag|Abend|Feierabend|Wochenende)(?![a-zäöüß])/gi;
+	/**
+	 * What is wished at the end, or « Bonsoir » at the beginning (hello), at the time it is written. What suits the hour stays
+	 * word for word; else the nearest formula that does.
+	 */
+	C.byHour = function (s, now, hello) {
+		now = now || new Date();
+		var t = now.getHours() + now.getMinutes() / 60, night = t < 5 || t >= 18, rest = [0, 5, 6].indexOf(now.getDay()) >= 0;
+		s = String(s || '');
+		if (hello) {
+			if (!night && t < 17) { s = s.replace(/^(\s*(?:re-?)?)bonsoir(?![a-zà-ÿ])/i, '$1Bonjour').replace(/^(\s*)Guten Abend/i, '$1Guten Tag').replace(/^(\s*)good evening/i, '$1' + (t < 12 ? 'Good morning' : 'Good afternoon')); }
+			if (night || t >= 12) { s = s.replace(/^(\s*)good morning/i, '$1Good ' + (night ? 'evening' : 'afternoon')).replace(/^(\s*)Guten Morgen/i, '$1Guten ' + (night ? 'Abend' : 'Tag')); }
+			if (night || t < 12) { s = s.replace(/^(\s*)good afternoon/i, '$1Good ' + (night ? 'evening' : 'morning')); }
+			return s;
+		}
+		s = s.replace(WISH_FR, function (all, un, very, adj, end, what) {
+			var w = plain_(what), fits = w === 'journee' ? (end ? t >= 15.5 && t < 19 : !night) : w === 'matinee' ? t >= 5 && t < (end ? 12 : 11) : w === 'soiree' ? (end ? t >= 20 || t < 5 : t >= 17 || t < 5)
+				: w === 'apres-midi' ? t >= (end ? 14 : 11.5) && t < 17 : rest;
+			if (fits) { return all; }
+			var a = plain_(adj), f = { bon: 'bonne', beau: 'belle', bel: 'belle', excellent: 'excellente', doux: 'douce' }[a] || adj.toLowerCase();
+			if (/^[A-ZÀ-Þ]/.test(adj)) { f = f.charAt(0).toUpperCase() + f.slice(1); }
+			return (un ? (un.charAt(0) === 'U' ? 'Une ' : 'une ') : '') + very + f + (night ? ' soirée' : ' journée');
+		});
+		s = s.replace(WISH_EN, function (all, adj, what) {
+			var w = what.toLowerCase(), fits = w === 'day' ? !night : w === 'morning' ? t >= 5 && t < 11 : w === 'afternoon' ? t >= 11 && t < 17 : w === 'evening' ? t >= 16 || t < 5 : rest;
+			return fits ? all : adj + (night ? ' evening' : ' day');
+		});
+		return s.replace(WISH_DE, function (all, ein, adj, what) {
+			what = what.charAt(0).toUpperCase() + what.slice(1).toLowerCase();
+			var fits = what === 'Tag' ? !night : what === 'Vormittag' ? t >= 5 && t < 11 : what === 'Nachmittag' ? t >= 11.5 && t < 17 : what === 'Abend' ? t >= 17 || t < 5 : what === 'Feierabend' ? t >= 15 : rest;
+			return fits ? all : (ein ? (ein.charAt(0) === 'E' ? 'Einen ' : 'einen ') : '') + adj.slice(0, -1) + 'n ' + (night ? 'Abend' : 'Tag');
+		});
+	};
+	/** The closing of a card as it is written now; the one the person wrote themselves in the card is theirs, word for word */
+	C.closingNow = function (card, me, now) { var c = parted(card && card.closing, me)[0]; return card && (card.edited || []).indexOf('closing') >= 0 ? c : C.byHour(c, now); };
 	/** The lines given to the model, always after the fixed instructions. '' when there is nothing to say. */
-	C.toneLines = function (pick) {
+	C.toneLines = function (pick, now) {
 		var out = [], c = pick && pick.card, names, hello, bye;
 		if (!pick) { return ''; }
 		names = pick.one ? C.toneNames(pick.known, pick.one) : {};
 		if (pick.mode === 'neutral') { out.push('Tone: polite, neutral and clear.'); }
 		if (c) {
 			out.push('How the person writes ' + (pick.mode === 'general' ? 'in general' : pick.mode === 'group' ? 'to this group' : pick.mode === 'several' ? 'to the most formal of the recipients' : 'to this recipient') + ':');
-			if (c.address) { out.push('- form of address: ' + c.address); }
+			// their general tone: said to those they know best, not to someone they hardly write to
+			var address = pick.mode !== 'general' ? c.address : pick.known ? pick.known.address : '';
+			if (address) { out.push('- form of address: ' + address); }
 			if (pick.mode !== 'general') {
-				hello = C.fillName(c.greeting, names); bye = parted(c.closing, null)[0];
+				hello = C.fillName(c.greeting, names); bye = C.fillName(C.closingNow(c, null, now), names);
+				if ((c.edited || []).indexOf('greeting') < 0) { hello = C.byHour(hello, now, true); }
 				if (hello) { out.push('- greeting: ' + hello); }
 				if (bye) { out.push('- closing' + (bye.indexOf('\n') > 0 ? ' (on these lines)' : '') + ': ' + bye); }
 			}
 			if (c.length) { out.push('- length: ' + c.length); }
-			if (c.guide) { out.push('- ' + c.guide.replace(/\n+/g, ' ')); }
+			var guide = C.guideFor(c.guide, address);
+			if (guide) { out.push('- ' + guide); }
+			if (pick.mode === 'general' && !address) { out.push('- whatever is said above, the form of address is the one the recipient uses with them, else the formal one (« vous », « Sie »): the person hardly ever wrote to them'); }
 		}
 		if (names.said) { out.push('The person calls the recipient « ' + names.name + ' »: greet them by that name only, never by the name of their company, their address or the one shown with it.'); }
 		else if (pick.one && !names.name && names.org) { out.push('« ' + line(pick.one.label, 80) + ' » is a company or a shop, not a first name: greet without any name, unless the email answered is signed with one.'); }
 		if (pick.plural) { out.push('The message is addressed to several people: greet them all and use the plural.'); }
 		if (pick.careful) { out.push('Someone more formal reads it in copy: keep the form of address used with the recipient, but no intimate closing, no joke, no personal detail.'); }
 		return out.join('\n');
+	};
+	/** The same for the answers to a message: how they write to its sender wins over how the sender writes; their general tone does not */
+	C.readLines = function (pick, text, now) {
+		var out = C.toneLines(pick, now), c = pick && pick.card, theirs = C.addressedBy(text);
+		if (!out || !c) { return out; }
+		return out + '\n' + (pick.mode === 'person'
+			? 'HELLO, BYE and the sentence of every option are written that way' + (c.address ? ', with « ' + c.address + ' »' : '') + ', even when the sender writes otherwise.'
+			: theirs ? 'This sender says « ' + theirs + ' »: HELLO, BYE and the sentence of every option say « ' + theirs + ' » to them, never the other form.' : 'The form of address in HELLO, BYE and the options stays the one of the sender.');
+	};
+	/** New answers in the reading on screen: what it says of the message does not move */
+	C.reanswered = function (old, fresh) {
+		var out = {}, k;
+		for (k in old) { out[k] = old[k]; }
+		if (fresh && fresh.points.length) { ['points', 'presets', 'greeting', 'closing'].forEach(function (f) { out[f] = fresh[f]; }); }
+		return out;
 	};
 	/** « Salut {name}, » with the real name, or without it when it is not known */
 	C.fillName = function (s, names) {
@@ -746,6 +844,11 @@ var OrneosMailCore = (function () {
 		label = line(label, 120);
 		var words = label.split(' '), host = key(String(at[1] || '').split('.').slice(0, -1).join(''));
 		return FIRMS.test(label) || words.length > 1 && key(label).length > 4 && host.indexOf(key(label)) >= 0 && key(at[0]).indexOf(key(words[0])) < 0;
+	};
+	/** The name shown with an address; '' when it is only the address again (« <ines@x.fr> », « 'ines@x.fr' ») */
+	C.labelOf = function (label, email) {
+		label = line(label, 200);
+		return label.replace(/^[<"'\s]+|[>"'\s]+$/g, '').toLowerCase() === String(email || '').toLowerCase().trim() ? '' : label;
 	};
 	/** « Inès Morel » → { name: 'Inès', lastname: 'Morel' }; an address or a company gives nothing */
 	C.names = function (label, email) {
@@ -791,7 +894,7 @@ var OrneosMailCore = (function () {
 		var tail = p[0].split(/[,.!?\n]\s*/).filter(Boolean).pop() || '';
 		if (p[1] && p[0] && tail.split(' ').length <= 5 && !/(?:^|\s)(?:[àa]|de|du|avec|et|ou|pour|par|chez|suis|est|sont|que|comme|to|with|and|or|for|by|from|is|am|are|mit|von|an|und|oder|f[üu]r|bin|ist|bei)$/i.test(tail)) { l.push(p[0]); l.push(p[1]); } else { l.push(last); }
 		end = l.join('\n');
-		var bye = pick && pick.card ? parted(pick.card.closing, me)[0] : '';
+		var bye = pick && pick.card ? C.fillName(C.closingNow(pick.card, me), C.toneNames(pick.known, pick.one)) : '';
 		if (bye.indexOf('\n') > 0) {
 			var had = flat(end), one = flat(bye);
 			if (had.indexOf(one) === 0) { end = bye + (end.length > bye.length ? '\n' + end.slice(bye.length).replace(/^\s+/, '') : ''); }
@@ -801,12 +904,15 @@ var OrneosMailCore = (function () {
 	/** The whole text Ornis wrote for these recipients */
 	C.dressed = function (md, pick, me) { return C.closed(C.opened(C.letter(md), pick), pick, me); };
 	/** A reading made before the card was corrected, or whose answer left it aside: the greeting and the closing of the card */
-	C.dressReading = function (r, pick, me) {
+	C.dressReading = function (r, pick, me, now) {
 		var out = {}, k, c = pick && pick.mode === 'person' ? pick.card : null;
 		for (k in r) { out[k] = r[k]; }
-		out.greeting = r.greeting ? C.opened(r.greeting, pick) : '';
-		out.closing = parted(r.closing, me)[0];
-		if (c && c.closing && (c.edited || []).indexOf('closing') >= 0 && sameTongue(r, c)) { out.closing = parted(c.closing, me)[0]; }
+		// kept since this morning, opened tonight: at the time of now
+		out.greeting = r.greeting ? C.opened(C.byHour(r.greeting, now, true), pick) : '';
+		out.closing = C.byHour(parted(r.closing, me)[0], now);
+		// BYE is one line: the closing of the card has them all
+		var bye = c && c.closing && sameTongue(r, c) ? C.fillName(C.closingNow(c, me, now), C.toneNames(pick.known || c, pick.one)) : '', said = flat(out.closing).replace(/[,.!]+$/, '');
+		if (bye && ((c.edited || []).indexOf('closing') >= 0 || said && flat(bye).indexOf(said) === 0)) { out.closing = bye; }
 		return out;
 	};
 	function sameTongue(r, c) { var a = family(r.greeting || ''), b = family(c.greeting || ''); return a < 0 || b < 0 || a === b; }
