@@ -244,7 +244,10 @@ Rectangle {
             readonly property real unit: width / count
             readonly property string first: head.mode === "month" ? head.day.slice(0, 7) + "-01" : head.days[0] || head.day
             readonly property int length: head.mode === "month" ? new Date(+head.day.slice(0, 4), +head.day.slice(5, 7), 0).getDate() : Math.max(1, head.days.length)
-            readonly property int from: W.gap(data_.start, first)
+            readonly property int offset: W.gap(data_.start, first)
+            // late in a month, its first days are before the horizon: the frame starts at the edge, as in the browser
+            readonly property int from: Math.max(0, offset)
+            readonly property int shown: Math.max(1, Math.min(count, offset + length) - from)
             activeFocusOnTab: true
             Accessible.role: Accessible.Slider
             Accessible.name: W.t("horizonLabel")
@@ -285,12 +288,13 @@ Rectangle {
             }
             Rectangle {
                 id: frame
+                objectName: "horizonFrame"
                 property bool dragged: false
                 readonly property real rest: hz.from * hz.unit - 2
                 x: rest
                 Behavior on x { enabled: !frame.dragged; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                 y: 14; height: hz.height - 12
-                width: hz.length * hz.unit + 4
+                width: hz.shown * hz.unit + 4
                 radius: 6
                 color: Qt.rgba(1, 1, 1, 0.13)
                 border.width: 2; border.color: hz.activeFocus ? head.c.saffron : "#FFFFFF"
