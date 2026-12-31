@@ -293,7 +293,7 @@ Item {
                                         onClicked: point.type === "missed" ? proof.complete(point.modelData)
                                                  : point.type === "lang" ? proof.translate(point.modelData)
                                                  : point.type === "file" ? (point.found.length ? proof.join(point.found[0].path) : proof.pick())
-                                                 : point.type === "meeting" ? plume.calendarRequested("date", point.modelData.start.slice(0, 10))
+                                                 : point.type === "meeting" ? plume.open("calendar", "--date=" + point.modelData.start.slice(0, 10))
                                                  : point.type === "date" ? proof.fixDay(point.modelData) : proof.see(point.modelData)
                                     }
                                     OButton { visible: point.found.length > 0; height_: 30; kind: "quiet"; text: OrnisMail.t("filesOther"); onClicked: proof.pickDrive(point.found, point.modelData.query) }

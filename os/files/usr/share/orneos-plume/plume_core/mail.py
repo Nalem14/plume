@@ -98,6 +98,27 @@ PERMANENT_SMTP = (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused, smtp
 REF = re.compile(r"<[^<>\s]+>")
 
 
+class AccentRefused(smtplib.SMTPException):
+    """An accented address (« andré@… ») and a server that does not take them (no SMTPUTF8: ours, and many others)."""
+
+    def __init__(self, addresses):
+        super().__init__("no SMTPUTF8")
+        self.addresses = addresses
+
+
+def smtp_send(smtp, sender, recipients, raw):
+    """sendmail(), accented addresses included: written in UTF-8 when the server takes them, AccentRefused otherwise
+    (Python alone stops there with an error that is not a network one, and the outbox stayed blocked behind it)."""
+    sender, recipients = mime.ascii_host(sender), [mime.ascii_host(a) for a in recipients]
+    accented = [a for a in [sender] + recipients if not a.isascii()]
+    if not accented:
+        return smtp.sendmail(sender, recipients, raw)
+    smtp.ehlo_or_helo_if_needed()
+    if not smtp.has_extn("smtputf8"):
+        raise AccentRefused(accented)
+    return smtp.sendmail(sender, recipients, raw, mail_options=["SMTPUTF8", "BODY=8BITMIME"])
+
+
 def smtp_endpoint():
     """The Orneos SMTP server: (host, port, security)."""
     value = os.environ.get("PLUME_SMTP", "")
@@ -1365,13 +1386,16 @@ class Mail(QObject):
             try:
                 with box.smtp() as smtp:
                     box.sign_in(smtp)
-                    smtp.sendmail(op["sender"], op["recipients"], raw)
-            except PERMANENT_SMTP + (smtplib.SMTPResponseException,) as error:
+                    smtp_send(smtp, op["sender"], op["recipients"], raw)
+            except PERMANENT_SMTP + (AccentRefused, smtplib.SMTPResponseException) as error:
                 code = getattr(error, "smtp_code", 550)
-                if isinstance(error, PERMANENT_SMTP) or code >= 500:
+                if isinstance(error, PERMANENT_SMTP + (AccentRefused,)) or code >= 500:
                     self._queue.remove(op["id"])
                     back = dict(fields, drop=self._drop_of(op))
-                    self._run.emit(lambda: (self._plume.toast.emit(self._plume.t["send_failed"]),
+                    said = self._plume.t["send_failed"]
+                    if isinstance(error, AccentRefused):
+                        said = self._plume.t["send_accent"].replace("%1", ", ".join(error.addresses))
+                    self._run.emit(lambda: (self._plume.toast.emit(said),
                                             self.sendCancelled.emit(dict(back, followUp=self._take_followup(op["id"])))))
                     return set()
                 self._offline_send(op)
@@ -3921,7 +3945,7 @@ class Mail(QObject):
             try:
                 with box.smtp() as smtp:
                     box.sign_in(smtp)
-                    smtp.sendmail(identity["email"], recipients, raw)
+                    smtp_send(smtp, identity["email"], recipients, raw)
                 ok = True
             except (smtplib.SMTPException, OSError, socket.timeout, ssl.SSLError):
                 ok = False
@@ -3960,7 +3984,7 @@ class Mail(QObject):
             try:
                 with box.smtp() as smtp:
                     box.sign_in(smtp)
-                    smtp.sendmail(identity["email"], recipients, raw)
+                    smtp_send(smtp, identity["email"], recipients, raw)
             except (smtplib.SMTPException, OSError, socket.timeout, ssl.SSLError):
                 self._run.emit(lambda: self._plume.toast.emit(self._plume.t["invite_reply_failed"]))
         self._job(run, box.key, important=True)

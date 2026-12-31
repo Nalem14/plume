@@ -249,7 +249,7 @@ class MailOrnis(QObject):
         """What was said, for mailvoice.Voice (in a thread); Stopped when it cannot be written"""
         account = self._plume.account()
         try:
-            return self._ornis._dictated(data, mime_type)
+            return self._ornis._dictated(data, mime_type, self._voice.names)
         except Exception as error:  # noqa: BLE001
             code = getattr(error, "code", None)
             if code == 429:

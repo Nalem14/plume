@@ -879,6 +879,24 @@ def one_line(value):
     return re.sub(r"\s*[\r\n\x00\x0b\x0c\x85\u2028\u2029]+\s*", " ", str(value or "")).strip()
 
 
+def ascii_host(address):
+    """« bob@exämple.org » as mail servers know it (bob@xn--exmple-cua.org). Left as it is: a domain in plain letters, and
+    one the 2003 rules of Python would turn into another domain (« straße.de » is not « strasse.de »)."""
+    found = re.search(r"@([^\s<>@,;\"]+)(>?\s*)$", address)
+    if not found or found[1].isascii() or re.search("[ßς\u200c\u200d]", found[1]):
+        return address
+    try:
+        return address[:found.start(1)] + found[1].encode("idna").decode() + found[2]
+    except UnicodeError:
+        return address
+
+
+def header_policy(addresses):
+    """Headers in plain letters, unless an address itself is accented (« andré@… »): only UTF-8 can write it."""
+    accented = any(not a.isascii() for _, a in getaddresses([str(x) for x in addresses]))
+    return policy.SMTPUTF8 if accented else policy.SMTP
+
+
 def safe_name(name, fallback="piece-jointe"):
     """A file name every system takes (Windows refuses : * ? " < > | and a name that ends with a dot)."""
     name = "".join(ch for ch in one_line(name) if ch not in '/\\:*?"<>|' and ord(ch) >= 32).strip().rstrip(". ")
@@ -896,7 +914,7 @@ def build(fields, sender_name, sender_email, local_dir=None):
     pasted ones read from local_dir."""
     msg = EmailMessage()
     msg["From"] = formataddr((sender_name or "", sender_email))
-    to, cc, bcc = ([one_line(a) for a in fields.get(k) or [] if a.strip()] for k in ("to", "cc", "bcc"))
+    to, cc, bcc = ([ascii_host(one_line(a)) for a in fields.get(k) or [] if a.strip()] for k in ("to", "cc", "bcc"))
     if to:
         msg["To"] = ", ".join(to)
     if cc:
@@ -943,18 +961,18 @@ def build(fields, sender_name, sender_email, local_dir=None):
             continue
         msg.add_attachment(data, maintype=main, subtype=sub, filename=p.name)
     recipients = [a for _, a in getaddresses(to + cc + bcc) if a]
-    return msg.as_bytes(policy=policy.SMTP), recipients, str(msg["Message-ID"])
+    return msg.as_bytes(policy=header_policy([sender_email] + to + cc)), recipients, str(msg["Message-ID"])
 
 
 def keep_bcc(raw, bcc):
     """The copy kept in Sent or Drafts: with the Bcc that never leaves (build() leaves it out of what is sent),
     as other mail apps do, so that the sender still sees who got it."""
-    bcc = [a for a in bcc or [] if a.strip()]
+    bcc = [ascii_host(one_line(a)) for a in bcc or [] if a.strip()]
     if not bcc:
         return raw
     head = EmailMessage()
     head["Bcc"] = ", ".join(bcc)
-    return head.as_bytes(policy=policy.SMTP).split(b"\r\n\r\n", 1)[0] + b"\r\n" + raw
+    return head.as_bytes(policy=header_policy(bcc)).split(b"\r\n\r\n", 1)[0] + b"\r\n" + raw
 
 
 def calendar_reply(ics, text, subject, to, sender_name, sender_email):
@@ -962,6 +980,7 @@ def calendar_reply(ics, text, subject, to, sender_name, sender_email):
     calendar reads (Outlook, Google, the cloud). (raw bytes, recipients)."""
     msg = EmailMessage()
     msg["From"] = formataddr((sender_name or "", sender_email))
+    to = ascii_host(to)
     msg["To"] = to
     msg["Subject"] = subject
     msg["Date"] = format_datetime(datetime.now().astimezone())
@@ -969,4 +988,4 @@ def calendar_reply(ics, text, subject, to, sender_name, sender_email):
     msg["User-Agent"] = "Orneos Plume"
     msg.set_content(text + "\n")
     msg.add_alternative(ics, subtype="calendar", params={"method": "REPLY"})
-    return msg.as_bytes(policy=policy.SMTP), [a for _, a in getaddresses([to]) if a]
+    return msg.as_bytes(policy=header_policy([sender_email, to])), [a for _, a in getaddresses([to]) if a]

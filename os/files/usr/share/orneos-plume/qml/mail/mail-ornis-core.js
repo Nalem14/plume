@@ -923,6 +923,7 @@ var OrneosMailCore = (function () {
 		+ 'Say everything they said and nothing more: no new promise, date, amount or fact. Lay it out as an email: a greeting, short paragraphs separated by an empty line, '
 		+ 'lines starting with "- " when there are several items, **bold** only for a date or an amount that matters, then the closing. '
 		+ '« him », « her », « lui », « ihm »… in what they said is most often the recipient: speak to them directly. '
+		+ 'A name that only sounds like the one of the recipient (« Jenny » for « Johnny ») is theirs, misheard. '
 		+ 'No subject line, no placeholder in brackets, never sign Ornis. Answer with the body only.';
 	/** d: { signed: a signature follows, name, sign: the name they put themselves above it } */
 	function ending(d) {
@@ -1107,7 +1108,7 @@ var OrneosMailCore = (function () {
 		+ 'ASKED: UI title, 1 to 4 words | exact words copied from the email received, 3 to 12 | yes or no\n'
 		+ '  One line for each separate thing the email received asks from the person (none when it answers no email). yes: the message speaks of it in any way: agrees, refuses, puts off, says it is attached or will come, or agrees to everything at once (« OK pour tout »). no: the message says nothing of it at all. A polite question (« how are you? ») is not a thing asked.\n'
 		+ 'MEETING: exact words copied from the message about to be sent, 3 to 12 | start | end\n'
-		+ '  A meeting with a day and an hour that the person accepts or proposes in the message. YYYY-MM-DDTHH:MM, the end empty when unknown. For a day of the week, take the next one in the calendar given below.\n'
+		+ '  A meeting with a day and an hour that the person accepts or proposes in the message; without an hour (« à lundi », « I will look on Monday »), no line. YYYY-MM-DDTHH:MM, the end empty when unknown. For a day of the week, take the next one in the calendar given below.\n'
 		+ 'WRONG: exact words copied from the message about to be sent, 1 to 8 | UI, what contradicts them, 12 words at most\n'
 		+ '  Only a slip: the person accepts a date, an hour or an amount but writes another one than the email received; a date that is not that day of the week; a greeting with the name of someone else than the recipient. Proposing something else on purpose is not a slip.\n'
 		+ 'OK: alone on the last line, always.\n'
@@ -1142,6 +1143,14 @@ var OrneosMailCore = (function () {
 	};
 	function langOfDay(day) { return DAYS[inWords(DAYS, day)].indexOf(day.toLowerCase()); }
 	function near(v, said, now) { return v ? soonest(v.slice(0, 10), said, now || new Date()) + v.slice(10) : ''; }
+	/** Is that very hour written there? « À lundi » is no meeting at midnight */
+	function hourSaid(v, text) {
+		var h = +v.slice(11, 13), all = String(text || '');
+		if (!namesHour(all)) { return false; }
+		if (h === 0) { return /minuit|midnight|mitternacht|(?:^|[^\d:h.])(?:0{1,2}|24)[ \u00a0\u202f]?(?:h|:|uhr)|(?:^|\D)12[ \u00a0\u202f]?a\.?m/i.test(all); }
+		if (h === 12 && /\bmidi\b|\bnoon\b|\bmittags?\b/i.test(all)) { return true; }
+		return [h, h % 12 || 12].concat(+v.slice(14, 16) >= 30 ? [h + 1, (h + 1) % 12 || 12] : []).some(function (n) { return new RegExp('(?:^|\\D)0?' + n + '(?!\\d)').test(all); });   // « halb drei », « 3 h moins le quart »
+	}
 	/** → [{ type: 'missed' | 'meeting' | 'wrong', … }], every one resting on words that are really there; null when unreadable */
 	C.parseProof = function (answer, d) {
 		var out = [], read = false;
@@ -1156,7 +1165,7 @@ var OrneosMailCore = (function () {
 				if (/^(no|non|nein)\b/i.test(f[2] || '') && d.context && title && spoken(d.context, q)) { out.push({ type: 'missed', title: title, quote: q }); }
 			} else if (m[1] === 'MEETING') {
 				var words1 = clean(f[0]), start = near(C.rightDate(C.date(f[1]), words1), words1, d.now), end = near(C.rightDate(C.date(f[2]), words1), words1, d.now);
-				if (start.length > 10 && C.locate(C.plain(d.text), words1)) { out.push({ type: 'meeting', quote: words1, start: start, end: end > start ? end : '' }); }
+				if (start.length > 10 && hourSaid(start, d.text + '\n' + (d.context || '')) && C.locate(C.plain(d.text), words1)) { out.push({ type: 'meeting', quote: words1, start: start, end: end > start ? end : '' }); }
 			} else {
 				var w = clean(f[0]), why = short(C.plain(f[1]), 140);
 				if (why && C.locate(C.plain(d.text), w)) { out.push({ type: 'wrong', quote: w, why: why }); }

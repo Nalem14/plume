@@ -6,13 +6,14 @@ import "../components"
 Item {
     id: resume
     property var d: null
+    readonly property bool there: !!d               // without a book, what comes from Python may be undefined as well as null: never compare it to null
     signal chosen(string key, string scene)
-    function read() { d = books.enabled ? books.resume() : null }
+    function read() { d = books.enabled && books.resume() || null }
     Component.onCompleted: read()
-    onVisibleChanged: if (visible) read()
+    onVisibleChanged: if (visible) Qt.callLater(read)      // a moment later: read() decides of visible
     Connections { target: books; function onEnabledChanged() { resume.read() } function onShelfChanged() { if (resume.visible || !resume.d) resume.read() } }
-    height: d ? title.height + 10 + card.height : 0
-    visible: !!d
+    height: there ? title.height + 10 + card.height : 0
+    visible: there
     Say { id: title; text: books.t.bookNow; size: 20; font.weight: Font.Bold; font.letterSpacing: -0.4 }
     AbstractButton {
         id: card

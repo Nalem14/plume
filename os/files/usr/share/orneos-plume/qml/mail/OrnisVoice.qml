@@ -10,6 +10,7 @@ Rectangle {
     readonly property var c: theme.c
     readonly property var v: mailornis.voice
     property string title
+    property var names: []               // who is written to, said perhaps: heard better
     readonly property bool mine: OrnisMail.listening === strip       // the one that listens now
     property var problem: null
     property var onSaid: null
@@ -30,6 +31,7 @@ Rectangle {
         onGivenUp = cancel || null
         problem = null
         OrnisMail.listening = strip
+        v.names = names
         v.start()
         finish.forceActiveFocus()
     }

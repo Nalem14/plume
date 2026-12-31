@@ -61,6 +61,7 @@ class Voice(QObject):
             self._available = False
         self._source = self._stream = None
         self._state = ""                # "", recording, writing
+        self._names = []                # said perhaps (the people written to): heard better
         self._turn = 0                  # one recording; what comes back from an older one is dropped
         self._wrote.connect(self._on_wrote)
         self._timer = QTimer(self)
@@ -93,6 +94,15 @@ class Voice(QObject):
     @Property(float, notify=levelChanged)
     def level(self):
         return self._level
+
+    @Property("QVariantList", notify=changed)
+    def names(self):
+        return self._names
+
+    @names.setter
+    def names(self, value):
+        value = value.toVariant() if hasattr(value, "toVariant") else value
+        self._names = [str(n) for n in value or [] if n]
 
     def _set(self, state):
         self._state = state

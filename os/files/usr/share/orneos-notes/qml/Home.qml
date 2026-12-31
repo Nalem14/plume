@@ -296,7 +296,7 @@ Item {
             width: Math.min(1160, page.width - (home.compact ? 40 : 80))
             height: bar.y - 20 + bar.height + 22 + Math.max(shelf.height, empty.visible ? empty.height : 0) + 70
             // the book being written
-            Resume { id: resume; y: 24; width: parent.width; visible: d !== null && notes.folder === "all" && !home.bare; onChosen: (key, scene) => win.resumeBook(key, scene) }
+            Resume { id: resume; y: 24; width: parent.width; visible: there && notes.folder === "all" && !home.bare; onChosen: (key, scene) => win.resumeBook(key, scene) }
             RowLayout {
                 id: bar
                 y: resume.visible ? resume.y + resume.height + 24 : 20

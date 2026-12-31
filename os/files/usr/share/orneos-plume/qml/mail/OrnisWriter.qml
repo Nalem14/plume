@@ -413,7 +413,7 @@ Item {
             OButton { Layout.alignment: Qt.AlignTop; Layout.topMargin: 5; kind: "primary"; text: OrnisMail.t("ornisGo"); enabled: idea.text.trim() !== ""; onClicked: writer.compose(idea.text) }
             OButton { Layout.alignment: Qt.AlignTop; Layout.topMargin: 5; kind: "quiet"; implicitWidth: 34; iconName: "close"; iconSize: 12; tip: OrnisMail.t("close"); onClicked: writer.stop() }
         }
-        OrnisVoice { id: voice; objectName: "ornisVoice"; Layout.fillWidth: true }
+        OrnisVoice { id: voice; objectName: "ornisVoice"; names: writer.toPeople.concat(writer.ccPeople).map(p => writer.rules.labelOf(p.label, p.email)).concat([writer.meName()]).filter(n => n); Layout.fillWidth: true }
         RowLayout {
             visible: writer.mode === "wait"
             Layout.fillWidth: true

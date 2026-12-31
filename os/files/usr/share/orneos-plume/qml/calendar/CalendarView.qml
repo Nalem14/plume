@@ -1275,6 +1275,7 @@ Rectangle {
             } else if (what === "subscribe") {
                 followDialog.show(value)
             } else if (what === "date" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+                if (view.page) view.go(view.mode)          // invitations, polls…: back to the days
                 view.anchor = new Date(value + "T00:00")
             } else if (what === "event") {
                 const [id, start, rid] = value.split("|")

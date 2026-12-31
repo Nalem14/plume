@@ -167,7 +167,7 @@ class Ornis(QObject):
     def voice(self):
         return self._voice
 
-    def _dictated(self, data, mime):
+    def _dictated(self, data, mime, names=()):
         """A recording as text, by Voxtral through the cloud (counted in the Ornis limit, nothing kept)."""
         account = self._plume.account()
         if account is None:
@@ -175,7 +175,10 @@ class Ornis(QObject):
         server, user, password = account
         boundary = uuid.uuid4().hex
         payload = (f'--{boundary}\r\nContent-Disposition: form-data; name="audio"; filename="dictation"\r\n'
-                   f"Content-Type: {mime}\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
+                   f"Content-Type: {mime}\r\n\r\n").encode() + data + b"\r\n"
+        for name in names:
+            payload += f'--{boundary}\r\nContent-Disposition: form-data; name="names[]"\r\n\r\n{" ".join(name.split())}\r\n'.encode()
+        payload += f"--{boundary}--\r\n".encode()
         status, raw = cloud._call(f"{server}/ocs/v2.php/apps/orneos/api/v1/ornis/transcribe?format=json", user, password,
                                   "POST", payload, {"Content-Type": f"multipart/form-data; boundary={boundary}"}, timeout=120)
         body = cloud._parse(raw)
