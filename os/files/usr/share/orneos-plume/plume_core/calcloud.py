@@ -465,7 +465,8 @@ class CalCloud:
 
     def note(self, ident):
         got = self.rest(f"/index.php/apps/notes/api/v1/notes/{int(ident)}")
-        return (got or {}).get("content") or "" if isinstance(got, dict) else ""
+        # "error": its storage failed, what stands for the text is the name of the error
+        return got.get("content") or "" if isinstance(got, dict) and not got.get("error") else ""
 
     def open_cards(self, text):
         got = self.rest("/index.php/apps/kanban/api/cards/open" + (f"?q={enc(text)}" if text else ""))

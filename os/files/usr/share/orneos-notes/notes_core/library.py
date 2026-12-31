@@ -23,14 +23,14 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, QObject, Property, Qt, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QFont, QGuiApplication, QImage, QPageSize, QPdfWriter, QTextDocument
+from PySide6.QtGui import QGuiApplication, QImage, QTextDocument
 from PySide6.QtNetwork import QNetworkInformation
 
 import cloud
 import system
 import links
 from dragguard import DragGuard
-from notes_core import comments, markdown, page
+from notes_core import book_model, comments, markdown, page, pdf
 from notes_core.api import Api, ApiError
 from notes_core.merge import merge
 from notes_core.store import Store
@@ -365,6 +365,23 @@ class Library(QObject):
         self._notes = {n["key"]: n for n in self._store.notes()} if self._store else {}
         self._rebuild()
 
+    def owned(self, n):
+        """A note that belongs to a book (its index, a scene, a card): found there and by the search, not among all the notes"""
+        return bool(self._store and self._store.books_open and n["content"].startswith("---") and book_model.kind(n["content"]))
+
+    def _book_folders(self):
+        """The folders the shelf shows instead of the sidebar: those of the books, and the one that holds nothing else"""
+        dirs = {n["category"] for n in self._notes.values() if n["category"] and self.owned(n) and book_model.kind(n["content"]) == "book"}
+        if not dirs:
+            return lambda _path: False
+        others = {n["category"] for n in self._notes.values() if not any(n["category"] == d or n["category"].startswith(d + "/") for d in dirs)}
+
+        def hidden(path):
+            if any(path == d or path.startswith(d + "/") for d in dirs):
+                return True
+            return any(d.startswith(path + "/") for d in dirs) and not any(c == path or c.startswith(path + "/") for c in others)
+        return hidden
+
     def _categories(self):
         cats = {n["category"] for n in self._notes.values()}
         cats |= {c for c in (self._app.pref("empty_folders") or []) if c}
@@ -385,7 +402,8 @@ class Library(QObject):
         open_ = set(self._app.pref("expanded") or [])
         rows = [{"path": "", "name": self._app.t["folder_root"], "depth": 0, "count": counts.get("", 0),
                  "children": False, "open": False}]
-        cats = self._categories()
+        hidden = self._book_folders()
+        cats = [c for c in self._categories() if not hidden(c)]
         for c in cats:
             ancestors = ["/".join(c.split("/")[:i]) for i in range(1, c.count("/") + 1)]
             if any(a not in open_ for a in ancestors):
@@ -412,13 +430,15 @@ class Library(QObject):
     def tags(self):
         counts = {}
         for n in self._notes.values():
+            if self.owned(n):                # « #1 », « #metoo » in a novel are its words
+                continue
             for tag in markdown.tags(n["content"]):
                 counts[tag] = counts.get(tag, 0) + 1
         return [{"tag": t, "count": c} for t, c in sorted(counts.items(), key=lambda x: (-x[1], x[0]))][:40]
 
     @Property("QVariantMap", notify=changed)
     def counts(self):
-        return {"all": len(self._notes), "pinned": sum(1 for n in self._notes.values() if n["favorite"]),
+        return {"all": sum(not self.owned(n) for n in self._notes.values()), "pinned": sum(1 for n in self._notes.values() if n["favorite"]),
                 "shared": sum(1 for n in self._notes.values() if self._shared_kind(n)),
                 "trash": len(self._trash) + (len(self._store.deleted_here()) if self._store else 0)}
 
@@ -543,7 +563,7 @@ class Library(QObject):
             self.changed.emit()
             return
         folder = "all" if words else self._folder
-        chosen = [n for n in self._notes.values() if self._in(n, folder)
+        chosen = [n for n in self._notes.values() if self._in(n, folder) and (words or not folder == "all" and not folder.startswith("tag:") or not self.owned(n))
                   and (not words or all(w in fold(n["content"] + " " + n["category"]) for w in words))]
         if sort == "title":
             by_letter = bool(self._app.pref("group_dates")) and not words
@@ -1568,6 +1588,10 @@ class Library(QObject):
             self.done.emit("export", ok, self._app.t["exported" if ok else "export_failed"])
         self._with_pictures(key, write)
 
+    def look(self, _key):
+        """{paper, font, size} of a note, for its PDF: Desk gives its own (desk.py)."""
+        return {}
+
     @Slot(str, str, result=bool)
     def exportFile(self, key, path):
         """A note as Markdown (.md, the cloud's own file), as PDF, as a web page (.html) or for Word (.docx), with its images."""
@@ -1581,18 +1605,7 @@ class Library(QObject):
                 for _alt, ref in markdown.images(content):
                     url = self._image_url(n, ref, fetch=False) if markdown.is_attachment(ref) else ""
                     content = content.replace(f"]({ref})", f"]({url})" if url else "]()")
-                doc = QTextDocument()
-                font = QFont("Schibsted Grotesk")
-                font.setPointSizeF(11)
-                doc.setDefaultFont(font)
-                doc.setMarkdown(content)
-                writer = QPdfWriter(path)
-                writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-                writer.setResolution(144)
-                writer.setTitle(markdown.title_of(n["content"]))
-                writer.setCreator("Orneos Notes")
-                doc.setPageSize(writer.pageLayout().paintRectPixels(144).size().toSizeF())
-                doc.print_(writer)
+                pdf.write(path, content, markdown.title_of(n["content"]), self.look(key))
             elif path.lower().endswith((".html", ".htm")):
                 Path(path).write_text(page.page(n["content"], self._title(n), self._app.lang, self._pictures(n)), encoding="utf-8")
             elif path.lower().endswith(".docx"):
@@ -1967,7 +1980,8 @@ class Library(QObject):
             if isinstance(item, str):
                 item = {"title": item}
             if isinstance(item, dict) and str(item.get("title") or "").strip():
-                out.append({"title": str(item["title"]).strip()[:250], "due": str(item.get("due") or ""),
+                who = f" ({item['who']})" if item.get("who") else ""        # said in the title, as with the network (Desk.sendTasks)
+                out.append({"title": (str(item["title"]).strip() + who)[:250], "due": str(item.get("due") or ""),
                             "note": str(n.get("rid") or ""), "noteTitle": markdown.title_of(n.get("content", ""))})
         if not out:
             return

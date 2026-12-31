@@ -33,7 +33,7 @@ Rectangle {
         property bool isOpen: false
         property var folder: null
         property string view: ""               // a page of the window instead of a place of the notes
-        readonly property bool active: view ? side.page === view : side.page !== "journal" && side.page !== "ask" && notes.folder === target && notes.query === ""
+        readonly property bool active: view ? side.page === view : side.page !== "journal" && side.page !== "ask" && side.page !== "books" && notes.folder === target && notes.query === ""
         Layout.fillWidth: true
         implicitHeight: 34
         hoverEnabled: true
@@ -173,17 +173,18 @@ Rectangle {
                     SmartCard {
                         Layout.fillWidth: true
                         tint: side.c.famOrganize; iconName: "note"; text: app.t.all_notes; count: side.counts.all || 0
-                        selected: side.page !== "journal" && side.page !== "ask" && notes.folder === "all" && notes.query === ""
+                        selected: side.page !== "journal" && side.page !== "ask" && side.page !== "books" && notes.folder === "all" && notes.query === ""
                         onClicked: { search.text = ""; notes.setFolder("all"); side.placeChosen() }
                     }
                     SmartCard {
                         Layout.fillWidth: true
                         tint: side.c.famCommunicate; iconName: "people"; text: app.t.shared_notes; count: side.counts.shared || 0
-                        selected: side.page !== "journal" && side.page !== "ask" && notes.folder === "shared" && notes.query === ""
+                        selected: side.page !== "journal" && side.page !== "ask" && side.page !== "books" && notes.folder === "shared" && notes.query === ""
                         onClicked: { search.text = ""; notes.setFolder("shared"); side.placeChosen() }
                     }
                 }
                 Row_ { view: "journal"; iconName: "book"; text: app.t.journal }
+                Row_ { visible: books.enabled; view: "books"; iconName: "books"; text: books.t.books; count: { side.counts; return visible ? books.shelf().length : 0 } }
                 Row_ { view: "ask"; iconName: "ornis"; text: app.t.ornis_ask }
 
                 RowLayout {

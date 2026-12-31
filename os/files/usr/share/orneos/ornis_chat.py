@@ -103,6 +103,9 @@ def _ok(status: int) -> bool:
     return status in (100, 200, 201)
 
 
+SIGNS = re.compile(r"\(plan [^\s()]{1,40}\)")
+
+
 def clean(text: str) -> str:
     out = ABOUT_BLOCK.sub("", PROJECT_TAG.sub("", LOCAL_TAG.sub("", str(text or "").strip()))).strip().removesuffix(OS_TAG.strip()).strip()
     for tag in (WORK_TAG, RESEARCH_TAG, PLAN_TAG, COMPACT_TAG, FAST_TAG, EPHEMERAL_TAG):
@@ -312,6 +315,8 @@ def message(row: dict) -> dict | None:
         "plan": mode == "plan",
         "compact": mode == "compact",
         "about": about(row.get("content")) if role in ("human", "user") else "",
+        # what its joined text is signed with (a book's plan, sent once: notes_core/book_ask.py)
+        "signs": " ".join(SIGNS.findall(str(row.get("content") or ""))) if role in ("human", "user") else "",
         "task": str(row.get("ocp_task_id") or row.get("ocpTaskId") or ""),     # its steps are read from the task
     }
 

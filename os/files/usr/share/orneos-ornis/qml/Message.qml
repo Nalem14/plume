@@ -39,6 +39,8 @@ Item {
     signal fileRequested(string path)
     readonly property var c: theme.c
     readonly property bool mine: message.role === "human"
+    // what the page beside did here (a passage of the book corrected, a character who answers): it draws it itself
+    readonly property bool aside: message.role === "aside"
     readonly property int size: app.textSize
     // « /compact »: my command is a divider, Ornis's answer a card (its first line, the summary folded under it)
     readonly property bool compactAsk: mine && !!message.compact
@@ -48,7 +50,7 @@ Item {
     readonly property string compactBody: compactCard ? String(message.content || "").split("\n\n").slice(1).join("\n\n") : ""
     // each side made only for its role (a message of mine built Ornis's whole answer, hidden, and the other way round:
     // ~200 ms a row, a long conversation took seconds to open, 18/11/2026)
-    implicitHeight: compactAsk ? compactDivider.implicitHeight : mine ? (mineLoader.item ? mineLoader.item.implicitHeight : 0)
+    implicitHeight: aside ? (asideLoader.item ? asideLoader.item.implicitHeight : 0) : compactAsk ? compactDivider.implicitHeight : mine ? (mineLoader.item ? mineLoader.item.implicitHeight : 0)
                                                                     : (ornisLoader.item ? ornisLoader.item.implicitHeight : 0)
 
     HoverHandler { id: hover }
@@ -80,6 +82,14 @@ Item {
             color: msg.c.muted
         }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: msg.c.line }
+    }
+
+    Loader {
+        id: asideLoader
+        active: msg.aside
+        width: parent.width
+        sourceComponent: msg.aside ? chat.turnView : null
+        onLoaded: item.m = Qt.binding(() => msg.message.turn || item.none)
     }
 
     // ---- mine ----------------------------------------------------------------------------------------------
@@ -245,7 +255,7 @@ Item {
     // ---- Ornis ---------------------------------------------------------------------------------------------
     Loader {
         id: ornisLoader
-        active: !msg.mine && !msg.compactAsk
+        active: !msg.mine && !msg.compactAsk && !msg.aside
         width: parent.width
         sourceComponent: RowLayout {
             id: ornisColumn
@@ -481,7 +491,7 @@ Item {
                                         border.width: 0; z: -1 }
                         }
                     }
-                    readonly property var blocks: app.messageBlocks(msg.compactCard ? msg.compactBody : msg.answer)
+                    readonly property var blocks: app.messageBlocks(msg.compactCard ? msg.compactBody : !msg.olderShown && msg.message.shown ? msg.message.shown : msg.answer)
                     visible: blocks.length > 0 && (!msg.compactCard || msg.summaryOpen)
                     // Kept block by block: while a reply is written, only its last block (the one growing) is laid out
                     // again. A new array as the model rebuilt every block at each step of the text, and a long answer
@@ -533,7 +543,7 @@ Item {
                                 font.family: "Schibsted Grotesk"; font.pixelSize: msg.size
                                 color: msg.c.body
                                 selectionColor: msg.c.accentLine
-                                onLinkActivated: link => app.openLink(link)
+                                onLinkActivated: link => { if (!chat.followLink(link)) app.openLink(link) }
                                 // a web link (a numbered source): its site and page on hover
                                 ToolTip.visible: /^https?:/.test(hoveredLink)
                                 ToolTip.delay: 300
@@ -855,12 +865,14 @@ Item {
                         border.width: 1; border.color: msg.c.accentLine
                         opacity: visible ? 1 : 0
                         Behavior on opacity { NumberAnimation { duration: 180 } }
-                        RowLayout {
+                        GridLayout {
                             id: askRow
+                            readonly property bool narrow: askCard.width < 420        // beside another app: the buttons go under the words
                             anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                             anchors.leftMargin: 14; anchors.rightMargin: 6
-                            spacing: 8
+                            columnSpacing: 8; rowSpacing: 8
                             ColumnLayout {
+                                Layout.row: 0; Layout.column: 0
                                 Layout.fillWidth: true
                                 spacing: 2
                                 Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.vote_ask; font.family: "Schibsted Grotesk"; font.pixelSize: 14
@@ -868,12 +880,17 @@ Item {
                                 Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: app.t.vote_ask_sub; font.family: "Schibsted Grotesk"; font.pixelSize: 12
                                        color: msg.c.muted; wrapMode: Text.Wrap }
                             }
-                            OButton { kind: "secondary"; iconName: "thumbUp"; iconSize: 14; text: app.t.vote_yes
-                                      onClicked: msg.voter.answerCard(String(msg.message.id), 1) }
-                            OButton { kind: "secondary"; iconName: "thumbDown"; iconSize: 14; text: app.t.vote_no
-                                      onClicked: { msg.whyEdited({ id: String(msg.message.id), reason: "", comment: "", share: false })
-                                                   msg.voter.answerCard(String(msg.message.id), -1) } }
-                            OButton { kind: "quiet"; iconName: "close"; iconSize: 14; height_: 28; tip: app.t.vote_close
+                            Row {
+                                Layout.row: askRow.narrow ? 1 : 0; Layout.column: askRow.narrow ? 0 : 1; Layout.columnSpan: askRow.narrow ? 2 : 1
+                                spacing: 8
+                                OButton { kind: "secondary"; iconName: "thumbUp"; iconSize: 14; text: app.t.vote_yes
+                                          onClicked: msg.voter.answerCard(String(msg.message.id), 1) }
+                                OButton { kind: "secondary"; iconName: "thumbDown"; iconSize: 14; text: app.t.vote_no
+                                          onClicked: { msg.whyEdited({ id: String(msg.message.id), reason: "", comment: "", share: false })
+                                                       msg.voter.answerCard(String(msg.message.id), -1) } }
+                            }
+                            OButton { Layout.row: 0; Layout.column: askRow.narrow ? 1 : 2; Layout.alignment: askRow.narrow ? Qt.AlignTop : Qt.AlignVCenter
+                                      kind: "quiet"; iconName: "close"; iconSize: 14; height_: 28; tip: app.t.vote_close
                                       onClicked: msg.voter.answerCard(String(msg.message.id), 0) }
                         }
                     }

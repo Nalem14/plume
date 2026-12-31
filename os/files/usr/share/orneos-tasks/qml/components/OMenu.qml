@@ -47,7 +47,7 @@ Popup {
     onAboutToHide: {
         last = ({ at: Date.now(), parent: parent, x: x, y: y })
         giveBack()
-        fading = parent && parent.Window ? { had: null, now: parent.Window.activeFocusItem, at: 0 } : null
+        holder = null
     }
     function takeKeys() {
         if (!visible)
@@ -64,23 +64,14 @@ Popup {
         before = null
     }
     // once faded, Qt gives the keyboard to the page, even to a field nobody sees, though a card or a dialog has it by then
-    // (28/12: Échap no longer closed the card of an event). What had it just before that has it again.
-    property var fading: null            // {had, now, at}: who has the keyboard while it fades
-    Connections {
-        target: menu.fading && menu.parent ? menu.parent.Window.window : null
-        function onActiveFocusItemChanged() {
-            const f = menu.fading, t = Date.now()
-            if (!f) return
-            if (t - f.at > 30) f.had = f.now
-            f.at = t
-            f.now = menu.parent.Window.activeFocusItem
-        }
-    }
+    // (28/12: Échap no longer closed the card of an event). What had it at the end of the fade has it again: no clock, a slow
+    // machine ends the fade and the opening of the dialog together (31/12: Échap no longer closed the settings of a book).
+    property Item holder: null
     onClosed: {
-        const f = fading
-        fading = null
-        if (f && f.had && f.had !== f.now && f.had.visible && Date.now() - f.at < 30)
-            f.had.forceActiveFocus(Qt.PopupFocusReason)
+        const h = holder
+        holder = null
+        if (h && h.visible && h.Window.window && h.Window.activeFocusItem !== h && !keys.holds(h))
+            h.forceActiveFocus(Qt.PopupFocusReason)
     }
     // a line was chosen: the keyboard goes back first, so that what the line opens or edits keeps it
     function done() {
@@ -146,7 +137,12 @@ Popup {
     }
 
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 120; easing.type: Easing.OutCubic } }
-    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100 } }
+    exit: Transition {
+        SequentialAnimation {
+            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100 }
+            ScriptAction { script: menu.holder = menu.parent && menu.parent.Window ? menu.parent.Window.activeFocusItem : null }
+        }
+    }
 
     background: Item {
         RectangularShadow {

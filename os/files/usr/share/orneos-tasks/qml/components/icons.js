@@ -4,6 +4,13 @@
 
 var paths = {
     "plume": "M20 4C11 4 6 9 6 17 M6 17c7 0 12-5 14-13 M9.5 13.5h5 M6 17l-2 3",
+    // the Book mode of Notes
+    "books": "M4.5 4h4v16h-4z M8.5 4h4v16h-4z M14 5.3l3.8 -1l4 15.2l-3.8 1z M4.5 8h8",
+    "cut": "M4 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0 M4 17a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0 M8.7 8.3L20 16.5 M8.7 15.7L20 7.5",
+    "split": "M4 12h3 M10.5 12h3 M17 12h3 M7 8v-4h10v4 M7 16v4h10v-4",
+    "unite": "M7 4v5h10v-5 M7 20v-5h10v5 M12 9v6",
+    "sunset": "M4 18h16 M7 18a5 5 0 0 1 10 0 M12 6v3 M4.5 11l2 1.5 M19.5 11l-2 1.5",
+    "shuffle": "M4 12h5l4 -6h7 M9 12l4 6h7 M17 3l3 3l-3 3 M17 15l3 3l-3 3",
     "mail": "M3 5h18v14H3z M3 7l9 6 9-6",
     "mail-app": "M6.4 4.8h11.2a3.6 3.6 0 0 1 3.6 3.6v7.4a3.6 3.6 0 0 1 -3.6 3.6h-11.2a3.6 3.6 0 0 1 -3.6 -3.6v-7.4a3.6 3.6 0 0 1 3.6 -3.6z M3.6 7.2l6.5 5a3.1 3.1 0 0 0 3.8 0l6.5 -5 M5 5.9h14 M5.2 7.1h13.6 M6.8 8.3h10.4 M8.3 9.5h7.4 M9.9 10.7h4.2 M11.2 11.7h1.6 M16.8 15.8a.5 .5 0 1 0 1 0a.5 .5 0 1 0 -1 0",   // the app (sprite: mail-app); "mail" stays the sign of a message
     "notes-app": "M19.4 9.8v-1.8a3.4 3.4 0 0 0 -3.4 -3.4h-8a3.4 3.4 0 0 0 -3.4 3.4v9.4a3.4 3.4 0 0 0 3.4 3.4h2.2 M8.8 9h6.4 M8.8 13h2.6 M14.2 20l.4 -1.9l5 -5a.9 .9 0 0 1 1.4 1.4l-5 5z M15.2 19l5 -5",   // the app (sprite: notes-app); "note" stays the sign of a note
@@ -161,5 +168,8 @@ var paths = {
     "volume": "M4 9.5h3.5L12 5.5v13l-4.5-4H4z M15.5 9a4 4 0 0 1 0 6 M18 6.5a7.5 7.5 0 0 1 0 11",
     "stop": "M7 7h10v10H7z",
     "volumeOff": "M4 9.5h3.5L12 5.5v13l-4.5-4H4z M16 9.5l5 5 M21 9.5l-5 5",
-    "pauseBars": "M6 5h4.5v14H6z M13.5 5H18v14h-4.5z"
+    "pauseBars": "M6 5h4.5v14H6z M13.5 5H18v14h-4.5z",
+    "undo": "M9 14l-4 -4l4 -4 M5 10h9a5 5 0 0 1 0 10h-3",
+    "sliders": "M4 7h9 M17 7h3 M4 17h3 M11 17h9 M13 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M7 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0",
+    "text": "M5 6V5h14v1 M12 5v14 M9.5 19h5"
 };

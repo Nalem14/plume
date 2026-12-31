@@ -7,6 +7,7 @@ import alerts
 import cloud
 from module import Bundle
 from tasks_core.app import App
+from tasks_core.lender import Lender
 from tasks_core.library import Library
 from tasks_core.ornis import Ornis
 from tasks_core.reminders import Reminders
@@ -51,5 +52,5 @@ def build(qt):
         if library.stale(60):
             library.refresh()
 
-    context = {"app": app, "theme": theme, "tasks": library, "ornis": ornis}
+    context = {"app": app, "theme": theme, "tasks": library, "ornis": ornis, "lender": Lender(library)}
     return Bundle("tasks", app, context, QML / "TasksView.qml", QML / "Main.qml", on_active, keep=[reminders])

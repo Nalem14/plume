@@ -8,6 +8,7 @@ its ETag changes with its content. A change sent with If-Match is refused (412) 
 """
 import http.client
 import json
+import re
 import ssl
 import urllib.parse
 import uuid
@@ -24,6 +25,18 @@ class ApiError(Exception):
         super().__init__(message or f"HTTP {status}")
         self.status = status          # 0: no network
         self.body = body
+        self.unread = False           # the cloud has this note but could not read its text: it alone waits
+
+
+def failed(remote):
+    """The storage of the cloud failed while it read this note: the Notes app still answers 200, with the name of its error
+    as the text ("Erreur : OCP\\Files\\GenericFileException", "error": true). That is never the text of the note."""
+    return isinstance(remote, dict) and bool(remote.get("error"))
+
+
+def without_text(remote):
+    """What such an answer says for sure (id, ETag, title, folder), without the text nor "read only", both made up"""
+    return {k: v for k, v in remote.items() if k not in ("content", "readonly")} if failed(remote) else remote
 
 
 class Api:
@@ -97,11 +110,16 @@ class Api:
         return [n for n in (data or []) if isinstance(n, dict) and n.get("id") is not None]
 
     def notes_full(self):
+        """Every note with its text; those the cloud could not read are left out (read again on the next sync)."""
         data, _ = self.call("GET", "/notes")
-        return [n for n in (data or []) if isinstance(n, dict) and n.get("id") is not None]
+        return [n for n in (data or []) if isinstance(n, dict) and n.get("id") is not None and not failed(n)]
 
     def note(self, note_id):
         data, _ = self.call("GET", f"/notes/{int(note_id)}")
+        if failed(data):
+            error = ApiError(503, "unreadable note")
+            error.unread = True
+            raise error
         return data
 
     own = None                   # our app of the cloud (OWN) is there for this account: None as long as nobody asked
@@ -122,6 +140,61 @@ class Api:
                                                "category": note["category"], "favorite": bool(note["favorite"]),
                                                "modified": int(note["modified"] or 0)})
         return data
+
+    def create_all(self, notes):
+        """Some notes of a book in one call: the notes in the same order, None for one that could not be made; None when the cloud does not offer it"""
+        try:
+            made = self.mine("POST", "/books/notes", {"notes": notes})
+        except ApiError as error:
+            if error.status in (0, 401, 429):
+                raise
+            return None
+        return made if isinstance(made, list) else None
+
+    def book_ornis(self, body, stop, on_text):
+        """Ornis in a book: its answer as it is written → {text, windows}. stop: {now, close()} set from another thread; ApiError(0) when the network fails, with .began"""
+        began = [False]
+        payload = json.dumps(body, ensure_ascii=False).encode("utf-8", "replace")
+        make = http.client.HTTPSConnection if self._scheme == "https" else http.client.HTTPConnection
+        conn = make(self._host, timeout=170, **({"context": ssl.create_default_context()} if self._scheme == "https" else {}))
+        try:
+            conn.connect()
+            stop.conn = conn
+            conn.request("POST", self._prefix + OWN + "/books/ornis", body=payload, headers={"Authorization": self._auth, "User-Agent": "Orneos Notes", "OCS-APIRequest": "true",
+                                                                                           "Accept": "text/event-stream", "Content-Type": "application/json"})
+            res = conn.getresponse()
+            if res.status >= 300 or "text/event-stream" not in (res.getheader("Content-Type") or ""):
+                raise ApiError(404 if res.status < 400 else res.status)
+            said, out = [], None
+            for raw in res:
+                if stop.now:
+                    break
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                try:
+                    d = json.loads(line[5:])
+                except ValueError:
+                    continue
+                if d.get("t"):
+                    began[0] = True
+                    said.append(d["t"])
+                    on_text("".join(said))
+                elif d.get("end"):
+                    out = {"text": "".join(said), "windows": d.get("windows") or []}
+                elif d.get("error"):
+                    raise ApiError(429 if d["error"] == "quota" else 502, d["error"])
+            if out is None:
+                raise ConnectionError
+            return out
+        except (http.client.HTTPException, ConnectionError, TimeoutError, OSError, AttributeError, ValueError):
+            # (AttributeError, ValueError: closed from the other thread while it was read)
+            error = ApiError(0, "offline")
+            error.began = began[0]
+            raise error from None
+        finally:
+            stop.conn = None
+            conn.close()
 
     def update(self, note_id, note, etag):
         """Refused with 412 (ApiError, the cloud's note in .body) when the note changed in the cloud since etag."""
@@ -312,6 +385,12 @@ class Api:
             if status not in (201, 405):
                 raise ApiError(status, "folder")
 
+    def put_file(self, path, data):
+        """A file of the Drive, written or written again; path: from the root of the files"""
+        status, _, _ = self._dav("PUT", self._file(path), data, {"Content-Type": "application/octet-stream"})
+        if status not in (200, 201, 204):
+            raise ApiError(status, "file")
+
     def restore(self, href, category="", notes_path="Notes"):
         """Its folder first: Notes removes a folder left empty, and the trash puts back what has no folder any more at
         the root of the files, out of the notes."""
@@ -374,9 +453,10 @@ class Api:
                 for s in self._ocs("GET", f"{self.SHARES}?{query}") or []
                 if isinstance(s, dict) and int(s.get("share_type", -1)) in self.PEOPLE]
 
-    def share(self, internal_path, share_type, share_with, editable):
+    def share(self, internal_path, share_type, share_with, editable, write=3):
+        """write: what one who may write can do (15 for a folder: files made and taken away in it too)"""
         return self._ocs("POST", self.SHARES, {"path": internal_path, "shareType": int(share_type),
-                                               "shareWith": share_with, "permissions": 3 if editable else 1})
+                                               "shareWith": share_with, "permissions": write if editable else 1})
 
     def public_link(self, internal_path):
         """The note's public link as the cloud has it (its token, rights, password, expiry), None without one."""
@@ -424,8 +504,43 @@ class Api:
     def add_card(self, stack, title, text):
         return self._deck("POST", "/cards", {"title": title, "stackId": int(stack), "type": "plain", "order": 999, "description": text})
 
-    def update_share(self, share_id, editable):
-        return self._ocs("PUT", f"{self.SHARES}/{urllib.parse.quote(str(share_id))}", {"permissions": 3 if editable else 1})
+    def update_share(self, share_id, editable, write=3):
+        return self._ocs("PUT", f"{self.SHARES}/{urllib.parse.quote(str(share_id))}", {"permissions": write if editable else 1})
+
+    # ---- folders someone shared: a book one is invited to write in ------------------------------------------------
+    def given(self):
+        """[{id, path, name, who, edit}] of the folders others shared with the account"""
+        out = []
+        for s in self._ocs("GET", f"{self.SHARES}?shared_with_me=true") or []:
+            if isinstance(s, dict) and s.get("item_type") == "folder":
+                path = str(s.get("path") or s.get("file_target") or "")
+                out.append({"id": str(s.get("id")), "path": path, "name": path.rstrip("/").rsplit("/", 1)[-1],
+                            "who": str(s.get("displayname_owner") or s.get("uid_owner") or ""), "edit": bool(int(s.get("permissions") or 0) & 2)})
+        return out
+
+    def _file(self, path):
+        return f"/remote.php/dav/files/{urllib.parse.quote(self.user)}/" + urllib.parse.quote(path.strip("/"))
+
+    def book_in(self, path):
+        """The index of the book there is in this folder (a note at its top), None without one"""
+        status, _, raw = self._dav("PROPFIND", self._file(path), f'<d:propfind xmlns:d="{D}"><d:prop><d:getcontentlength/></d:prop></d:propfind>', {"Depth": "1"})
+        if status != 207:
+            raise ApiError(status, "folder")
+        files = [(r.findtext(f"{{{D}}}href") or "", int(r.findtext(f".//{{{D}}}getcontentlength") or 0)) for r in ET.fromstring(raw).findall(f"{{{D}}}response")[1:]]
+        for href, _size in [x for x in files if re.search(r"\.(md|markdown|txt)$", urllib.parse.unquote(x[0]), re.I) and x[1] < 400000][:4]:
+            status, _, raw = self.request("GET", urllib.parse.urlsplit(href).path)
+            text = raw.decode("utf-8", "replace") if status == 200 else ""
+            if re.match(r"---\n(?:[^\n]*\n)*?book: book\n", text):
+                return text
+        return None
+
+    def adopt(self, path, notes_path, category, name):
+        """A folder someone shared, put among the notes of this account only (the same files)"""
+        self.mkdir(notes_path, category)
+        target = self.server + self._file((notes_path or "Notes").strip("/") + "/" + category + "/" + name)
+        status, _, _ = self._dav("MOVE", self._file(path), None, {"Destination": target, "Overwrite": "F"})
+        if status not in (201, 204):
+            raise ApiError(status, "folder")
 
     def unshare(self, share_id):
         return self._ocs("DELETE", f"{self.SHARES}/{urllib.parse.quote(str(share_id))}")

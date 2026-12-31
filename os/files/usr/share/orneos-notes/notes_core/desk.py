@@ -16,7 +16,7 @@ from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 
 import links as chips
-from notes_core import agenda, comments, dates, markdown
+from notes_core import agenda, comments, dates, follow, markdown
 from notes_core.api import ApiError
 from notes_core.reach import Reach
 from qtext import units, whole
@@ -149,6 +149,7 @@ class Desk(Reach):
         self._busy = set()                           # links whose task is being written in the cloud
         self._cards = {}                             # the Kanban cards that name a note, as last read
         self._digests = {}                           # what a card says of a text, kept as long as the text is the same
+        library.look = self.look                     # a PDF has the letters and the paper of its note
         library.changed.connect(self._read)
         self._later = QTimer(self, singleShot=True, interval=0)
         self._later.timeout.connect(self.homeChanged)
@@ -483,6 +484,22 @@ class Desk(Reach):
             old, new = html.escape("".join(a[i:j])), html.escape("".join(b[k:m]))
             out.append(new if kind == "equal" else (f"<s>{old}</s> " if old.strip() else old) + (f'<b><font color="{html.escape(color)}">{new}</font></b>' if new.strip() else new))
         return "".join(out)
+
+    @Slot(str, str, str, result=str)
+    def reworded(self, before, after, color):
+        """The same for a passage as it is in the note, on several lines"""
+        return self.diff(comments.bare(before).strip(), after.strip(), color).replace("\n", "<br>")
+
+    @Slot(str, str, str, result="QVariantList")
+    def changes(self, before, after, color):
+        """A whole text beside what Ornis makes of it, line by line: [{kind: same | here (gone) | other (new), text} or {kind: "changed", rich}]"""
+        a, b, out, i, j = comments.bare(before).strip("\n").split("\n"), after.split("\n"), [], 0, 0
+        for x, y in [*follow.pairs(a, b), (len(a), len(b))]:
+            out += [{"kind": "here", "text": t} for t in a[i:x] if t.strip()] + [{"kind": "other", "text": t} for t in b[j:y] if t.strip()]
+            if x < len(a):
+                out.append({"kind": "same", "text": a[x]} if a[x] == b[y] else {"kind": "changed", "rich": self.diff(a[x], b[y], color)})
+            i, j = x + 1, y + 1
+        return out
 
     @Slot("QVariant", str)
     def tintLinks(self, document, color):

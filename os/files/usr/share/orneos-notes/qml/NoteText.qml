@@ -37,6 +37,8 @@ Flickable {
     property string before: ""              // the text as last read or saved: what a sync brought since is merged with
     property Component header: null
     property Component footer: null
+    property bool held: false                // something stands in the text that Échap puts away first (what Ornis proposes): escaped() → done
+    property var escaped: null
     signal saved()
     signal linkRequested()                   // Ctrl+Maj+K: « Lier à… »
     // « Rechercher dans la note »: what is looked for, its matches (positions) and the one shown
@@ -59,6 +61,7 @@ Flickable {
             contentY = Math.min(contentHeight - height, bottom - height)
     }
 
+    function raw() { return helper ? helper.written() : area.text }
     // ---- loading and saving ----------------------------------------------------------------------------
     function load(content) {
         loading = true
@@ -76,23 +79,42 @@ Flickable {
             saveTimer.stop()
             dirty = false
             const was = before
-            before = area.text
-            notes.setContent(key, area.text, was)
+            before = raw()
+            notes.setContent(key, before, was)
             saved()
         }
     }
-    // a sync changed the note while it is open: taken in, the cursor kept where it was
+    // a sync changed the note while it is open: only what differs changes, and the letter typed next still goes in its word (or its cell)
     function takeRemote(content) {
-        if (dirty || area.text === content)
+        content = content || ""
+        if (dirty || raw() === content)
             return
-        // the cursor stays on the same words: moved by what changed before it
-        const at = area.cursorPosition, before = area.text
-        let same = 0
-        while (same < at && same < content.length && before[same] === content[same]) same++
-        const shift = same < at ? content.length - before.length : 0
-        load(content)
-        area.cursorPosition = Math.max(0, Math.min(at + shift, area.length))
+        const head = area.cursorPosition, tail = head === area.selectionStart ? area.selectionEnd : area.selectionStart
+        const cell = cellField ? cellRange() : null, typing = cell ? cellField.cursorPosition : 0, said = cell ? cellField.text : ""
+        const y = area.positionToRectangle(head).y - contentY
+        loading = true
+        const at = helper.take(content, [tail, head, cell ? cell.from : 0])
+        if (cell) { area.cursorPosition = at[2]; followCell(at[2], typing, said) }
+        else if (at[0] !== at[1]) area.select(at[0], at[1])
+        else area.cursorPosition = at[1]
+        before = content
+        helper.settle()
+        loading = false
+        dirty = false
+        saveTimer.stop()
+        // what one reads or writes does not jump when lines come above it
+        if (area.activeFocus) contentY = Math.max(0, area.positionToRectangle(area.cursorPosition).y - y)
         if (findText) refind(false)
+    }
+    // the cell being written in is maybe on another row, in another table
+    function followCell(pos, typing, said) {
+        const table = tableAt(pos), t = tables[table]
+        if (!t) { closeCell(); area.forceActiveFocus(); return }
+        const row = Math.max(0, t.rows.findIndex(r => pos >= r.pos && pos <= r.end))
+        const col = t.rows[row].cells.findIndex(d => pos <= t.rows[row].pos + d.to)
+        if (table === editTable && row === editRow && col === editCol) return               // the field followed by itself
+        editCell(table, row, Math.max(0, col), true)
+        if (cellField) cellField.cursorPosition = helper.moved(said, cellField.text, typing)
     }
 
     // ---- find (and replace) in the note ----------------------------------------------------------------------
@@ -717,7 +739,8 @@ Flickable {
     property string choiceKind: ""
     property int choiceOff: -1               // closed with Échap: not again at the same place
     property var extras: () => []            // what the window around can insert too (Editor.qml): files, tasks, Ornis…
-    readonly property var openers: [/(?:^|\s)(\/)([^\s\/\\()\[\]{}<>"]{0,30})$/, /(?:^|[\s(])(\[\[)([^\[\]\n]{0,60})$/, /(?:^|[\s(])(@)([^\s@()\[\]][^@()\[\]\n]{0,40}|)$/, /(?:^|\s)(#)([^\s#`()\[\]]{1,40})$/, /(?:^|[\s(])(:)([A-Za-zÀ-ÿ_+]{2,24}|)$/]
+    // (« @ » : up to 64 characters, the longest name an account can have)
+    readonly property var openers: [/(?:^|\s)(\/)([^\s\/\\()\[\]{}<>"]{0,30})$/, /(?:^|[\s(])(\[\[)([^\[\]\n]{0,60})$/, /(?:^|[\s(])(@)([^\s@()\[\]][^@()\[\]\n]{0,63}|)$/, /(?:^|\s)(#)([^\s#`()\[\]]{1,40})$/, /(?:^|[\s(])(:)([A-Za-zÀ-ÿ_+]{2,24}|)$/]
     property int emojiAt: -1                 // « Émoji » chosen in the menu: the usual ones, before anything is typed
     function folded(words) { return String(words).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase() }
     function inCode(pos) { return (area.text.slice(0, pos).match(/^\s{0,3}(```|~~~)/gm) || []).length % 2 === 1 }
@@ -924,7 +947,7 @@ Flickable {
             Component.onCompleted: if (flick.helper) { flick.helper.attach(area.textDocument, flick.textSize); flick.helper.setRule(flick.rule) }
             onTextChanged: {
                 // only its look changed (a mark hidden, a row made higher): nothing to save
-                if (!flick.loading && !flick.readOnly && (flick.dirty || area.text !== flick.before)) {
+                if (!flick.loading && !flick.readOnly && (flick.dirty || flick.raw() !== flick.before)) {
                     flick.dirty = true
                     saveTimer.restart()
                 }
@@ -990,11 +1013,13 @@ Flickable {
             }
             Keys.onEscapePressed: event => {
                 if (flick.choices.length) { flick.choiceOff = flick.choiceFrom; flick.closeChoices(); event.accepted = true }
+                else if (flick.escaped && flick.escaped()) event.accepted = true
                 else event.accepted = false
             }
             // the editor's own keys go before the shortcuts of the window around it (Plume: Ctrl+K is its palette)
             Keys.onShortcutOverride: event => {
                 if (flick.readOnly) return
+                if (event.key === Qt.Key_Escape && flick.held) { event.accepted = true; return }
                 const ctrl = event.modifiers & Qt.ControlModifier, shift = event.modifiers & Qt.ShiftModifier
                 if (ctrl && [Qt.Key_B, Qt.Key_I, Qt.Key_K, Qt.Key_U].indexOf(event.key) >= 0) event.accepted = true
                 else if (ctrl && shift && [Qt.Key_X, Qt.Key_L, Qt.Key_T, Qt.Key_H, Qt.Key_7, Qt.Key_8, Qt.Key_V].indexOf(event.key) >= 0) event.accepted = true

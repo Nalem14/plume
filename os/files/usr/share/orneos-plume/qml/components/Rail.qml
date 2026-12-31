@@ -8,13 +8,17 @@ import QtQuick.Layouts
 Rectangle {
     id: rail
     readonly property var c: theme.c
+    objectName: "rail"
     implicitWidth: 76
     color: c.railBg                     // a step darker than the columns of the modules, as the web's rail
     signal appsRequested()
     signal linkDropped(string targetModule, var items)
-    readonly property var families: ({ mail: c.famCommunicate, contacts: c.famCommunicate, calendar: c.famOrganize,
-                                        tasks: c.famOrganize, notes: c.famDocs, passwords: c.famTools, ornis: c.famCommunicate,
-                                        meet: c.famCommunicate, photos: c.famMedia })
+    // {module: its family's colour}, from the one list of apps (design/apps/catalogue.json), as the Apps panel
+    readonly property var families: {
+        const out = { ornis: c.famCommunicate }
+        for (const a of apps.all) if (a.module) out[a.module] = c["fam" + a.family.charAt(0).toUpperCase() + a.family.slice(1)]
+        return out
+    }
     // a module of the grid in front (the Photothèque): the Apps button holds its place, in its colour
     readonly property var gridModule: (suite.grid || []).find(g => g.key === plume.module) || null
 

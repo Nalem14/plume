@@ -22,6 +22,7 @@ from PySide6.QtCore import Property, QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
 from ornis_core import feedback, tools
+from ornis_core.beside import Beside, label_of
 from ornis_core.rows import Rows
 import cloud
 import system
@@ -92,7 +93,7 @@ class _Answered:
         return run
 
 
-class Chat(QObject):
+class Chat(Beside):
     changed = Signal()             # list, open conversation, state
     streamChanged = Signal()       # the reply being written
     scheduledChanged = Signal()
@@ -170,6 +171,7 @@ class Chat(QObject):
         self.changed.connect(self._rows_later)
         self._app = app
         self._t = app.t
+        self._links = []
         self._who = self._account_key()
         self._place = 0               # grows each time another conversation is shown: an answer knows if its view is left
         self._turn = None             # the question being sent (_send)
@@ -298,6 +300,7 @@ class Chat(QObject):
             self._place += 1
             self._sessions, self._messages, self._pending, self._jobs, self._task_sessions, self._scheduled_rows = [], [], [], [], [], []
             self._files, self._links, self._later, self._mentions = [], [], [], []
+            self._asides, self._aside, self._asked_of, self._dropped, self._looking = [], None, "", "", ""
             self._unsent, self._boxes, self._doomed, self._unread, self._seen_messages, self._known = {}, {}, {}, {}, {}, {}
             self._inflight, self._profile, self._profile_due, self._estimate, self._context, self._steps_of = {}, {}, {}, {}, {}, {}
             self._gone, self._turn, self._about, self._quota_info, self._unread_seen = set(), None, None, None, None
@@ -915,7 +918,7 @@ class Chat(QObject):
                 continue                       # only the last answer of a question carries its versions
             older = self._versions_of(asked)
             m["versions"] = [dict(v, current=False) for v in older] + ([{"content": m["content"], "question": "", "current": True}] if older else [])
-        return out
+        return self._with_asides(self._linked_rows(out))
 
     # ---- versions: the cloud keeps one answer per question; the ones before stay on this computer -------------------
     VERSIONS = system.STATE / "ornis-versions.json"
@@ -967,6 +970,11 @@ class Chat(QObject):
     def busy(self):
         return self._busy
 
+    @Property(bool, notify=streamChanged)
+    def occupied(self):
+        """Ornis answers, or the page beside does (Beside.aside): the box offers « Arrêter », what is written waits."""
+        return self._busy or self._aside is not None
+
     @Property(str, notify=streamChanged)
     def stream(self):
         return self._stream
@@ -983,6 +991,8 @@ class Chat(QObject):
             if self._computer.get("phase") == "asking":
                 return self._t["ornis_computer_asking"]
             return self._t["ornis_computer_running"].replace("%1", str(self._computer.get("summary") or "").split("\n")[0])
+        if self._looking:
+            return self._looking
         if self._slow and not self._stream:
             return self._t["ornis_slow"]
         if self._working:
@@ -1233,7 +1243,11 @@ class Chat(QObject):
         return bool(getattr(self, "_panel", False))
 
     def set_panel(self, shown):
+        opened = bool(shown) and not self.panelShown
         self._panel = bool(shown)
+        if opened:
+            self._dropped = ""
+            self.settle()
         self.changed.emit()
 
     @Slot(bool)
@@ -1278,6 +1292,9 @@ class Chat(QObject):
             last = self._app.pref("session")
             if last and any(s["id"] == last for s in rows):
                 self.open(last)
+            if self._settle_due and self.panelShown:      # the panel opened before the list came
+                self.settle()
+            self._settle_due = False
 
     @Slot(str)
     def setQuery(self, query):
@@ -1297,6 +1314,7 @@ class Chat(QObject):
             self._give_back(left)
         self._place += 1
         self._ephemeral_next = False
+        self._leave_asides(session_id)
         self._remember_messages()
         if getattr(self, "_later", None):
             self._clear_later(give_back=True)
@@ -1316,7 +1334,7 @@ class Chat(QObject):
         self._reveal.stop()
         self._target = ""
         self._busy, self._stream, self._working, self._error, self._slow = False, "", [], "", False
-        self._live_steps, self._reasoning, self._computer, self._turn = [], "", None, None
+        self._live_steps, self._reasoning, self._computer, self._turn, self._looking = [], "", None, None, ""
         if session_id in self._unsent:           # its question is still here, to be sent again
             self._messages = self._with_unsent(session_id, self._messages)
             self._error = self._unsent[session_id]["problem"]
@@ -1369,6 +1387,9 @@ class Chat(QObject):
             self.streamChanged.emit()
             return
         self._messages = self._with_unsent(session_id, messages)
+        for a in self._here():                 # made here before its messages came: after them
+            if a.after is None:
+                a.after, a.at = (messages[-1]["id"] if messages else ""), len(messages)
         self._pending = status["pending"]
         self._remembered = status["remembered"]
         self.changed.emit()
@@ -1414,6 +1435,7 @@ class Chat(QObject):
     def _drop_traces(self, session_id):
         """A conversation deleted: nothing of it stays on this computer."""
         self._gone.add(session_id)
+        self._asides = [a for a in self._asides if a.sid != session_id]
         for kept in (self._seen_messages, self._boxes, self._unsent, self._drafts):
             kept.pop(session_id, None)
         self._drafts_due.start()
@@ -1423,7 +1445,10 @@ class Chat(QObject):
 
     @Slot()
     def newChat(self):
+        if self._host is not None:
+            self._about, self._dropped = None, ""
         self.open("")
+        self.offer()
 
     @Slot(str)
     def newChatInProject(self, pid):
@@ -1474,14 +1499,14 @@ class Chat(QObject):
         """False: nothing was taken (the box keeps its text)."""
         text = (text or "").strip()
         unsent = self._current in self._unsent
-        if (self._busy or unsent) and text:   # written while Ornis answers: sent after the reply, as in Claude Code
+        if (self.occupied or unsent) and text:   # written while Ornis answers: sent after the reply, as in Claude Code
             box = self._take_box()
             if box is None:
                 return False
             self._later = list(getattr(self, "_later", [])) + [dict(box, text=text)]
             self._later_for = self._current
             self.laterChanged.emit()
-            if not self._busy:           # the question before it did not leave: it goes first
+            if not self.occupied:        # the question before it did not leave: it goes first
                 self.retry()
             return True
         return self._send(text, [])
@@ -1495,8 +1520,9 @@ class Chat(QObject):
         box = {"files": list(self._files), "links": list(getattr(self, "_links", [])), "about": getattr(self, "_about", None)}
         self._inflight.update({f["key"]: f for f in box["files"] if f["state"] == "uploading"})
         if any(box.values()):
-            self._files, self._links, self._about = [], [], None
+            self._files, self._links, self._about = [], [], self._next_about(box["about"])
             self.filesChanged.emit()
+            self.hostChanged.emit()
         return box
 
     def _put_back(self, box):
@@ -1505,7 +1531,9 @@ class Chat(QObject):
             self._inflight.pop(f["key"], None)
         self._files = list(box.get("files") or []) + self._files
         self._links = list(box.get("links") or []) + list(getattr(self, "_links", []))
-        self._about = getattr(self, "_about", None) or box.get("about")
+        a = box.get("about")
+        if a and (not self._about or self._about.get("stay") and not a.get("stay")) and (not a.get("host") or self._host is not None and a["host"] == self._host.id):
+            self._about = a
         self.filesChanged.emit()
 
     @Property("QVariantList", notify=streamChanged)
@@ -1572,7 +1600,7 @@ class Chat(QObject):
             return
         box = later.pop(index)
         self._later = []                     # stop() gives the queue back to the box: kept here instead
-        if self._busy:
+        if self.occupied:
             self.stop()
         self._later, self._later_for = later, self._current
         self.laterChanged.emit()
@@ -1590,7 +1618,7 @@ class Chat(QObject):
     def _send_later(self):
         """The reply is there (and asks nothing): the next waiting message goes."""
         later = list(getattr(self, "_later", []))
-        if not later or self._busy or self._pending or getattr(self, "_later_for", None) not in (self._current, ""):
+        if not later or self.occupied or self._pending or getattr(self, "_later_for", None) not in (self._current, ""):
             return
         box = later.pop(0)
         self._later = later
@@ -1987,24 +2015,25 @@ class Chat(QObject):
     # ---- what Plume has open (a message, an event, a contact), joined to the next question ----------------------
     @Property("QVariantMap", notify=filesChanged)
     def about(self):
-        """{kind, label, icon} of what goes with the next question, or {} (the text itself stays here)."""
-        a = getattr(self, "_about", None) or {}
-        return {k: a.get(k, "") for k in ("kind", "label", "icon")} if a else {}
+        """{kind, label, icon} of what goes with the next question, or {} (the text itself stays here); what a page lends (Beside)
+        also has a second line (small), a face, the words of the empty box (ph) and perhaps a menu."""
+        a = self._about or {}
+        return dict({k: a.get(k) or "" for k in ("kind", "label", "icon", "small", "ph")}, face=a.get("face") or {}, menu=bool(a.get("menu"))) if a else {}
 
     @Slot("QVariantMap")
     def setAbout(self, item):
         """Plume's panel: what is open beside it ({} : nothing). Its text leaves with the next question only."""
         item = dict(item or {})
-        self._about = {k: str(item.get(k) or "") for k in ("kind", "label", "icon", "text")} if item.get("text") else None
+        self._about = dict({k: str(item.get(k) or "") for k in ("kind", "label", "icon", "text")}, page=True) if item.get("text") else None
         self.filesChanged.emit()
 
-    def _with_links(self, text, box):
+    def _with_links(self, text, box, session=None):
         """The message as the agent reads it: the chosen skills and MCP servers first, the linked files after,
         then what Plume has open (once: the next question asks again only if something else is chosen)."""
         about = box.get("about")
         if about:
-            text = text + about_block(about["label"], about["text"])
-        resume = getattr(self, "_resume", {}).pop(self._current, None)
+            text = text + about_block(about["label"], about.get("text") or "", limit=about.get("max") or 6000)
+        resume = getattr(self, "_resume", {}).pop(self._current if session is None else session, None)
         if resume:                       # a branch's first question: the conversation it came from, read by the agent
             text = text + about_block(resume["label"], resume["text"], limit=12000)
         links = box.get("links")
@@ -2111,18 +2140,31 @@ class Chat(QObject):
         if self._client() is None:
             return
         self._unsent.pop(self._current, None)
+        had = self._messages[at].get("about")
+        about = self._host.about() if had and self._host is not None and label_of(self._host.label()) == label_of(had) else None
         self._messages = self._messages[:at]
-        self._send(text, drop, files)
+        self._asides = [a for a in self._asides if a.sid != self._current or a.at <= at]
+        self._send(text, drop, files, about=self._join(about))
 
-    def _send(self, text, drop, kept=None, work=False, mode=None, box=None):
+    def _send(self, text, drop, kept=None, work=False, mode=None, box=None, about=None):
         """The question, shown at once, then sent (_post). `box`: the files and links that waited with it (a queued
         message); by default those of the box. False when there is nothing to send or it cannot leave (the box keeps it)."""
         text = (text or "").strip()
         client = self._client()
-        if client is None or self._busy or not (text or kept or box or self._files):
+        if client is None or self.occupied or not (text or kept or box or self._files):
             return False
+        lent = (self._about if box is None else box.get("about")) if kept is None else None
+        if lent and lent.get("take"):            # the page answers this one itself (a character of the book)
+            if not text:
+                return False
+            if lent.get("host") != getattr(self._host, "id", None):
+                lent = None                      # it was left meanwhile: asked of Ornis then
+                box = dict(box or {}, about=None)
+            else:
+                lent["take"](text)
+                return True
         if kept is not None:
-            box = {}
+            box = {"about": about}
         elif box is None:
             box = self._take_box()
             if box is None:
@@ -2132,9 +2174,15 @@ class Chat(QObject):
                                                  "name": f["name"], "thumb": f["thumb"]} for f in entries]
         if not text and not files:
             return False
-        about = (box.get("about") or {}).get("label", "")
-        sent = self._with_links(text, box) if kept is None else text
+        lent = box.get("about") or {}
+        about = label_of(lent.get("label", ""))
         session_id = self._current
+        # looked up for this very question (Beside._prepare): joined then
+        ready = lent.get("ready")
+        sent = text if ready else self._with_links(text, box)
+
+        def make(body):
+            return self._with_links(text, dict(box, about=dict(lent, text=body, max=lent.get("max") or 400000)), session_id)
         if mode is None:
             mode = "plan" if not work and self.askMode == "plan" else ""
         project = self.project
@@ -2145,7 +2193,7 @@ class Chat(QObject):
             self._remembered = True
         # shown at once; the cloud keeps it
         turn = {"session": session_id, "text": text, "sent": sent, "files": files, "entries": entries, "box": box, "drop": list(drop),
-                "work": work, "mode": mode, "project": project, "first": first, "ephemeral": ephemeral, "remember": remember,
+                "about": lent, "ready": ready, "make": make, "halt": None, "who": self._who, "work": work, "mode": mode, "project": project, "first": first, "ephemeral": ephemeral, "remember": remember,
                 "after": self._last_id(), "asked": False, "local": {
                     "id": f"local-{time.time()}", "role": "human", "content": text, "timestamp": int(time.time()), "sources": [],
                     "attachments": files, "plan": mode == "plan", "compact": mode == "compact", "about": about}}
@@ -2169,7 +2217,15 @@ class Chat(QObject):
         if turn["work"]:
             self._job_timer.start()
         client = self._client()
-        self._posts.put(lambda: self._post(client, turn))
+        if turn["session"]:
+            self._keep(turn)
+
+        def go():
+            self._posts.put(lambda: self._post(client, turn))
+        if turn.get("ready"):
+            self._prepare(turn, go)
+        else:
+            go()
 
     def _post(self, client, turn):
         entries, files = turn["entries"], turn["files"]
@@ -2236,6 +2292,8 @@ class Chat(QObject):
             self._app.setPref("ephemeral", list(self._app.pref("ephemeral") or []) + [session_id])
         if here:
             self._current = session_id
+            for a in self._asides:
+                a.sid = a.sid or session_id
             self._app.setPref("session", session_id)
             self._new_project, self._ephemeral_next = "", False
             if turn["work"]:
@@ -2245,6 +2303,7 @@ class Chat(QObject):
                 self.keepDraft("", "")
         elif turn["ephemeral"]:               # left before it existed: forgotten once the cloud has done with it
             turn["forget"] = True
+        self._keep(turn)
         if turn["project"] and self.projects:
             self.projects.assign(session_id, turn["project"])
         named = " ".join(turn["text"].split())
@@ -2575,14 +2634,21 @@ class Chat(QObject):
         client, task = self._client(), self._task
         if self._consent:
             self._answer_consent("deny", "")
+        if self._aside is not None:            # what the page beside does here
+            self._clear_later(give_back=True)
+            self._end_aside(self._aside, True)
+            return
+        halt = (self._turn or {}).get("halt")
         self._clear_later(give_back=True)      # stopped to change course: what was waiting comes back to be edited
         if self._turn and self._turn["run"] == self._run:
             self._turn["stopped"] = True       # its answer has no id yet: stopped as soon as it has one (_post)
         self._run += 1
         self._reveal.stop()
-        self._target = ""
+        self._target = self._looking = ""
         self._busy, self._stream, self._working = False, "", []
         self.streamChanged.emit()
+        if halt:                               # still looking for what goes with the question
+            halt()
         if client and task:
             self._bg(lambda: client.cancel(task))
 

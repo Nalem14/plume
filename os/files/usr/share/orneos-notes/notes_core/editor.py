@@ -13,7 +13,7 @@ import re
 import unicodedata
 
 import links
-from notes_core import tables as md_tables
+from notes_core import follow, tables as md_tables
 from notes_core.comments import front
 from qtext import units, whole
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
@@ -399,6 +399,8 @@ class EditorHelper(QObject):
         self._frames = []
         self._codes = []
         self._size = 16
+        self._held = None         # what Ornis was asked about, as two cursors: it stays the same words while one writes elsewhere
+        self._gap = 0             # the room under them, where its proposal stands
         self._rule = 0            # a ruled paper: the height of its lines (0: plain), so that the words sit on them
         theme.changed.connect(self._restyle)
 
@@ -479,6 +481,65 @@ class EditorHelper(QObject):
             cursor.setPosition(max(0, min(end, last)), QTextCursor.MoveMode.KeepAnchor)
             cursor.insertText(text)
         cursor.endEditBlock()
+
+    @Slot(result=str)
+    def written(self):
+        """The text as the file has it: Qt's plain text turns every no-break space (« Vraiment ? ») into a space"""
+        return re.sub("[\u2028\u2029\ufdd0\ufdd1]", "\n", self._doc.toRawText()) if self._doc is not None else ""
+
+    # ---- a text that comes from elsewhere while one writes ------------------------------------------------------------
+    @Slot(str, "QVariantList", result="QVariantList")
+    def take(self, text, places):
+        """The document brought to this text by touching only what differs. places (the cursor, the other end of the selection…) → where they are now:
+        at the same letter of the same word."""
+        places = [int(x) for x in (places.toVariant() if hasattr(places, "toVariant") else places)]
+        if self._doc is None:
+            return places
+        had, now = units(self._doc.toRawText()).replace("\u2029", "\n"), units((text or "").replace("\r\n", "\n").replace("\r", "\n"))
+        changes = follow.edits(had, now)
+        if changes:
+            cursor = QTextCursor(self._doc)
+            cursor.beginEditBlock()
+            for start, end, new in reversed(changes):
+                cursor.setPosition(start)
+                cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+                cursor.insertText(whole(new))
+            cursor.endEditBlock()
+        return [follow.moved(had, changes, x) for x in places]
+
+    # ---- the words Ornis works on, and the room for what it proposes under them (Proposal.qml) ----------------------------
+    @Slot(int, int, int)
+    def hold(self, start, end, under):
+        """start, end: the words; under: the place its proposal stands under (the end of their table, of their callout…)"""
+        self._held = []
+        for at, stays in ((start, False), (end, True), (under, True)):
+            cursor = QTextCursor(self._doc)
+            cursor.setPosition(max(0, min(at, self._doc.characterCount() - 1)))
+            cursor.setKeepPositionOnInsert(stays)
+            self._held.append(cursor)
+
+    @Slot(result="QVariantList")
+    def held(self):
+        """[start, end, under] now"""
+        return [c.position() for c in self._held] if self._held and self._doc is not None else []
+
+    @Slot(int)
+    def setGap(self, height):
+        """The room kept under them; 0: put back as it was"""
+        if height == self._gap or self._doc is None:
+            return
+        self._gap = height
+        if self._highlighter is not None:
+            lines = units(self._doc.toPlainText()).split("\n")
+            self._indent(lines, md_tables.follows(lines))
+        if not height:
+            self._held = None
+
+    @Slot(str, str, int, result=int)
+    def moved(self, before, after, at):
+        """The same for a field of the page (a cell of a table): where its cursor stands in the new text"""
+        before = units(before)
+        return follow.moved(before, follow.edits(before, units(after)), at)
 
     @Slot(int)
     def setSize(self, size):
@@ -609,7 +670,7 @@ class EditorHelper(QObject):
     def _indent(self, lines, under):
         """The next lines of a list item start under its text, not under its mark. Kept out of what Ctrl+Z undoes."""
         inside, block, todo = False, self._doc.begin(), []
-        margins = {}
+        margins, under_ = {}, self._held[2].blockNumber() if self._gap and self._held else -1
         for n, line in enumerate(lines):
             margin = 0.0
             if FENCE.match(line):
@@ -625,18 +686,20 @@ class EditorHelper(QObject):
             turn = 0.0 if n in under else -margin
             row = n in self._highlighter.known and self._highlighter.known[n][0] == "row"
             rule = 0 if row or n == 0 else self._rule                # a table has its own heights, the title its room
-            if abs(now.leftMargin() - margin) > 0.6 or abs(now.textIndent() - turn) > 0.6 or int(now.lineHeight()) != rule:
-                todo.append((block.position(), margin, turn, rule))
+            gap = self._gap if n == under_ else 0
+            if abs(now.leftMargin() - margin) > 0.6 or abs(now.textIndent() - turn) > 0.6 or int(now.lineHeight()) != rule or int(now.bottomMargin()) != gap:
+                todo.append((block.position(), margin, turn, rule, gap))
             block = block.next()
         if not todo:
             return
         cursor = QTextCursor(self._doc)
         cursor.joinPreviousEditBlock()
-        for position, margin, turn, rule in todo:
+        for position, margin, turn, rule, gap in todo:
             cursor.setPosition(position)
             f = cursor.blockFormat()
             f.setLeftMargin(margin)
             f.setTextIndent(turn)
+            f.setBottomMargin(gap)
             f.setLineHeight(rule, (QTextBlockFormat.LineHeightTypes.FixedHeight if rule else QTextBlockFormat.LineHeightTypes.SingleHeight).value)
             cursor.setBlockFormat(f)
         cursor.endEditBlock()

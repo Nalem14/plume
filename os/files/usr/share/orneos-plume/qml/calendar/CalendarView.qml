@@ -18,6 +18,7 @@ Rectangle {
     property date anchor: new Date()
     property string mode: "week"                // day, week, month, year, planning or team
     property bool tray: false                   // « À placer » beside the grid
+    property real covered: 0                    // what Ornis hides at the right, laid over a small window
     property alias editor: editor
     property alias card: card
     property alias replies: replyDialog
@@ -52,7 +53,7 @@ Rectangle {
         agendaDays = 60; selection = []; slot = null; moves = []
         if (agenda.web.prefs.start === "last") plume.setPref("cal_view", mode)
     }
-    onVisibleChanged: if (visible) agenda.web.wake()
+    onVisibleChanged: if (visible) agenda.web.wake(); else card.close()
     Component.onCompleted: {
         // the view it opens on: the one chosen in the settings, else the last one
         const wanted = agenda.web.prefs.start, last = plume.prefs.cal_view || "week"
@@ -1252,7 +1253,7 @@ Rectangle {
             onTriggered: view.removeCalendar(calMenu.cal)
         }
     }
-    Toast { id: calToast; undoKeys: false }
+    Item { anchors.fill: parent; anchors.rightMargin: view.covered; z: 50; Toast { id: calToast; undoKeys: false } }
 
     Connections {
         target: plume

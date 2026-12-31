@@ -1,5 +1,5 @@
 // One line of a comparison: the same in both (plain), only in the first (struck, red tint), only in the
-// second (green tint), as in « Versions précédentes » and the choice after a conflict.
+// second (green tint), changed (its words struck out, then those in their place: desk.changes), as in « Versions précédentes » and the choice after a conflict.
 import QtQuick
 import "components"
 
@@ -25,9 +25,9 @@ Rectangle {
         id: label
         x: 22; y: 2
         width: row.width - 28
-        text: row.line.text || " "
+        text: row.line.kind === "changed" ? row.line.rich : row.line.text || " "
         wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-        textFormat: Text.PlainText
+        textFormat: row.line.kind === "changed" ? Text.StyledText : Text.PlainText
         font.family: "Schibsted Grotesk"; font.pixelSize: 14
         font.strikeout: row.here
         color: row.here ? row.c.muted : row.c.body

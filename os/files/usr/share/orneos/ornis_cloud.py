@@ -18,6 +18,7 @@ Nothing is logged: no query, no title, no content.
 from __future__ import annotations
 
 import email.utils
+import http.client
 import json
 import os
 import re
@@ -319,14 +320,22 @@ class Cloud:
             raise CloudError(f"The cloud cannot be reached ({type(err).__name__}).") from err
         with res:
             headers_out = {k.lower(): v for k, v in res.getheaders()}
-            if stream_to is not None:
-                while True:
-                    chunk = res.read(1 << 16)
-                    if not chunk:
-                        break
-                    stream_to.write(chunk)
-                return res.status, b"", headers_out
-            return res.status, res.read(), headers_out
+            try:
+                if stream_to is not None:
+                    got = 0
+                    while True:
+                        chunk = res.read(1 << 16)
+                        if not chunk:
+                            break
+                        stream_to.write(chunk)
+                        got += len(chunk)
+                    size = headers_out.get("content-length", "")
+                    if size.isdigit() and got < int(size):          # read piece by piece, a cut answer ends quietly
+                        raise CloudError("The cloud's answer was cut short: nothing was changed. Try again.")
+                    return res.status, b"", headers_out
+                return res.status, res.read(), headers_out
+            except (http.client.HTTPException, OSError) as err:
+                raise CloudError(f"The cloud's answer was cut short ({type(err).__name__}): try again.") from err
 
     def call(self, method, path, body=None, what="", timeout=30):
         status, raw, _ = self.request(method, path, body, timeout=timeout)
@@ -509,17 +518,23 @@ def files_write(cl, a, ctx):
         raise CloudError("Give a file path.")
     _mkdirs(cl, _parent(path))
     headers = {"Content-Type": "text/plain; charset=utf-8"}
+    data = content.encode("utf-8")
     if mode == "append":
-        status, raw, _ = cl.request("GET", cl.dav_url(path), timeout=120)
+        status, raw, got = cl.request("GET", cl.dav_url(path), timeout=120)
         if status == 200:
-            content = raw.decode("utf-8", "replace") + content
-        elif status != 404:
+            data = raw + data                      # its bytes as they are: another encoding is not spoilt
+            if got.get("etag"):
+                headers["If-Match"] = got["etag"].removeprefix("W/")  # changed meanwhile: not written over
+        elif status == 404:
+            headers["If-None-Match"] = "*"
+        else:
             raise CloudError(_refusal(status, None, path))
     elif mode == "create":
         headers["If-None-Match"] = "*"
-    status, _, _ = cl.request("PUT", cl.dav_url(path), content.encode("utf-8"), headers, timeout=120)
+    status, _, _ = cl.request("PUT", cl.dav_url(path), data, headers, timeout=120)
     if status == 412:
-        raise CloudError(f"{path} already exists: use mode replace or append.")
+        raise CloudError(f"{path} was changed meanwhile: nothing was written, try again." if mode == "append" else
+                         f"{path} already exists: use mode replace or append.")
     if status not in (200, 201, 204):
         raise CloudError(_refusal(status, None, path))
     info = _propfind(cl, path, "0")[0]
@@ -658,6 +673,24 @@ def _note_url(cl, note_id) -> str:
     return f"{cl.server}/apps/notes/note/{int(note_id)}"
 
 
+FAILED = re.compile(r"\s*(?:erreur|error|fehler)\s*:\s*\(?\\?(?:OCP?|OCA|Sabre|Doctrine|Icewind|Aws|GuzzleHttp)\\", re.I)
+
+
+def _unread(note) -> bool:
+    """The storage failed while the cloud read this note: the Notes app still answers 200, with the name of its error as the
+    text ("Erreur : OCP\\Files\\GenericFileException", "error": true). That is never the text of the note."""
+    return bool(note.get("error")) or bool(FAILED.match(str(note.get("content") or "")))
+
+
+def _note(cl, note_id) -> dict:
+    """One note with its text, or CloudError: a text that could not be read is never shown, nor written again."""
+    note = cl.notes("GET", f"/notes/{int(note_id)}", what=f"note {note_id}")
+    if not isinstance(note, dict) or not isinstance(note.get("content"), str) or _unread(note):
+        raise CloudError(f"The cloud could not read the text of note {note_id} just now (its storage failed): nothing was "
+                         "changed, and the note itself is safe. Do not write this note from memory; try again in a few minutes.")
+    return note
+
+
 def _stamp(value) -> str:
     try:
         return datetime.fromtimestamp(int(value)).strftime("%Y-%m-%d %H:%M")
@@ -679,7 +712,7 @@ def notes_list(cl, a, ctx):
         if note.get("favorite"):
             item["favorite"] = True
         if query:
-            text = str(note.get("content") or "")
+            text = "" if _unread(note) else str(note.get("content") or "")
             hay = f"{note.get('title')}\n{note.get('category')}\n{text}".casefold()
             if query not in hay:
                 continue
@@ -701,7 +734,7 @@ def _linked_cards(cl, url) -> list:
 
 
 def notes_get(cl, a, ctx):
-    note = cl.notes("GET", f"/notes/{int(a.get('id'))}", what=f"note {a.get('id')}") or {}
+    note = _note(cl, a.get("id"))
     out = {"id": note.get("id"), "title": note.get("title"), "category": note.get("category") or "",
            "modified": _stamp(note.get("modified")), "url": _note_url(cl, note.get("id"))}
     out.update(_parts(str(note.get("content") or ""), int(a.get("part") or 1)))
@@ -715,8 +748,7 @@ def notes_save(cl, a, ctx):
     body = {k: a[k] for k in ("title", "content", "category", "favorite") if a.get(k) is not None}
     if a.get("id"):
         if a.get("append") is not None:
-            current = cl.notes("GET", f"/notes/{int(a['id'])}", what=f"note {a['id']}") or {}
-            base = body.get("content", current.get("content") or "")
+            base = str(body["content"]) if "content" in body else _note(cl, a["id"])["content"]
             body["content"] = base.rstrip("\n") + ("\n\n" if base.strip() else "") + str(a["append"])
         note = cl.notes("PUT", f"/notes/{int(a['id'])}", body, f"note {a['id']}") or {}
     else:
@@ -1216,9 +1248,6 @@ def calendar_save(cl, a, ctx):
             item, href, etag, ics = _find_event(cl, str(a["uid"]))
             current = ical.details(ics)
             fields = _event_fields(a, ical, current)
-            if "repeat" in fields and fields["repeat"].get("freq") == "":
-                fields.pop("repeat")
-                fields["freq"] = ""
             ics = ical.update_event(ics, fields, me=me)
             client.put(href, ics, "text/calendar; charset=utf-8", etag or None)
         else:
@@ -1529,7 +1558,9 @@ def tables_save(cl, a, ctx):
     if a.get("table_id"):
         table_id = int(a["table_id"])
         if a.get("title") or a.get("emoji"):
-            current = cl.ocs("GET", f"apps/tables/api/2/tables/{table_id}", what=f"table {table_id}") or {}
+            current = cl.ocs("GET", f"apps/tables/api/2/tables/{table_id}", what=f"table {table_id}")
+            if not isinstance(current, dict) or not current.get("title"):
+                raise CloudError(f"The cloud could not read table {table_id} just now: nothing was changed. Try again.")
             cl.ocs("PUT", f"apps/tables/api/2/tables/{table_id}", {"title": a.get("title") or current.get("title"),
                                                                     "emoji": a.get("emoji") or current.get("emoji") or ""}, "table")
     else:
@@ -1779,7 +1810,10 @@ def deck_board(cl, a, ctx):
 
 
 def _card(cl, card_id):
-    return cl.deck("GET", f"/cards/{int(card_id)}", what=f"card {card_id}") or {}
+    card = cl.deck("GET", f"/cards/{int(card_id)}", what=f"card {card_id}")
+    if not isinstance(card, dict) or not card.get("id") or "description" not in card:      # its fields are all written again on a change
+        raise CloudError(f"The cloud could not read card {card_id} just now: nothing was changed. Try again.")
+    return card
 
 
 def _board_of_stack(cl, stack_id):

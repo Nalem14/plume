@@ -57,6 +57,7 @@ OMenu {
             }
         }
     }
+    OMenuItem { visible: books.enabled && !rowMenu.many && !rowMenu.row.trashed && !rowMenu.row.readonly && !!rowMenu.row.key && !books.placeOf(rowMenu.row.key).book; text: books.t.inBook; iconName: "books"; onTriggered: win.putInBook(rowMenu.row.key, rowMenu.parent) }
     OMenuItem { visible: !rowMenu.row.trashed && !rowMenu.row.readonly; text: app.t.move_to + "…"; iconName: "move"; onTriggered: rowMenu.moveRequested(rowMenu.keys) }
     OMenuItem { visible: !rowMenu.row.trashed; text: app.t.tag_add; iconName: "hash"; enabled: !rowMenu.row.readonly || rowMenu.many; onTriggered: win.tagNotes(rowMenu.keys) }
     OMenuItem { visible: !rowMenu.row.trashed && rowMenu.many; text: app.t.merge_notes; iconName: "note"; enabled: rowMenu.many && desk.canMerge(rowMenu.keys); onTriggered: { win.mergeNotes(rowMenu.keys); rowMenu.cleared() } }

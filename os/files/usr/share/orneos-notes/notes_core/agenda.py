@@ -97,9 +97,9 @@ def add_task(api, title, at=None, all_day=True, note=None, alarm=False, name="TÃ
     return {"kind": "reminder" if alarm else "task", "ref": ref, "title": title, **({"at": int(at.timestamp())} if at else {})}
 
 
-def add_event(api, title, at, all_day=False, note=None, name="Personnel"):
+def add_event(api, title, at, all_day=False, note=None, name="Personnel", minutes=60):
     folder, uid, now = _target(api, False, name), uuid.uuid4().hex[:12] + "-notes", _utc(datetime.now(timezone.utc))
-    end = at + (timedelta(days=1) if all_day else timedelta(hours=1))
+    end = at + (timedelta(days=1) if all_day else timedelta(minutes=minutes))
     lines = ["BEGIN:VEVENT", "UID:" + uid, "DTSTAMP:" + now, "CREATED:" + now, "SUMMARY:" + _ics(title)]
     lines += [f"DTSTART;VALUE=DATE:{at:%Y%m%d}", f"DTEND;VALUE=DATE:{end:%Y%m%d}"] if all_day else ["DTSTART:" + _utc(at), "DTEND:" + _utc(end)]
     ref = _put(api, folder, uid, [*lines, *_about(note), "END:VEVENT"])
@@ -168,14 +168,14 @@ def parse_events(text):
 
         def words(name):
             return re.sub(r"\\([,;\\])", r"\1", re.sub(r"\\n", " ", got.get(name, ("", ""))[1], flags=re.I))
-        out.append({"title": words("SUMMARY"), "place": words("LOCATION"), "start": start, "allDay": all_day,
+        out.append({"title": words("SUMMARY"), "place": words("LOCATION"), "url": got.get("URL", ("", ""))[1] or words("DESCRIPTION"), "start": start, "allDay": all_day,
                     "end": end or start + (timedelta(days=1) if all_day else timedelta())})
     return out
 
 
-def events(api, day):
-    """The events of a day (a datetime at midnight, local time), repeats included."""
-    first, last = day.astimezone(), (day + timedelta(days=1)).astimezone()
+def events(api, day, days=1):
+    """The events of a day (a datetime at midnight, local time) or of several from it, repeats included."""
+    first, last = day.astimezone(), (day + timedelta(days=days)).astimezone()
     span = f'start="{_utc(first)}" end="{_utc(last)}"'
     body = (f'<?xml version="1.0"?><c:calendar-query xmlns:d="{D}" xmlns:c="{CAL}"><d:prop><c:calendar-data><c:expand {span}/></c:calendar-data></d:prop>'
             f'<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range {span}/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>')
@@ -187,5 +187,5 @@ def events(api, day):
         if status != 207:
             continue
         for data in ET.fromstring(raw).iter(f"{{{CAL}}}calendar-data"):
-            out += [e for e in parse_events(data.text or "") if e["start"] < day + timedelta(days=1) and (e["end"] > day or e["start"] >= day)]
+            out += [e for e in parse_events(data.text or "") if e["start"] < day + timedelta(days=days) and (e["end"] > day or e["start"] >= day)]
     return sorted(out, key=lambda e: (not e["allDay"], e["start"]))

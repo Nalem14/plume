@@ -28,6 +28,8 @@ ODialog {
         open()
         v.start()
     }
+    // « Réessayer »: what went wrong goes away first, else the same answer looks like a button that does nothing
+    Timer { id: again; interval: 350; onTriggered: if (dialog.visible) dialog.start(dialog.editor) }
     function put(text) {
         const key = editor ? editor.key : ""
         if (editor) editor.flush()
@@ -142,7 +144,7 @@ ODialog {
         Item { Layout.fillWidth: true },
         OButton { text: app.t.cancel; onClicked: dialog.close() },
         OButton { visible: dialog.done && dialog.clean !== ""; text: app.t.keep_words; onClicked: dialog.put(dialog.words) },
-        OButton { visible: dialog.error !== "" && dialog.words === "" && !dialog.v.recording; text: app.t.retry; iconName: "refresh"; onClicked: dialog.start(dialog.editor) },
+        OButton { visible: dialog.error !== "" && dialog.words === "" && !dialog.v.recording; text: app.t.retry; iconName: "refresh"; onClicked: { dialog.error = ""; again.restart() } },
         OButton { visible: dialog.v.recording; kind: "primary"; text: app.t.finish; onClicked: dialog.v.stop() },
         OButton { visible: dialog.done; kind: "primary"; text: dialog.editor ? app.t.add_to_note : app.t.save; enabled: written.text.trim() !== ""; onClicked: dialog.put(written.text) }
     ]

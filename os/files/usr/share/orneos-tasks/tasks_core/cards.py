@@ -145,7 +145,10 @@ class Cards:
 
     # ---- what the card shows ------------------------------------------------------------------------------------------------------------
     def _card_now(self):
-        t = self.book.by_key.get(self._sel) if self._sel else None
+        return self.card_of(self._sel)
+
+    def card_of(self, key):
+        t = self.book.by_key.get(key) if key else None
         if t is None:
             return {}
         b, w = self.book, self.w

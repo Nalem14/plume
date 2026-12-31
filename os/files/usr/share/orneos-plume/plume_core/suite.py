@@ -44,6 +44,8 @@ class Suite(QObject):
     badgesChanged = Signal()
     callChanged = Signal()              # Meet's call starts or ends (the rail shows it while another module is in front)
     raiseRequested = Signal(str)        # a module asks for the window (a link, a notification)
+    panelWanted = Signal()              # Ornis beside has something to show (a page of a book: ornis_core/beside.py)
+    panelLeft = Signal()                # a link of it was followed into the page
 
     def __init__(self, qt, plume, kinds=None):
         super().__init__()
@@ -59,6 +61,7 @@ class Suite(QObject):
         self._badges = {}                # the count of a module on the rail (Tâches: today's tasks)
         self._call = {"active": False, "name": "", "label": ""}
         self._yielded = set()            # agents of Orneos OS that left their module to Plume
+        self.events = None               # the event open in the Agenda, lent to Ornis (lender.py; plume.py gives it)
         self._kinds = available() if kinds is None else kinds    # none in Courrier, Agenda, Contacts (Orneos OS)
         for kind in self._kinds:
             folder = str(system.SHARE / MODULES[kind][0])
@@ -152,7 +155,14 @@ class Suite(QObject):
             built.context["meet"].set_active(self._front == "meet")
             self._watch_call(built)
         elif kind == "ornis":
-            built.context["chat"].set_active(self._front == "ornis")
+            chat = built.context["chat"]
+            chat.set_active(self._front == "ornis")
+            chat.besideWanted.connect(self.panelWanted)
+            chat.besideLeft.connect(self.panelLeft)
+        if "lender" in built.context:            # the note, the book, the task open is lent to the one Ornis
+            built.context["lender"].moved.connect(self._lend)
+        if kind == "notes":
+            built.context["lender"].find = lambda: self._bundles["ornis"].context["chat"] if "ornis" in self._bundles else None
         for obj in built.keep:          # the reminders of Tâches give today's count, Meet the conversations waiting
             if hasattr(obj, "badgeChanged"):
                 obj.badgeChanged.connect(lambda count, kind=kind: self._set_badge(kind, count))
@@ -250,11 +260,40 @@ class Suite(QObject):
             built.context["chat"].set_panel(self._panel)
             built.context["chat"].set_active(self._front == "ornis" or (self._panel and self._front != ""))
 
+    def _lender(self, kind):
+        if kind == "calendar":
+            return self.events
+        built = self._bundles.get(kind)
+        return built.context.get("lender") if built is not None else None
+
+    def lend_events(self, lender):
+        self.events = lender
+        lender.moved.connect(self._lend)
+
+    @Slot(int, str)
+    def lendEvent(self, event_id, rid):
+        """The card of this event is open in the Agenda (0: it closed)"""
+        if self.events is not None:
+            self.events.show(event_id, rid)
+
+    def _lend(self):
+        """What the module shown has open is lent to Ornis (a note, a book, a task, an event), whether the panel is open or not"""
+        ornis, lender = self._bundles.get("ornis"), self._lender(self._shown)
+        if ornis is None:
+            return
+        if lender is not None:
+            lender.give(ornis.context["chat"])
+        else:
+            ornis.context["chat"].attach(None)
+
     @Slot(str, "QVariantMap")
     def setPanelAbout(self, kind, item):
-        """What the module beside has open (a message, an event, a contact): goes with the next question."""
+        """What the module beside shows (a message, a contact, the days of the Agenda): goes with the next question. A note, a book, a task, an event are lent (_lend)."""
         built = self._bundles.get("ornis")
-        if built is not None:
+        if built is None:
+            return
+        lender = self._lender(kind)
+        if lender is None or lender.host is None:
             built.context["chat"].setAbout(item)
 
     @Slot(str)
@@ -294,6 +333,7 @@ class Suite(QObject):
         if kind == self._shown:
             return
         self._shown = kind
+        self._lend()
         built = self._bundles.get("meet")
         if built is not None:
             built.context["meet"]._update_presence()

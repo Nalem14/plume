@@ -18,7 +18,21 @@ Rectangle {
     readonly property bool trashed: !!d.trashed
     readonly property bool editable: key !== "" && !d.readonly && !trashed
     signal deleteRequested(var keys)
-    signal ornisRequested(string kind)
+    signal toastAction(string message, var back)          // done, with « Annuler »
+    function toastWithUndo(message, back) { toastAction(message, back) }
+    // what Ornis is asked in the note: what it proposes shows there, under the words it is about; the whole note rewritten is compared in its window
+    readonly property bool proposing: proposal.opened
+    function propose(kind) {
+        if (!editable) return
+        const chosen = text.area.selectedText.trim() !== ""
+        if (kind === "tasks") { text.flush(); win.findTasks(key) }
+        else if (kind === "file") { proposal.drop(); placeDialog.start() }
+        else if (!chosen && ["tidy", "proofread", "concise", "checklist", "translate"].indexOf(kind) >= 0) { proposal.drop(); wholeNote.start(kind) }
+        else proposal.start(kind)
+    }
+    WholeNote { id: wholeNote; pane: pane }
+    PlaceDialog { id: placeDialog; pane: pane }
+    Proposal { id: proposal; parent: text.area; pane: pane; note: text }
     signal askRequested()
     signal tasksRequested(string key)
     signal shareRequested(string key)
@@ -114,6 +128,7 @@ Rectangle {
         const a = text.area.selectionStart, b = text.area.selectionEnd
         return { start: a, end: b, text: text.area.text.slice(a, b) }
     }
+    readonly property string picked: text.area.selectedText
     function cursor() { return text.area.cursorPosition }
     function replacePart(start, end, expected, content) {
         if (text.area.text.slice(start, end) !== expected) return false
@@ -297,21 +312,21 @@ Rectangle {
                             heading: app.t.ornis_menu
                             subheading: text.area.selectedText ? app.t.ornis_menu_part : app.t.ornis_menu_lead
                             readonly property bool part: text.area.selectedText !== ""
-                            OMenuItem { visible: ornisMenu.part; text: app.t.ornis_rephrase; iconName: "sparkle"; onTriggered: pane.ornisRequested("rephrase") }
+                            OMenuItem { visible: ornisMenu.part; text: app.t.ornis_rephrase; iconName: "sparkle"; onTriggered: pane.propose("rephrase") }
                             OMenuItem { visible: !ornisMenu.part; text: app.t.review; iconName: "check"; onTriggered: pane.review() }
-                            OMenuItem { text: app.t.ornis_summary; iconName: "sparkle"; onTriggered: pane.ornisRequested("summary") }
-                            OMenuItem { text: app.t.ornis_tidy; iconName: "sparkle"; onTriggered: pane.ornisRequested("tidy") }
-                            OMenuItem { text: app.t.ornis_proofread; iconName: "check"; onTriggered: pane.ornisRequested("proofread") }
-                            OMenuItem { text: app.t.ornis_concise; iconName: "sparkle"; onTriggered: pane.ornisRequested("concise") }
-                            OMenuItem { text: app.t.ornis_checklist; iconName: "checklist"; onTriggered: pane.ornisRequested("checklist") }
-                            OMenuItem { text: app.t.ornis_tasks; iconName: "bell"; onTriggered: pane.ornisRequested("tasks") }
-                            OMenuItem { text: app.t.ornis_translate; iconName: "globe"; onTriggered: pane.ornisRequested("translate") }
-                            OMenuItem { visible: !ornisMenu.part; text: app.t.ornis_continue; iconName: "edit"; onTriggered: pane.ornisRequested("continue") }
-                            OMenuItem { visible: !ornisMenu.part; text: app.t.ornis_write; iconName: "edit"; onTriggered: pane.ornisRequested("write") }
-                            OMenuItem { visible: ornisMenu.part; text: app.t.ornis_free + "…"; iconName: "edit"; onTriggered: pane.ornisRequested("free") }
-                            OMenuItem { visible: !ornisMenu.part; text: app.t.ornis_file; iconName: "folder"; onTriggered: pane.ornisRequested("file") }
+                            OMenuItem { text: app.t.ornis_summary; iconName: "sparkle"; onTriggered: pane.propose("summary") }
+                            OMenuItem { text: app.t.ornis_tidy; iconName: "sparkle"; onTriggered: pane.propose("tidy") }
+                            OMenuItem { text: app.t.ornis_proofread; iconName: "check"; onTriggered: pane.propose("proofread") }
+                            OMenuItem { text: app.t.ornis_concise; iconName: "sparkle"; onTriggered: pane.propose("concise") }
+                            OMenuItem { text: app.t.ornis_checklist; iconName: "checklist"; onTriggered: pane.propose("checklist") }
+                            OMenuItem { text: app.t.ornis_tasks; iconName: "bell"; onTriggered: pane.propose("tasks") }
+                            OMenuItem { text: app.t.ornis_translate; iconName: "globe"; onTriggered: pane.propose("translate") }
+                            OMenuItem { visible: !ornisMenu.part; text: app.t.ornis_continue; iconName: "edit"; onTriggered: pane.propose("continue") }
+                            OMenuItem { visible: !ornisMenu.part; text: app.t.ornis_write; iconName: "edit"; onTriggered: pane.propose("write") }
+                            OMenuItem { visible: ornisMenu.part; text: app.t.ornis_free + "…"; iconName: "edit"; onTriggered: pane.propose("free") }
+                            OMenuItem { visible: !ornisMenu.part; text: app.t.ornis_file; iconName: "folder"; onTriggered: pane.propose("file") }
                             Rectangle { width: parent.width; height: 1; color: pane.c.hairline }
-                            OMenuItem { text: app.t.ask_this_note; iconName: "chat"; onTriggered: win.askNotes("", "note:" + pane.key) }
+                            OMenuItem { text: app.t.ask_this_note; iconName: "chat"; onTriggered: win.askNote(pane.key) }
                             OMenuItem { text: app.t.ornis_ask; iconName: "search"; onTriggered: pane.askRequested() }
                         }
                     }
@@ -489,6 +504,8 @@ Rectangle {
             visible: pane.key !== ""
             helper: editorHelper
             extras: () => pane.inserts()
+            held: proposal.opened
+            escaped: () => { const had = proposal.opened; if (had) proposal.drop(); return had }
             readOnly: !pane.editable
             header: Column {
                 width: parent ? parent.width : 0
@@ -790,8 +807,8 @@ Rectangle {
             on ? { icon: "calendar", label: t.new_event, run: () => pane.newEvent() } : null,
             on ? { icon: "kanban", label: t.new_card, run: () => win.makeCard(pane.key, pane.takeWords() ? pane.line : {}) } : null,
             { icon: "duplicate", label: t.template, sub: t.ins_template, run: () => pane.pickTemplate() },
-            { icon: "ornis", label: t.ornis_write, sub: t.ins_write, run: () => pane.ornisRequested("write") },
-            { icon: "ornis", label: t.ornis_continue, sub: t.ins_continue, run: () => pane.ornisRequested("continue") },
+            { icon: "ornis", label: t.ornis_write, sub: t.ins_write, run: () => pane.propose("write") },
+            { icon: "ornis", label: t.ornis_continue, sub: t.ins_continue, run: () => pane.propose("continue") },
         ]
     }
     DriveDialog { id: driveDialog }
@@ -944,7 +961,7 @@ Rectangle {
         onAccepted: notes.saveAttachment(pane.key, ref, selectedFile.toString())
     }
 
-    // what Ornis wrote, to put in the note (QML calls these from OrnisPanel)
+    // what Ornis wrote, to put in the note (Proposal.qml, WholeNote.qml)
     function replaceText(content) {
         text.replaceRange(0, text.area.length, String(content))
         text.flush()

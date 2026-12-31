@@ -53,8 +53,7 @@ ApplicationWindow {
                            + (list("emails") ? "\nEmails: " + list("emails") : "") + (list("phones") ? "\nPhones: " + list("phones") : "")
                            + (card.note ? "\nNote: " + card.note : "") }
         }
-        if (plume.module === "notes" && notesHost.view && notesHost.view.ornisAbout)
-            return notesHost.view.ornisAbout()
+        // a note, a book, a task and an event are lent as they open (lender.py): here, the days around the event
         if (plume.module === "calendar") {
             const items = calendarView.items || []
             const loc = Qt.locale(plume.locale)
@@ -72,10 +71,17 @@ ApplicationWindow {
         if (about.kind === "mail") return [{ text: t.ornis_idea_mail_summary, icon: "sparkle" }, { text: t.ornis_idea_mail_reply, icon: "reply" },
                                            { text: t.ornis_idea_mail_todo, icon: "checklist" }]
         if (about.kind === "contact") return [{ text: t.ornis_idea_contact_mail, icon: "mail" }, { text: t.ornis_idea_contact_last, icon: "history" }]
+        // as on the web, whatever is open there
+        if (plume.module === "tasks" || lentEvent) return [1, 2, 3].map(i => ({ text: t["ornis_idea_" + (lentEvent ? "event_" : "task_") + i], icon: ["checklist", "clock", "plus"][i - 1] }))
         if (about.kind === "calendar") return [{ text: t.ornis_idea_cal_brief, icon: "today" }, { text: t.ornis_idea_cal_free, icon: "clock" }]
-        if (about.kind === "note") return [{ text: t.ornis_idea_note_summary, icon: "sparkle" }, { text: t.ornis_idea_note_mail, icon: "mail" },
-                                           { text: t.ornis_idea_note_todo, icon: "checklist" }]
         return []
+    }
+    // the event whose card is open: « id|occurrence »
+    readonly property string lentEvent: plume.module === "calendar" && calendarView.card.visible && calendarView.card.info.eventId ? calendarView.card.info.eventId + "|" + (calendarView.card.info.rid || "") : ""
+    onLentEventChanged: {
+        const at = lentEvent.indexOf("|")
+        suite.lendEvent(at > 0 ? parseInt(lentEvent) : 0, at > 0 ? lentEvent.slice(at + 1) : "")
+        Qt.callLater(win.updateOrnis)
     }
     function updateOrnis() {
         if (!win.ornisShown || !ornisSide.view) return
@@ -87,7 +93,12 @@ ApplicationWindow {
     Connections { target: mail; function onCurrentChanged() { Qt.callLater(win.updateOrnis) } }
     Connections { target: contactsView; function onCardChanged() { Qt.callLater(win.updateOrnis) } }
     Connections { target: calendarView; function onItemsChanged() { Qt.callLater(win.updateOrnis) } }
-    Connections { target: notesHost.view; ignoreUnknownSignals: true; function onSelectedChanged() { Qt.callLater(win.updateOrnis) } function onAboutChanged() { Qt.callLater(win.updateOrnis) } }
+    // a page has something to show in it (a passage of a book corrected…): it opens, the keys stay where they are
+    Connections {
+        target: suite
+        function onPanelWanted() { if (!win.ornisShown) { plume.setPref("ornis_panel", true); ornisSide.ensure() } }
+        function onPanelLeft() { if (ornisSide.over) win.toggleOrnis(false) }
+    }
     property string messageWaiting: ""
     property string composeWaiting: ""        // a mailto: link clicked while Plume was closed
 
@@ -488,7 +499,8 @@ ApplicationWindow {
                     readonly property real room: Math.round(Math.max(340, Math.min(460, win.width * 0.3)))
                     Layout.preferredWidth: over ? 0 : room
                     z: 5
-                    Item { id: ornisPane; x: parent.width - width; width: ornisSide.room; height: parent.height }
+                    FocusScope { id: ornisPane; x: parent.width - width; width: ornisSide.room; height: parent.height }
+                    readonly property real covers: visible && over ? room : 0      // what it hides of the module, at the right
                     function ensure() {
                         if (view || !visible) return
                         view = suite.mountPanel(ornisPane)
@@ -499,6 +511,12 @@ ApplicationWindow {
                         win.updateOrnis()
                     }
                     onVisibleChanged: ensure()
+                    // what Notes says at the bottom (« C'est dans le texte · Annuler ») stays beside it
+                    Binding { target: notesHost.view; property: "covered"; value: ornisSide.covers; when: notesHost.view !== null }
+                    // the card of a task, of an event, stands beside it too
+                    Binding { target: tasksHost.view; property: "covered"; value: ornisSide.covers; when: tasksHost.view !== null }
+                    Binding { target: calendarView; property: "covered"; value: ornisSide.covers }
+                    Binding { target: calendarView.card; property: "beside"; value: ornisSide.visible ? ornisPane : null }
                 }
             }
 

@@ -51,6 +51,7 @@ PREFS = {
     "workspaces": [],            # recent/pinned project folders: [{"path": "...", "name": "..."}]
     "session_workspaces": {},    # session_id -> workspace path (before projects: moved into them once)
     "projects_migrated": False,
+    "ornis_of": {},              # what is open beside (a book) → its conversation, found again there (ornis_core/beside.py)
     "session_modes": {},         # session_id -> "plan" (absent: the agent mode)
     "archived": [],              # archived conversations (out of the list, kept): the cloud's (orneos app), kept here for offline
     "archived_dirty": False,     # archived or brought back offline: sent at the next refresh
@@ -491,12 +492,13 @@ class App(QObject):
         before = str(self.pref("account") or "")
         if not who or who == before:
             return
+        mine = ("session", "pinned", "pins_dirty", "pins_synced", "archived", "archived_dirty", "votes", "ephemeral",
+                "session_modes", "sections_folded", "ornis_of")
         if before:
-            for key in ("session", "pinned", "pins_dirty", "pins_synced", "archived", "archived_dirty", "votes", "ephemeral",
-                        "session_modes", "sections_folded"):
+            for key in mine:
                 self._prefs[key] = self._config[key] = PREFS[key]
         self._prefs["account"] = self._config["account"] = who
-        self._write()
+        self._write("account", *(mine if before else ()))
 
     def _set_profile(self, read):
         account, profile = read
@@ -555,10 +557,18 @@ class App(QObject):
             return
         self._prefs[key] = value
         self._config[key] = value
-        self._write()
+        self._write(key)
         self.prefsChanged.emit()
 
-    def _write(self):
+    def _write(self, *keys):
+        """keys: what changed. The file is read again first: Notes in its own window shows Ornis beside it (side.py), Ornis may
+        be open too, and each writes its own changes only."""
+        try:
+            now = json.loads(CONFIG.read_text(encoding="utf-8"))
+            if isinstance(now, dict):
+                self._config = {**now, **{k: self._config[k] for k in keys if k in self._config}}
+        except (OSError, ValueError):
+            pass
         try:
             system.private_write(CONFIG, json.dumps(self._config))      # whole or not at all
         except OSError:

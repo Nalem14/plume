@@ -17,8 +17,8 @@ MessageFrame {
     id: box
     readonly property var c: theme.c
     // while Ornis answers, a written message waits for the reply (chat.later), as in Claude Code: no goal, no edit
-    readonly property bool queueing: chat.busy && input.text.trim() !== "" && !chat.workMode && !editingId
-    readonly property bool canSend: (input.text.trim() !== "" || chat.attachments.length > 0) && !chat.busy || queueing
+    readonly property bool queueing: chat.occupied && input.text.trim() !== "" && !chat.workMode && !editingId
+    readonly property bool canSend: (input.text.trim() !== "" || chat.attachments.length > 0) && !chat.occupied || queueing
     readonly property bool enterSends: app.prefs.enter_sends !== false
     // Échap is for the box first: its suggestions, the dictation, the question being changed
     readonly property bool takesEscape: slashPopup.opened || mentionPopup.opened || chat.voice.recording || editingId !== ""
@@ -286,7 +286,13 @@ MessageFrame {
                 label: chat.about.label || ""
                 iconName: chat.about.icon || "link"
                 tip: app.t.about_tip
-                onRemoveRequested: { chat.setAbout({}); input.forceActiveFocus() }
+                objectName: "aboutBadge"
+                small: chat.about.small || ""
+                face: chat.about.face || null
+                faceView: chat.faceView
+                menu: chat.about.menu === true
+                onMenuRequested: chat.aboutMenu(this)
+                onRemoveRequested: { chat.dropAbout(); input.forceActiveFocus() }
             }
             Repeater {                       // what « @ » linked and « / » chose
                 model: chat.links
@@ -308,7 +314,7 @@ MessageFrame {
             Layout.leftMargin: 10; Layout.rightMargin: 10
             TextArea {
                 id: input
-                placeholderText: chat.pending.length > 0 ? app.t.placeholder_pending : chat.workKind === "research" ? app.t.research_placeholder
+                placeholderText: chat.pending.length > 0 ? app.t.placeholder_pending : chat.about.ph ? chat.about.ph : chat.workKind === "research" ? app.t.research_placeholder
                                  : chat.workMode ? app.t.work_placeholder : box.planMode ? app.t.plan_placeholder : chat.ephemeral ? app.t.ephemeral_placeholder : app.t.placeholder
                 wrapMode: TextEdit.Wrap
                 font.family: "Schibsted Grotesk"; font.pixelSize: app.textSize
@@ -459,9 +465,9 @@ MessageFrame {
             }
             SendButton {                     // send, or while Ornis writes, stop (a square, never a cross: it closes nothing)
                 Layout.alignment: Qt.AlignVCenter
-                stopping: chat.busy && !box.queueing
+                stopping: chat.occupied && !box.queueing
                 waiting: box.queueing
-                enabled: chat.busy || box.canSend
+                enabled: chat.occupied || box.canSend
                 onClicked: stopping ? chat.stop() : box.send()
             }
         }

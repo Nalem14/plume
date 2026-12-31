@@ -19,6 +19,7 @@ from notes_core.strings import language, strings
 CONFIG = cloud.CFG.parent / "notes.json"
 PREFS = {
     "sort": "modified",          # modified | created | title
+    "epub_size": 17,             # the letters of the e-book shown in « Publier »
     "group_dates": True,         # Today, Yesterday, Previous 7 days… in the list
     "last_note": "",             # the note last opened (« À l'ouverture : dernière note »)
     "quick_folder": "",          # where Quick Notes go

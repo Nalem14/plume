@@ -17,6 +17,7 @@ Rectangle {
     property var ideas: []                         // the module's suggestions about what it has open
     property alias toast: toast
     signal closeRequested()
+    signal chatLeft()                              // a link was followed into the page: on a small window, it steps aside
     signal expandRequested()
     color: c.bg
 
@@ -62,6 +63,8 @@ Rectangle {
     Connections {
         target: chat
         function onProblem(message) { if (win.visible) toast.show(message) }
+        function onBesideLeft() { win.chatLeft() }
+        function onFocusWanted() { Qt.callLater(() => { if (win.visible) conversation.focusInput() }) }
     }
 
     Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: win.c.line; z: 2 }

@@ -10,6 +10,7 @@ the network comes back):
   sides changed the same lines, the text from here is kept and the cloud's goes to a copy of the note,
   "Titre (autre version)", in the same folder: nothing anyone typed is lost;
 - the cloud no longer has it: it is created again rather than losing what was typed;
+- the cloud could not read its own file (api.failed): that answer is never the text of the note, which waits;
 - deleted here, changed elsewhere: the change wins, the note comes back.
 
 Folders are the notes' categories ("Travail/Projets"): renaming one is a change of each of its notes, so it
@@ -26,8 +27,8 @@ import uuid
 from pathlib import Path
 
 import system
-from notes_core import markdown
-from notes_core.api import ApiError
+from notes_core import book_model, markdown
+from notes_core.api import ApiError, failed, without_text
 from notes_core.merge import merge
 
 DATA = system.DATA
@@ -50,6 +51,12 @@ CREATE TABLE IF NOT EXISTS made (rid INTEGER PRIMARY KEY, at INTEGER NOT NULL);
 """
 DIRTY = ("(deleted = 1 OR rid IS NULL OR b_content IS NULL OR content <> b_content OR category <> b_category "
          "OR favorite <> b_favorite)")
+# the name of an error of the cloud, kept as the text of a note by the versions before 30/12/2026 ("Erreur : OCP\Files\GenericFileException")
+DAMAGED = re.compile(r"[^\n:]{2,12}\s?: OC[A-Z]*(\\\w+)+")
+
+
+def damaged(text):
+    return bool(text) and DAMAGED.fullmatch(text) is not None
 
 
 class Store:
@@ -71,6 +78,13 @@ class Store:
             if owner and owner != user:
                 self._wipe()
             self.set_meta("user", user)
+            self._forget_damaged()
+
+    def _forget_damaged(self):
+        """The notes whose text here is an error of the cloud, not changed since: without their ETag, the next sync reads them again."""
+        for row in self.db.execute(f"SELECT key, content FROM notes WHERE rid IS NOT NULL AND etag <> '' AND length(content) < 400 AND NOT {DIRTY}").fetchall():
+            if damaged(row["content"]):
+                self.db.execute("UPDATE notes SET etag = '' WHERE key = ?", (row["key"],))
 
     # ---- small helpers ---------------------------------------------------------------------------------------
     def meta(self, key, default=""):
@@ -180,14 +194,16 @@ class Store:
                                                          "WHERE l.data <> l.sent AND n.rid IS NOT NULL AND n.deleted = 0")]
             for row in rows:
                 data, sent = json.loads(row["data"]), json.loads(row["sent"])
-                patch = {k: data.get(k) for k in set(data) | set(sent) if data.get(k) != sent.get(k)}
+                patch = {k: data.get(k) for k in set(data) | set(sent) if data.get(k) != sent.get(k) and k != "book"}
                 try:
-                    api.set_look(row["rid"], patch)
+                    if patch:
+                        api.set_look(row["rid"], patch)
                 except ApiError as error:
                     if error.status != 404 or api.own is not True:
                         raise
                 with self.lock:
                     self.db.execute("UPDATE looks SET sent = ? WHERE key = ?", (row["data"], row["key"]))
+            self._send_books(api)
             state = api.state()
         except ApiError as error:
             if error.status in (0, 401, 429) or error.status >= 500:
@@ -195,12 +211,13 @@ class Store:
             self.set_meta("own", 0)
             return
         self.set_meta("own", 1)
+        self.set_meta("books", int(bool(state.get("books"))))
         remote = state.get("notes") if isinstance(state.get("notes"), dict) else {}
         with self.lock:
             left = set(json.loads(self.meta("prefs_wait", "[]") or "[]"))
             mine, theirs = self.shared_prefs(), state.get("prefs") if isinstance(state.get("prefs"), dict) else {}
             self.set_meta("prefs", json.dumps({**theirs, **{k: mine[k] for k in left if k in mine}}, sort_keys=True))
-            kept = {r["key"]: dict(r) for r in self.db.execute("SELECT * FROM looks")}
+            kept, wait = {r["key"]: dict(r) for r in self.db.execute("SELECT * FROM looks")}, self._book_wait()
             for row in self.db.execute("SELECT key, rid FROM notes WHERE rid IS NOT NULL").fetchall():
                 look = remote.get(str(row["rid"]))
                 look = look if isinstance(look, dict) else {}
@@ -211,9 +228,12 @@ class Store:
                 data = sent
                 if was and was["data"] != was["sent"]:          # changed here since: those keys stay ours
                     a, b = json.loads(was["data"]), json.loads(was["sent"])
-                    ours = {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
+                    ours = {k for k in set(a) | set(b) if a.get(k) != b.get(k) and k != "book"}
                     merged = {**{k: v for k, v in look.items() if k not in ours}, **{k: a[k] for k in ours if k in a}}
                     data = json.dumps(merged, sort_keys=True, ensure_ascii=False)
+                if row["key"] in wait:                          # words written since: on top of what the cloud says
+                    merged = json.loads(data)
+                    data = json.dumps({**merged, "book": self._overlay(merged.get("book") or {}, wait[row["key"]])}, sort_keys=True, ensure_ascii=False)
                 if not was or (was["data"], was["sent"]) != (data, sent):
                     self.db.execute("INSERT OR REPLACE INTO looks (key, data, sent) VALUES (?, ?, ?)", (row["key"], data, sent))
             for key in kept:                                    # the note is gone
@@ -226,6 +246,80 @@ class Store:
                 for rid, at in made.items():
                     self.db.execute("INSERT OR REPLACE INTO made (rid, at) VALUES (?, ?)", (rid, at))
                     self.db.execute("UPDATE notes SET created = ? WHERE rid = ? AND ? > 0", (at, rid, at))
+
+    # ---- the Book mode: what the account keeps about a book (on its index note), and whether it is open to it ------------------
+    @property
+    def books_open(self):
+        return self.meta("books") == "1"
+
+    def book(self, key):
+        """goal, rest, word, last, ideas, view, days (the words written each day): js/livre-days.js"""
+        found = self.look(key).get("book")
+        return found if isinstance(found, dict) else {}
+
+    def _book_wait(self):
+        return json.loads(self.meta("book_wait", "{}") or "{}")
+
+    def set_book(self, key, patch=None, wrote=None):
+        """Some of it changed (None takes one off); wrote: {day: words}, added to the day. Two devices the same day add up, so the days are never
+        sent as they are, only what was written here."""
+        with self.lock:
+            wait, book = self._book_wait(), self._overlay(self.book(key), {"book": patch or {}, "wrote": wrote or {}})
+            data = {**self.look(key), "book": book}
+            if not book:
+                data.pop("book")
+            self.db.execute("INSERT INTO looks (key, data) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET data = excluded.data",
+                            (key, json.dumps(data, sort_keys=True, ensure_ascii=False)))
+            wait[key] = self._owed(wait.get(key), {"book": patch or {}, "wrote": wrote or {}})
+            self.set_meta("book_wait", json.dumps(wait, ensure_ascii=False))
+        return book
+
+    @staticmethod
+    def _owed(a, b):
+        """What waits for the cloud, then what came after"""
+        a = a or {}
+        wrote = dict(a.get("wrote") or {})
+        for day, words in (b.get("wrote") or {}).items():
+            wrote[day] = wrote.get(day, 0) + words
+        return {"book": {**(a.get("book") or {}), **(b.get("book") or {})}, "wrote": wrote}
+
+    @staticmethod
+    def _overlay(book, owed):
+        """What the cloud has, with what still waits here on top of it"""
+        book = {k: v for k, v in {**book, **(owed.get("book") or {})}.items() if v is not None}
+        days = dict(book.get("days") or {})
+        for day, words in (owed.get("wrote") or {}).items():
+            days[day] = max(0, days.get(day, 0) + words)
+        days = {k: v for k, v in days.items() if v}
+        book.pop("days", None)
+        return {**book, "days": days} if days else book
+
+    def _send_books(self, api):
+        """One send per book: what is written while the cloud answers goes with the next one, and a send that failed goes again"""
+        for key in list(self._book_wait()):
+            with self.lock:
+                wait, row = self._book_wait(), self.note(key)
+                if row is None:
+                    wait.pop(key, None)
+                    self.set_meta("book_wait", json.dumps(wait, ensure_ascii=False))
+                    continue
+                if row["rid"] is None:
+                    continue
+                owed = wait.pop(key)
+                self.set_meta("book_wait", json.dumps(wait, ensure_ascii=False))
+            body = {k: v for k, v in owed.items() if v}
+            if not body:
+                continue
+            try:
+                api.set_look(row["rid"], body)
+            except ApiError as error:
+                if error.status == 404 and api.own is True:
+                    continue
+                with self.lock:
+                    wait = self._book_wait()
+                    wait[key] = self._owed(owed, wait.get(key) or {})
+                    self.set_meta("book_wait", json.dumps(wait, ensure_ascii=False))
+                raise
 
     # ---- changes made here -----------------------------------------------------------------------------------
     def create(self, content="", category="", favorite=False):
@@ -371,7 +465,15 @@ class Store:
 
     def _merge_row(self, row, remote, theirs):
         base = row["b_content"] if row["b_content"] is not None else ""
-        text, clean = merge(base, row["content"], theirs)
+        if damaged(base) and theirs != base:
+            # typed over an error of the cloud taken for the text: the real text comes back, what was typed goes after it
+            typed = row["content"].replace(base, "", 1).strip()
+            row, base = {**row, "content": theirs.rstrip("\n") + "\n\n" + typed if typed else theirs}, theirs
+        # the files of a book are joined here, and never leave a copy to compare (book_model.py)
+        mine = book_model.join_file(base, row["content"], theirs, self.note_url) if self.books_open else None
+        text, clean = (mine[0], True) if mine else merge(base, row["content"], theirs)
+        if mine and mine[1]:
+            self.both.append((row["key"], len(mine[1])))
         category = row["category"] if row["b_category"] is None or row["category"] != row["b_category"] else (remote.get("category") or "")
         favorite = row["favorite"] if row["b_favorite"] is None or row["favorite"] != row["b_favorite"] else int(bool(remote.get("favorite")))
         with self.lock:
@@ -392,6 +494,7 @@ class Store:
         is told through report(title, error) and taken back as the cloud has it on the next read. A note
         locked in the cloud (423: open in the cloud's editor) keeps its change for a later sync, told through
         locked(key, title), and the other notes go on."""
+        self._push_scenes(api)
         while True:
             with self.lock:
                 out = [*self.hold, *self._skip]
@@ -403,6 +506,9 @@ class Store:
             try:
                 self._send(api, row)
             except ApiError as error:
+                if error.unread:                       # the cloud cannot read it just now: its change waits
+                    self._skip.add(row["key"])
+                    continue
                 if error.status == 423:
                     self._skip.add(row["key"])
                     if locked:
@@ -432,8 +538,38 @@ class Store:
                     report(self._title(row["content"]), error)
         self._send_uploads(api, report)
 
+    @staticmethod
+    def note_url(rid):
+        """The address of a note in the index of a book (library.py knows the cloud's)"""
+        return f"/index.php/apps/notes/note/{int(rid)}"
+
+    both = ()           # [(note, how many)] passages of a book changed on both sides, both kept: said once
     _late = None        # a refusal that did not stop the sync, said once it is over
     hold = ()           # notes deleted a moment ago: not sent while « Annuler » is still on screen
+
+    def _push_scenes(self, api):
+        """The scenes of a manuscript just imported: twelve at a time (each one alone costs a whole request). What does not go through here is sent
+        one by one after, with the same key: none is made twice."""
+        if not self.books_open or api.own is False:
+            return
+        while True:
+            with self.lock:
+                out = [*self.hold, *self._skip]
+                rows = [dict(r) for r in self.db.execute(f"SELECT * FROM notes WHERE rid IS NULL AND deleted = 0 AND content LIKE '---%' AND key NOT IN ({','.join('?' * len(out))}) "
+                                                         "ORDER BY modified, rowid LIMIT 40", out)]
+            rows = [r for r in rows if book_model.kind(r["content"]) not in ("", "book")][:12]
+            if len(rows) < 3:
+                return
+            made = api.create_all([{"key": r["key"], "title": self._title(r["content"]), "category": r["category"], "content": r["content"]} for r in rows])
+            if made is None:
+                return
+            done = 0
+            for row, remote in zip(rows, made):
+                if isinstance(remote, dict) and remote.get("id") is not None:
+                    self._sent(row["key"], row, remote)
+                    done += 1
+            if not done:
+                return
 
     def _send(self, api, row):
         key = row["key"]
@@ -466,10 +602,14 @@ class Store:
             self._sent(key, row, remote)
             return
         try:
+            if damaged(row["b_content"]):              # what the cloud really has first: never sent over it
+                real = api.note(row["rid"])
+                if (real.get("content") or "") != row["b_content"]:
+                    raise ApiError(412, "", real)
             remote = api.update(row["rid"], note, row["etag"])
         except ApiError as error:
             if error.status == 412:
-                fresh = error.body if isinstance(error.body, dict) and error.body.get("id") else api.note(row["rid"])
+                fresh = error.body if isinstance(error.body, dict) and error.body.get("id") and not failed(error.body) else api.note(row["rid"])
                 if self._merge_into(row, fresh):
                     merged = self.note(key)
                     note.update(content=merged["content"], category=merged["category"], favorite=merged["favorite"],
@@ -488,10 +628,12 @@ class Store:
         """The cloud has the note as it was sent: its base moves on; a change typed meanwhile stays to send."""
         if not isinstance(remote, dict) or remote.get("id") is None:
             raise ApiError(500, "bad answer")
+        remote = without_text(remote)
         with self.lock:
             current = self.note(key)
             if current is None:
                 return
+            remote.setdefault("readonly", current["readonly"])
             content = remote.get("content") if remote.get("content") is not None else row["content"]
             if current["rev"] == row["rev"]:
                 self._store_remote(key, {**remote, "content": content})
@@ -600,8 +742,10 @@ class Store:
         try:
             return api.note(rid)
         except ApiError as error:
-            if error.status in (403, 404):         # deleted (or no longer shared) since the list was read: the next
-                return None                        # sync says so
+            # deleted (or no longer shared) since the list was read: the next sync says so. Its text cannot be read just now
+            # (503): its ETag here has not moved, the next sync reads it again
+            if error.status in (403, 404, 503):
+                return None
             raise
 
     def _now(self, row):
@@ -611,6 +755,7 @@ class Store:
     def sync(self, api, report=None, locked=None):
         self._skip = set()
         self._late = None
+        self.both = []
         if self.meta("own") == "0":
             api.own = False                  # asked again once per sync, by sync_extras: not at each new note
         if not self.meta("settings_at") or time.time() - int(self.meta("settings_at") or 0) > 6 * 3600:

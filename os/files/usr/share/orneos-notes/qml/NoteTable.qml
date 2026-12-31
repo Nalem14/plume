@@ -159,7 +159,7 @@ Item {
                                 background: Rectangle { color: "transparent"; radius: 4; border.width: 2; border.color: table.c.accent }
                                 onContentHeightChanged: cell.tell()
                                 // what the note says (a sync, Ctrl+Z, a mark added from the menu) unless it is what was just typed
-                                function take() { if (text !== cell.d.text && table.note.typed(text) !== cell.d.text) { const at = cursorPosition; taking = true; text = cell.d.text; taking = false; cursorPosition = Math.min(at, length) } }
+                                function take() { if (text !== cell.d.text && table.note.typed(text) !== cell.d.text) { const at = cursorPosition, was = text; taking = true; text = cell.d.text; taking = false; cursorPosition = Math.min(length, table.note.helper.moved(was, text, at)) } }
                                 Connections { target: cell; function onDChanged() { if (cell.open) field.take() } }
                                 Component.onCompleted: {
                                     taking = true; text = cell.d.text; taking = false

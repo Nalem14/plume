@@ -23,7 +23,9 @@ Flickable {
     readonly property string kind: ({ agent: "chat", plan: "plan", goal: "work", research: "research" })[chat.uiMode] || "chat"
     readonly property bool work: kind !== "chat"
     readonly property bool job: kind === "work" || kind === "research"
-    readonly property var ideas: kind === "chat" && custom && custom.length ? custom : kind === "plan" ? [
+    // what is open beside says what one may ask of it (Beside: a book, a character)
+    readonly property string lead: compact && !work ? chat.hostLead : ""
+    readonly property var ideas: compact && kind === "chat" && chat.hostIdeas.length ? chat.hostIdeas : kind === "chat" && custom && custom.length ? custom : kind === "plan" ? [
         { text: app.t.plan_idea_1, icon: "code" }, { text: app.t.plan_idea_2, icon: "today" }, { text: app.t.plan_idea_3, icon: "folder" },
     ] : kind === "research" ? [
         { text: app.t.research_idea_1, icon: "search" }, { text: app.t.research_idea_2, icon: "search" },
@@ -70,7 +72,7 @@ Flickable {
             Layout.fillWidth: true
             Layout.topMargin: welcome.work ? 14 : 20
             horizontalAlignment: Text.AlignHCenter
-            text: welcome.work ? app.t["mode_" + welcome.kind + "Title"] : app.t.hello.replace("%1", app.profile.first || "")
+            text: welcome.work ? app.t["mode_" + welcome.kind + "Title"] : app.t.hello.replace("%1", app.profile.first || "").replace(/ ([?!])/g, "\u00a0$1")      // never a « ? » alone on its line
             wrapMode: Text.WordWrap
             font.family: "Schibsted Grotesk"; font.pixelSize: welcome.compact ? 18 : 24; font.weight: Font.DemiBold
             color: welcome.c.text
@@ -81,8 +83,8 @@ Flickable {
             Layout.fillWidth: true
             Layout.topMargin: 10
             horizontalAlignment: Text.AlignHCenter
-            visible: !welcome.compact || welcome.work
-            text: welcome.work ? app.t["mode_" + welcome.kind + "Lead"] : app.t.hello_lead
+            visible: !welcome.compact || welcome.work || welcome.lead !== ""
+            text: welcome.work ? app.t["mode_" + welcome.kind + "Lead"] : welcome.lead || app.t.hello_lead
             wrapMode: Text.WordWrap
             lineHeight: 1.3
             font.family: "Schibsted Grotesk"; font.pixelSize: 15
@@ -158,7 +160,7 @@ Flickable {
                     hoverEnabled: true
                     focusPolicy: Qt.StrongFocus
                     Accessible.name: modelData.text
-                    onClicked: welcome.work ? welcome.workSuggestion(modelData.text, welcome.kind) : welcome.suggestion(modelData.text)
+                    onClicked: modelData.act ? chat.hostLet(idea) : welcome.work ? welcome.workSuggestion(modelData.text, welcome.kind) : welcome.suggestion(modelData.text)
                     background: Rectangle {
                         radius: 10
                         color: idea.hovered ? welcome.c.hover : welcome.c.card
@@ -168,11 +170,11 @@ Flickable {
                     contentItem: RowLayout {
                         spacing: 10
                         Item { implicitWidth: 4 }
-                        Icon { name: idea.modelData.icon; size: 18; color: welcome.work ? welcome.c.famCommunicate : welcome.c.accent }
+                        Icon { name: idea.modelData.icon || "chat"; size: 18; color: welcome.work ? welcome.c.famCommunicate : welcome.c.accent }
                         Text {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
-                            text: idea.modelData.text
+                            text: idea.modelData.text.replace(/ ([?!:;»])/g, "\u00a0$1")
                             wrapMode: Text.Wrap
                             maximumLineCount: welcome.work ? 3 : 2
                             elide: Text.ElideRight

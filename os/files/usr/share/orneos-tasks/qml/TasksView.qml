@@ -23,6 +23,7 @@ FocusScope {
     readonly property bool wide: width >= 1240                   // the card beside the page; otherwise over it
     readonly property bool narrow: width < 860                   // the lists in a drawer
     property bool drawer: false
+    property real covered: 0                                     // what Ornis hides at the right, laid over a small window (Plume)
     readonly property bool carded: !!tasks.card.key
     readonly property var p: tasks.page
     property real now: Date.now() / 1000
@@ -246,8 +247,8 @@ FocusScope {
             id: card
             visible: win.carded
             floating: !win.wide
-            width: Math.min(408, parent.width - (win.narrow ? 24 : 0)); height: parent.height
-            x: parent.width - width
+            width: Math.min(408, parent.width - win.covered - (win.narrow ? 24 : 0)); height: parent.height
+            x: parent.width - win.covered - width
             z: 3
         }
 
@@ -258,6 +259,7 @@ FocusScope {
             z: 5
             width: Math.min(win.wide || win.narrow ? 272 : 252, parent.width - 48); height: parent.height
             x: !win.narrow ? band.width : win.drawer ? band.width : -width - 4
+            visible: !win.narrow || x > -width            // put away: never over the rail of Plume, left of this page
             Behavior on x { enabled: win.narrow; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
         }
         PickedBar { z: 6; x: Math.max(8, main.x + (main.width - width) / 2); anchors.bottom: parent.bottom; anchors.bottomMargin: 18 }
@@ -286,7 +288,7 @@ FocusScope {
     // ---- over everything
     MenuHost { id: menus }
     Palette_ { id: palette }
-    Toast { id: toast; z: 50 }
+    Item { anchors.fill: parent; anchors.rightMargin: win.covered; z: 50; Toast { id: toast } }
     ChoiceDialog { id: sure; tint: theme.c.famOrganize; onClosed: win.takeFocus() }
     FileDialog {
         id: save

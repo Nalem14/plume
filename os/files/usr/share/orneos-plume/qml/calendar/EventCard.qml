@@ -33,6 +33,11 @@ Popup {
     property bool allGuests: false
     property point anchorPoint
     property real anchorWidth
+    property Item anchorItem: null
+    // Ornis beside, when it is open: one writes to it about this event, so the card stays, whole, next to it
+    property Item beside: null
+    onBesideChanged: if (visible) Qt.callLater(stand)
+    readonly property bool typing: !!beside && beside.activeFocus
     readonly property var c: theme.c
     readonly property var loc: Qt.locale(plume.locale)
 
@@ -44,11 +49,8 @@ Popup {
         allGuests = false
         upcoming = info.status !== "CANCELLED" && new Date(info.end).getTime() > Date.now()
         stopBrief()
-        // nothing on the page to stand beside: in the middle
-        const o = Overlay.overlay
-        anchorPoint = anchorItem ? anchorItem.mapToItem(o, 0, 0) : Qt.point((o.width - width) / 2 - 10, o.height / 6)
-        anchorWidth = anchorItem ? anchorItem.width : 0
-        place()
+        card.anchorItem = anchorItem || null
+        stand()
         open()
         Qt.callLater(place)
         if (toPrepare) { toPrepare = false; prepare() }
@@ -86,18 +88,26 @@ Popup {
     }
     onClosed: { stopBrief(); if (pen) agenda.web.stop(pen); pen = 0 }
 
+    // nothing on the page to stand beside: in the middle
+    function stand() {
+        const o = Overlay.overlay
+        anchorPoint = anchorItem ? anchorItem.mapToItem(o, 0, 0) : Qt.point((o.width - width) / 2 - 10, o.height / 6)
+        anchorWidth = anchorItem ? anchorItem.width : 0
+        place()
+    }
     // beside what was clicked, and always whole in the window (its height is known once laid out)
     function place() {
-        const overlay = Overlay.overlay
+        const overlay = Overlay.overlay, from = parent === overlay || !parent ? Qt.point(0, 0) : parent.mapToItem(overlay, 0, 0)
+        const right = beside ? beside.mapToItem(overlay, 0, 0).x : overlay.width
         const p = anchorPoint
         const w = width
         let x = p.x + anchorWidth + 10
-        if (x + w > overlay.width - 16)
-            x = p.x - w - 10
+        if (x + w > right - 16)
+            x = Math.min(p.x, right) - w - 10
         if (x < 16)
-            x = Math.min(overlay.width - w - 16, Math.max(16, p.x))
-        card.x = x
-        card.y = Math.max(16, Math.min(p.y, overlay.height - height - 16))
+            x = Math.min(right - w - 16, Math.max(16, p.x))
+        card.x = x - from.x
+        card.y = Math.max(16, Math.min(p.y, overlay.height - height - 16)) - from.y
     }
     onHeightChanged: if (visible) place()
     height: Math.min(implicitHeight, Overlay.overlay ? Overlay.overlay.height - 32 : implicitHeight)
@@ -126,11 +136,12 @@ Popup {
     }
 
     // keyboard: E or Enter edits, Suppr deletes, D duplicates (the card has the focus while it is open)
-    Shortcut { enabled: card.opened && !card.info.readonly && !card.info.canRespond; sequences: ["E", "Return", "Enter"]; onActivated: { card.close(); card.editRequested(card.info) } }
-    Shortcut { enabled: card.opened && !card.info.readonly; sequences: [StandardKey.Delete, "Backspace"]; onActivated: { card.close(); card.deleteRequested(card.info) } }
-    Shortcut { enabled: card.opened && agenda.defaultCalendar > 0; sequence: "D"; onActivated: { card.close(); card.duplicateRequested(card.info) } }
+    Shortcut { enabled: card.opened && !card.typing && !card.info.readonly && !card.info.canRespond; sequences: ["E", "Return", "Enter"]; onActivated: { card.close(); card.editRequested(card.info) } }
+    Shortcut { enabled: card.opened && !card.typing && !card.info.readonly; sequences: [StandardKey.Delete, "Backspace"]; onActivated: { card.close(); card.deleteRequested(card.info) } }
+    Shortcut { enabled: card.opened && !card.typing && agenda.defaultCalendar > 0; sequence: "D"; onActivated: { card.close(); card.duplicateRequested(card.info) } }
 
-    parent: Overlay.overlay
+    parent: beside || Overlay.overlay
+    closePolicy: Popup.CloseOnEscape | (beside ? Popup.CloseOnPressOutsideParent : Popup.CloseOnPressOutside)
     width: 380
     padding: 0
     focus: true

@@ -45,6 +45,7 @@ from plume_core import VERSION  # noqa: E402
 from plume_core.agenda import Agenda  # noqa: E402
 from plume_core.app import MODULES, Plume  # noqa: E402
 from plume_core.apps import Apps  # noqa: E402
+from plume_core.lender import Lender as EventLender  # noqa: E402
 from plume_core.mail import Mail  # noqa: E402
 from plume_core.news import News  # noqa: E402
 from plume_core.promo import Promo  # noqa: E402
@@ -317,6 +318,7 @@ def main():
     mailornis = MailOrnis(plume, store, mail, agenda, ornis)
     mailrules = MailRules(plume, store, mail)
     suite = Suite(app, plume, [] if edition else None)
+    suite.lend_events(EventLender(agenda, plume.t, app))
     news = News(plume, edition)
     promo = Promo(plume, edition)
     apps = Apps(plume)

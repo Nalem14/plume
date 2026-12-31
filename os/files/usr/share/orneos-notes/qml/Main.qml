@@ -31,6 +31,9 @@ ApplicationWindow {
         id: view
         objectName: "view"
         anchors.fill: parent
+        anchors.rightMargin: beside.visible && !beside.over ? beside.width : 0
+        beside: ornisBeside.shown
+        covered: beside.visible && beside.over ? beside.width : 0
         onRaiseWanted: {
             if (!window.visible) window.show()
             if (window.visibility === Window.Minimized) window.showNormal()
@@ -38,5 +41,27 @@ ApplicationWindow {
             window.requestActivate()
         }
         onQuickClosed: if (!window.visible) Qt.quit()
+    }
+
+    // the one Ornis, beside the notes (Ctrl+J): its own panel (side.py), over the page on half a screen
+    Item {
+        id: beside
+        objectName: "beside"
+        property var panel: null          // (« view » is the id of the page above)
+        readonly property bool over: window.width < 1100
+        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+        width: Math.round(Math.max(340, Math.min(460, window.width * 0.3)))
+        visible: ornisBeside.shown
+        onVisibleChanged: {
+            if (panel || !visible) return
+            panel = ornisBeside.mount(beside)
+            if (!panel) return
+            panel.anchors.fill = beside
+            panel.closeRequested.connect(() => ornisBeside.show(false))
+            panel.expandRequested.connect(() => ornisBeside.expand())
+            if (panel.chatLeft) panel.chatLeft.connect(() => { if (beside.over) ornisBeside.show(false) })
+            Qt.callLater(panel.focusInput)
+        }
+        Connections { target: lender; function onClosed() { ornisBeside.show(false) } }
     }
 }

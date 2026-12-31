@@ -40,7 +40,7 @@ def main():
     system.add_fonts()
     QQuickStyle.setStyle("Basic")
 
-    notes = bundle.build(qt, "--quick" in args)
+    notes = bundle.build(qt, "--quick" in args, alone=True)
     server = module.listen("notes", notes.app.handle_args)  # noqa: F841 (kept alive with the app)
     qt.applicationStateChanged.connect(
         lambda state: notes.on_active() if state == Qt.ApplicationState.ApplicationActive else None)
